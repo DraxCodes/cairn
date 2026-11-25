@@ -230,6 +230,56 @@ export function fieldSampleCount(diameterPx: number): number {
   return Math.min(FIELD_SAMPLE_MAX, Math.max(FIELD_SAMPLE_MIN, raw));
 }
 
+/**
+ * What the field actually drew, for evidence.
+ *
+ * Not a second source of truth: `drawn` is the count that was uploaded and the rest is the selection
+ * that produced it, so a capture can state the field's numbers without re-deriving them.
+ */
+export interface FieldReport {
+  /** Instances uploaded to the GPU. */
+  readonly drawn: number;
+  readonly galaxies: number;
+  readonly points: number;
+  readonly smudges: number;
+  readonly samples: number;
+  readonly candidates: number;
+  readonly entries: readonly {
+    readonly key: string;
+    readonly apparentDiameterPx: number;
+    readonly tier: 'point' | 'smudge';
+    readonly samples: number;
+    readonly transmission: number;
+    readonly distanceM: number;
+  }[];
+}
+
+/** Summarise a selection and how many instances it uploaded. Pure, so the renderer holds no maths. */
+export function summarizeField(selection: FieldSelection, drawn: number): FieldReport {
+  let points = 0;
+  let samples = 0;
+  for (const galaxy of selection.galaxies) {
+    if (galaxy.tier === 'point') points += 1;
+    samples += galaxy.sampleCount;
+  }
+  return {
+    drawn,
+    galaxies: selection.galaxies.length,
+    points,
+    smudges: selection.galaxies.length - points,
+    samples,
+    candidates: selection.candidates,
+    entries: selection.galaxies.map((galaxy) => ({
+      key: galaxy.key,
+      apparentDiameterPx: galaxy.apparentDiameterPx,
+      tier: galaxy.tier,
+      samples: galaxy.sampleCount,
+      transmission: galaxy.transmission,
+      distanceM: galaxy.distanceM,
+    })),
+  };
+}
+
 interface Ranked {
   readonly address: Address;
   readonly key: string;
@@ -305,13 +355,14 @@ export function selectField(
   });
 
   // Hysteresis: everything already held inside the buffer keeps its slot; new galaxies fill the
-  // remaining slots in rank order. The result is still ordered by size.
+  // remaining slots and may only enter from the first `FIELD_RENDER_CAP` ranks, so an entrant is
+  // always a galaxy that would have been drawn anyway. The result is still ordered by distance.
   const pool = ranked.slice(0, FIELD_RENDER_CAP + FIELD_HYSTERESIS);
   const chosen: Ranked[] = [];
   for (const item of pool) {
     if (previous.has(item.key)) chosen.push(item);
   }
-  for (const item of pool) {
+  for (const item of ranked.slice(0, FIELD_RENDER_CAP)) {
     if (chosen.length >= FIELD_RENDER_CAP) break;
     if (!previous.has(item.key)) chosen.push(item);
   }

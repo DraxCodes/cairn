@@ -30,6 +30,9 @@ column. New terms get added by `/domain-modeling` when a concept is actually set
 | **Structure** | What exists at a node: `f(seed, address)`. Cached, not time-dependent. | "content" (too vague) |
 | **State** | Where a thing is / what phase it is in: `f(structure, t)`. Cheap, per frame. | "position" (too narrow) |
 | **Slot** | A named, typed extension point in a node's content record (e.g. `megastructures`). Always declared, even when empty. | "field", "bucket" |
+| **Field** | The neighbouring galaxies drawn around a scene's home galaxy: the nearest 20 by distance, sampled, not populated (ADR-0022, `src/universe/field.ts`). Never the same thing as a **Slot**, which the old alias "field" meant. | "background", "skybox" (both imply a texture) |
+| **Tier (galaxy)** | How a field galaxy is drawn: a **smudge** (≥ 8 px apparent diameter, sampled from the disc law) or a **point** (one star-sized sprite, deliberately indistinguishable from a star). A **resolved** neighbour is the existing galaxy scene and is not drawn by the field. | "LOD" alone (the tiers are appearance, not just detail) |
+| **Transmission** | The fraction of a field galaxy's light that reaches the camera through the home disc, treated as a finite cylinder of dust. In-plane is opaque, out-of-plane is nearly clear. | "opacity", "alpha" (that is the instance channel) |
 | **Version** | The generator generation baked into an address. Never mutated once released. | "revision", "build" |
 | **Impostor** | A billboarded or point-sprite stand-in for a distant object. Used for galaxies and distant stars. | "sprite" |
 | **Density dial** | The deliberate per-layer choice between scientific truth and visual legibility. Truthful stars, inflated anomalies. | — |

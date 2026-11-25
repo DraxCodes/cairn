@@ -68,6 +68,11 @@ describe('the field packs into the same eight-float record as the home galaxy', 
       expect(Number.isFinite(hit.screenX)).toBe(true);
       expect(hit.radiusPx).toBeGreaterThanOrEqual(6);
     }
+    // A galaxy drawn as a patch may be named; a single sample is a point, and a point stays a star.
+    const smudge = frame.hits.find((hit) => hit.address.levels[0] === 3)!;
+    const point = frame.hits.find((hit) => hit.address.levels[0] === -5)!;
+    expect(smudge.interactive).toBe(true);
+    expect(point.interactive).toBe(false);
   });
 
   it('sizes the quad so a 1080p footprint stays that many pixels across', () => {

@@ -43,6 +43,14 @@ export const FIELD_SURFACE_AMPLITUDE = 0.3;
 export const FIELD_POINT_AMPLITUDE = 0.6;
 
 /**
+ * The brightness a point-tier galaxy is tinted and sized at: an ordinary mid-bright star.
+ *
+ * Named because it is the same number in three places (tint, radial fraction and footprint), and a
+ * bare `0.6` three times in one call reads as three independent magic numbers.
+ */
+const POINT_TIER_BRIGHTNESS = 0.6;
+
+/**
  * The sampler's own stream tag.
  *
  * This is **not** a content version. It keys the field's sample draws only, so it cannot re-roll a
@@ -56,10 +64,14 @@ export function fieldSampleKey(seed: string, address: FieldGalaxy['address']): s
   return `${seed}|${formatAddress(address)}|${FIELD_SAMPLE_STREAM}`;
 }
 
-/** The resolved star's pixel footprint, used for a smudge sample. */
-function sampleFootprintPx(brightness: number): number {
+/** The resolved star's pixel footprint at the reference height, used for a smudge sample. */
+function sampleFootprintPx(brightness: number, viewportHeightPx: number): number {
   const fraction = Math.min(1, Math.max(0, brightness));
-  return GALAXY_STAR_MIN_PX + (GALAXY_STAR_MAX_PX - GALAXY_STAR_MIN_PX) * fraction;
+  const px = GALAXY_STAR_MIN_PX + (GALAXY_STAR_MAX_PX - GALAXY_STAR_MIN_PX) * fraction;
+  // The home packer scales a star's footprint by `height / 1080` so a 4K frame keeps the same
+  // covered fraction rather than going sparse. A smudge is made of those same stars, so it must
+  // scale with the same law or it would look sparser than the disc it claims to be.
+  return px * (Math.max(1, viewportHeightPx) / 1080);
 }
 
 /**
@@ -67,8 +79,16 @@ function sampleFootprintPx(brightness: number): number {
  *
  * Positions come back in the root frame **relative to the scene's home star**, metres — the same frame
  * `FieldGalaxy.position` uses, so the packer has one subtraction to do and one scale to apply.
+ *
+ * `viewportHeightPx` only scales the sample footprints (the 1080p reference is the default); it never
+ * changes how many samples a galaxy gets, because the count is the selection's promise, not a
+ * rendering detail.
  */
-export function sampleFieldGalaxy(seed: string, galaxy: FieldGalaxy): readonly FieldInstance[] {
+export function sampleFieldGalaxy(
+  seed: string,
+  galaxy: FieldGalaxy,
+  viewportHeightPx = 1080,
+): readonly FieldInstance[] {
   const frame = galaxyFrame(seed, galaxy.address);
   const rng = createRng(fnv1a32(fieldSampleKey(seed, galaxy.address)));
   const alpha = Math.min(1, Math.max(0, galaxy.transmission));
@@ -77,16 +97,14 @@ export function sampleFieldGalaxy(seed: string, galaxy: FieldGalaxy): readonly F
   // Point tier: one impostor at the galaxy's centre, star-sized, at star-brightness. The tier is the
   // data (one instance), not a shader branch.
   if (galaxy.tier === 'point') {
-    const rgb = starColor(0.6, rng, 0, false, false, 0.5, galaxy.shape);
-    const footprintPx = Math.min(
-      GALAXY_STAR_MAX_PX,
-      Math.max(GALAXY_STAR_MIN_PX, galaxy.apparentDiameterPx),
-    );
+    const rgb = starColor(POINT_TIER_BRIGHTNESS, rng, 0, false, false, 0.5, galaxy.shape);
     instances.push({
       x: galaxy.position.x + frame.centre.x,
       y: galaxy.position.y + frame.centre.y,
       z: galaxy.position.z + frame.centre.z,
-      footprintPx,
+      // A point is an ordinary star, so it gets the ordinary star's footprint — not the galaxy's
+      // diameter, which is already a live-viewport number and would double-count the 4K scale.
+      footprintPx: sampleFootprintPx(POINT_TIER_BRIGHTNESS, viewportHeightPx),
       rgb,
       amplitude: FIELD_POINT_AMPLITUDE,
       alpha,
@@ -114,7 +132,7 @@ export function sampleFieldGalaxy(seed: string, galaxy: FieldGalaxy): readonly F
       x: galaxy.position.x + sample.x,
       y: galaxy.position.y + sample.y,
       z: galaxy.position.z + sample.z,
-      footprintPx: sampleFootprintPx(brightness),
+      footprintPx: sampleFootprintPx(brightness, viewportHeightPx),
       rgb,
       amplitude: FIELD_SURFACE_AMPLITUDE,
       alpha,

@@ -14,6 +14,7 @@ import { resolveSystem } from './universe/authored';
 import { generateGalaxy, type Galaxy, type GalaxyTier } from './universe/galaxy';
 import { LY_M, galaxyAddressOf, galaxyFrame } from './universe/disc';
 import { fieldLabel } from './universe/galaxy-name';
+import { renderPixelRatio } from './lib/device';
 import { GALAXY_DEPTH, galaxySizeFraction, hasSystemScene } from './universe/levels';
 import { placement } from './universe/placement';
 import { galaxyFraming, nearestAnchors, planZoomOut } from './universe/navigation';
@@ -748,13 +749,17 @@ async function init(attempt: number): Promise<AppHandle> {
         hud.setFieldLabel(null);
         return;
       }
-      const dpr = Math.min(Math.max(window.devicePixelRatio || 1, 1), 2);
+      // The same clamp the renderer resizes with, so the pointer lands on the pixel the packer meant.
+      const dpr = renderPixelRatio();
       const rect = canvas.getBoundingClientRect();
       const x = (event.clientX - rect.left) * dpr;
       const y = (event.clientY - rect.top) * dpr;
 
       let best: { text: string; distance: number } | null = null;
       for (const hit of created.fieldHits()) {
+        // Only a smudge is named. A point-tier galaxy is deliberately a star, and labelling it would
+        // answer the ambiguity ADR-0022's point tier exists to create.
+        if (!hit.interactive) continue;
         const dx = hit.screenX - x;
         const dy = hit.screenY - y;
         const distance = Math.hypot(dx, dy);
@@ -771,11 +776,13 @@ async function init(attempt: number): Promise<AppHandle> {
       hud.setFieldLabel(best.text, event.clientX - rect.left, event.clientY - rect.top);
     };
 
+    const onPointerLeave = (): void => hud.setFieldLabel(null);
+
     window.addEventListener('keydown', onKey);
     window.addEventListener('ugb:device-lost', onDeviceLost);
     window.addEventListener('popstate', onPopState);
     canvas.addEventListener('pointermove', onPointerMove);
-    canvas.addEventListener('pointerleave', () => hud.setFieldLabel(null));
+    canvas.addEventListener('pointerleave', onPointerLeave);
 
     return {
       dispose() {
@@ -783,6 +790,7 @@ async function init(attempt: number): Promise<AppHandle> {
         window.removeEventListener('ugb:device-lost', onDeviceLost);
         window.removeEventListener('popstate', onPopState);
         canvas.removeEventListener('pointermove', onPointerMove);
+        canvas.removeEventListener('pointerleave', onPointerLeave);
         hud.setFieldLabel(null);
         controls?.dispose();
         created.dispose();

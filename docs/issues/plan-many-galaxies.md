@@ -44,7 +44,7 @@ export interface FieldGalaxy {
 }
 
 export interface FieldSelection {
-  readonly galaxies: readonly FieldGalaxy[];  // ordered by apparent diameter, desc
+  readonly galaxies: readonly FieldGalaxy[];  // ordered by distance, nearest first
   readonly candidates: number;                // how many addresses were ranked
 }
 
@@ -58,8 +58,9 @@ export function selectField(
 ```
 
 - **Enumeration is bounded by a constant**: `FIELD_CANDIDATE_ORDINAL = 128` → `v1/±1..±128`
-  (257 addresses, radius ≤ ~10 Mpc). `galaxyPosition` and `galaxyShape` only; **never
-  `generateGalaxy`**. Cost 257 × 0.014 ms ≈ 3.6 ms, on selection change only.
+  (256 ranked addresses, radius ≤ ~10 Mpc; the home galaxy is excluded by key, so 255 remain when
+  the origin is one). `galaxyPosition` and `galaxyShape` only; **never
+  `generateGalaxy`**. Cost 256 × 0.014 ms ≈ 3.6 ms, on position/viewport change only.
 - **Rank by distance, nearest N** (`FIELD_RENDER_CAP`), then let apparent diameter choose the tier.
   Not by brightness (ADR-0015; council §8.3), and **not by diameter either** — that was the first cut
   and a test killed it: ranking by diameter selects the largest galaxies, all of which are 8–35 px
@@ -121,9 +122,12 @@ directly testable.
   25.3 px one 0.25 at p99. The home population's own `galaxyGain` (≈ 4.9 at resolve 1) is *not* applied
   — a field sample is not the orrery's dust band, and reusing that gain blew every smudge past the
   ceiling.
-- **Point tier** (`sampleCount === 1`): one instance at the galaxy centre, `radiusM` = apparent
-  radius, `amplitude = FIELD_POINT_AMPLITUDE` (constant, star-like — *not* constant surface
-  brightness, or a 1 px galaxy would be invisible). Profile `resolve = 1`.
+- **Point tier** (`sampleCount === 1`): one instance at the galaxy centre, footprint = the ordinary
+  star's footprint at `POINT_TIER_BRIGHTNESS` (the resolved star law, `[GALAXY_STAR_MIN_PX,
+  GALAXY_STAR_MAX_PX]`, scaled by `viewportHeight / 1080` like the home packer),
+  `amplitude = FIELD_POINT_AMPLITUDE` (constant, star-like — *not* constant surface brightness, or a
+  1 px galaxy would be invisible). Profile `resolve = 1`. Using the galaxy's own apparent diameter
+  here would double-count the 4K scale and let a point grow past a star; it does not.
 - An instance never carries a `detail` flag that changes the shader; the tier is entirely in the data.
 
 ### 2.3 `src/render/galaxy-scene.ts` — one added packer
@@ -144,9 +148,9 @@ Same arithmetic as `pack`: `(x − camera)/scaleM`, world-space radius from the 
 `position(3), radius(1), rgba(4)` — so the shader and pipeline are untouched.
 
 It also returns the **hover targets**, derived from the instances it just packed: one box per galaxy,
-the bounds of its samples on screen with a 6 px floor so a point-tier target is still hittable. Because
-they come from the same array that is uploaded, the popup cannot name a galaxy whose light is not at
-that pixel.
+the bounds of its samples on screen with a 6 px floor. Because they come from the same array that is
+uploaded, the popup cannot name a galaxy whose light is not at that pixel. Only a **smudge** is
+interactive (`samples > 1`); a point is deliberately a star and stays unnamed.
 
 ### 2.4 `src/gpu/renderer.ts` — the seam
 
@@ -185,7 +189,7 @@ shots — that is the ticket's evidence requirement, not a regression.
 
 | Quantity | Value |
 | --- | --- |
-| selected galaxies / candidates ranked | 20 / 256 |
+| selected galaxies / candidates ranked | 20 / 255 (256 walked, the home galaxy excluded by key) |
 | tier split | 16 smudge, 4 point |
 | instances uploaded | 2,002 of 3,406 samples (the rest behind the camera) |
 | apparent diameters in the set | 2.3 – 25.3 px |
@@ -203,11 +207,16 @@ shots — that is the ticket's evidence requirement, not a regression.
 3. **No unaddressed discrete points (ADR-0022):** `stage0` is untouched; every field light has an
    address.
 4. **Ceiling (ADR-0015):** the field is additive into the same HDR target and the same composite; a
-   capture assertion reads the peak of the largest smudge below 0.79 and below the home star.
-5. **FOV/resolution invariance of the count:** doubling the viewport or widening the FOV does not
-   change `galaxies.length` (≤ 20); only sample count and footprint scale.
-6. **Hysteresis cannot pop by rank:** an entrant is strictly farther than the retained set's near end.
-   (The residual large-far-entrant case is a capture check; see §2.1.)
+   capture asserts its presence, count and tier split. **Deviation, 2026-11-25:** the capture does not
+   assert the smudge peak, because `ceil_lum` applies in HDR space and the harness reads a screenshot
+   (post-tone-map) with no HDR readback. The peak was measured from an HDR probe — 0.19–0.25 at p99,
+   ≤ 0.77 at max against the 0.79 ceiling — and recorded in §3. An HDR region readback is a follow-on,
+   not a silent pass.
+5. **FOV/resolution invariance of the count:** doubling the viewport does not change
+   `galaxies.length` (≤ 20); only sample count and footprint scale. The FOV half is not testable here
+   because `FOV_Y_RAD` is a constant — widening the FOV is a camera change, not a field parameter.
+6. **Hysteresis cannot pop by rank:** an entrant is inside the first `FIELD_RENDER_CAP` ranks, so a
+   retained galaxy at rank 21–22 never displaces a nearer one to make room for someone farther.
 7. **`galaxyPosition` stays total:** no loop, no throw, for ±128 ordinals and for the root.
 
 ## 5. Evidence and acceptance
@@ -243,7 +252,7 @@ shots — that is the ticket's evidence requirement, not a regression.
 | `FIELD_SAMPLES_PER_PX2` | 0.6 | sample density on the smudge |
 | `FIELD_SURFACE_AMPLITUDE` | 0.30 | per-sample flux (smudge) |
 | `FIELD_POINT_AMPLITUDE` | 0.60 | single-sprite flux (point tier) |
-| `FIELD_TAU` | 8 | disc optical depth at full chord |
+| `FIELD_TAU` | 6 | disc optical depth at full chord (`e^-12` across a diameter) |
 | `FIELD_HOVER_MIN_PX` | 6 | smallest hit target |
 | `FIELD_CANDIDATE_ORDINAL` | 128 | enumeration bound (±) |
 

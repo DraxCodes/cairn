@@ -74,4 +74,12 @@ describe('the point tier is one star-like sprite', () => {
     expect(instance!.footprintPx).toBeLessThanOrEqual(GALAXY_STAR_MAX_PX);
     expect(instance!.amplitude).toBe(FIELD_POINT_AMPLITUDE);
   });
+
+  it('scales with the viewport like the home packer, so 4K is not sparse', () => {
+    const at1080 = sampleFieldGalaxy(SEED, SMUDGE!, 1080)[0]!;
+    const at2160 = sampleFieldGalaxy(SEED, SMUDGE!, 2160)[0]!;
+    expect(at2160.footprintPx).toBeCloseTo(at1080.footprintPx * 2, 9);
+    // Sample count is the selection's promise and must not move with the display.
+    expect(sampleFieldGalaxy(SEED, SMUDGE!, 2160)).toHaveLength(SMUDGE!.sampleCount);
+  });
 });

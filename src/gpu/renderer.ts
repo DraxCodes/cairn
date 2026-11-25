@@ -4,6 +4,7 @@ import galaxySource from './galaxy.wgsl?raw';
 import tierMaskSource from './tier-mask.wgsl?raw';
 import noiseSource from './noise.wgsl?raw';
 import { seedUnit } from '../lib/hash';
+import { renderPixelRatio } from '../lib/device';
 import {
   focalLength,
   precisionReport,
@@ -40,6 +41,7 @@ import {
   selectField,
   type FieldInstance,
   type FieldSelection,
+  summarizeField,
 } from '../universe/field';
 import { sampleFieldGalaxy } from '../universe/field-sample';
 import type { Address } from '../frame/address';
@@ -456,10 +458,12 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
   let lastGalaxyKey = '';
   let lastField: FieldFrame | null = null;
   let lastFieldKey = '';
+  let lastFieldSelectionKey = '';
   /** The addresses held by the last selection, for hysteresis. */
   let lastFieldHeld = new Set<string>();
-  /** The selection behind `lastField`, so evidence can state it without re-deriving it. */
+  /** The selection and its samples, kept across an orbit: only the packing depends on yaw/pitch. */
   let lastFieldSelection: FieldSelection | null = null;
+  let lastFieldSamples: readonly FieldInstance[] = [];
   let qualityTier = options.galaxyTier;
   let debugSlowFrames = 0;
   let lastFrameAt = 0;
@@ -497,10 +501,38 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     params[25] = focalLength();
     // Rings are drawn in device pixels; scaling by DPR keeps them the same CSS size on a
     // 2× display, where the reported spread is measured.
-    params[26] = Math.min(Math.max(window.devicePixelRatio || 1, 1), 2);
+    params[26] = renderPixelRatio();
     params[27] = 0;
 
     device.queue.writeBuffer(uniformBuffer, 0, params);
+  }
+
+  /**
+   * Write the 28-float galaxy uniform: the view-projection, the camera basis, and the four
+   * `frame_info` lanes (`resolve`, `gain`, `exposure`, `time`).
+   *
+   * One function for the home population and the field, because they share the shader's uniform
+   * layout exactly. The two callers differ only in the three numbers, which is the point: the field is
+   * not a second pipeline, it is a second draw.
+   */
+  function writeFrameInfo(
+    params: Float32Array,
+    frame: FieldFrame | GalaxyFrame,
+    info: { resolve: number; gain: number; exposure: number; time: number },
+  ): void {
+    params.set(frame.viewProjection, 0);
+    params[16] = frame.cameraRight.x;
+    params[17] = frame.cameraRight.y;
+    params[18] = frame.cameraRight.z;
+    params[19] = 0;
+    params[20] = frame.cameraUp.x;
+    params[21] = frame.cameraUp.y;
+    params[22] = frame.cameraUp.z;
+    params[23] = 0;
+    params[24] = info.resolve;
+    params[25] = info.gain;
+    params[26] = info.exposure;
+    params[27] = info.time;
   }
 
   function writeGalaxy(time: number, width: number, height: number): GalaxyFrame | null {
@@ -530,18 +562,12 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
       );
 
       galaxyParams.set(next.viewProjection, 0);
-      galaxyParams[16] = next.cameraRight.x;
-      galaxyParams[17] = next.cameraRight.y;
-      galaxyParams[18] = next.cameraRight.z;
-      galaxyParams[19] = 0;
-      galaxyParams[20] = next.cameraUp.x;
-      galaxyParams[21] = next.cameraUp.y;
-      galaxyParams[22] = next.cameraUp.z;
-      galaxyParams[23] = 0;
-      galaxyParams[24] = next.resolve;
-      galaxyParams[25] = next.gain;
-      galaxyParams[26] = next.exposure;
-      galaxyParams[27] = time;
+      writeFrameInfo(galaxyParams, next, {
+        resolve: next.resolve,
+        gain: next.gain,
+        exposure: next.exposure,
+        time,
+      });
       device.queue.writeBuffer(galaxyUniform, 0, galaxyParams);
       if (next.count > 0) {
         device.queue.writeBuffer(
@@ -561,12 +587,15 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
   }
 
   /**
-   * Select, sample and pack the neighbouring galaxies. Repacks only when the camera, viewport or
-   * scene changes — the same rule as the home galaxy, because the field's positions are camera
-   * relative too.
+   * Select, sample and pack the neighbouring galaxies.
    *
-   * Selection is **not** per frame: it walks 256 candidate addresses and ranks them, so it runs on a
-   * travel or a viewport change, never on a spin (council risk list).
+   * Two caches, because the two halves cost wildly different amounts:
+   *
+   * - **Selection** walks 256 candidate addresses and draws up to 3,406 samples, so it is keyed on
+   *   camera *position*, the viewport and the scene — never on orientation. An orbit (yaw/pitch only)
+   *   reuses it, which is what keeps a drag cheap.
+   * - **Packing** turns those world-space instances into camera-relative quads and screen-space hits,
+   *   so it also depends on yaw/pitch. It is arithmetic over ~3,000 records and runs per orbit.
    */
   function writeField(time: number, width: number, height: number): FieldFrame | null {
     const origin = options.galaxyAddress ?? null;
@@ -577,42 +606,38 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
       lastFieldKey = '';
       lastFieldHeld = new Set<string>();
       lastFieldSelection = null;
+      lastFieldSamples = [];
       return null;
     }
 
-    const key = `${camera.x},${camera.y},${camera.z},${camera.yaw},${camera.pitch},${width},${height}`;
-    if (key !== lastFieldKey || !lastField) {
-      const scaleM = system ? displayScaleM(system) : 1;
+    // Rebasing the camera is what changes which galaxies are near; turning the head does not.
+    const selectionKey = `${camera.x},${camera.y},${camera.z},${width},${height}`;
+    if (selectionKey !== lastFieldSelectionKey) {
       const selection = selectField(options.seed, origin, camera, height, lastFieldHeld);
-
-      const instances: FieldInstance[] = [];
+      const samples: FieldInstance[] = [];
       for (const galaxy of selection.galaxies) {
-        for (const instance of sampleFieldGalaxy(options.seed, galaxy)) {
+        for (const instance of sampleFieldGalaxy(options.seed, galaxy, height)) {
           // The cap is a construction invariant (cap × sample cap = buffer), but the guard keeps a
           // constant change from writing past the end of the typed array.
-          if (instances.length >= FIELD_MAX_INSTANCES) break;
-          instances.push(instance);
+          if (samples.length >= FIELD_MAX_INSTANCES) break;
+          samples.push(instance);
         }
-        if (instances.length >= FIELD_MAX_INSTANCES) break;
+        if (samples.length >= FIELD_MAX_INSTANCES) break;
       }
+      lastFieldSelection = selection;
+      lastFieldSamples = samples;
+      lastFieldHeld = new Set(selection.galaxies.map((galaxy) => galaxy.key));
+      lastFieldSelectionKey = selectionKey;
+    }
 
-      const next = writeFieldFrame(fieldInstanceData, instances, camera, scaleM, width, height);
+    const key = `${selectionKey},${camera.yaw},${camera.pitch}`;
+    if (key !== lastFieldKey || !lastField) {
+      const scaleM = system ? displayScaleM(system) : 1;
+      const next = writeFieldFrame(fieldInstanceData, lastFieldSamples, camera, scaleM, width, height);
 
-      fieldParams.set(next.viewProjection, 0);
-      fieldParams[16] = next.cameraRight.x;
-      fieldParams[17] = next.cameraRight.y;
-      fieldParams[18] = next.cameraRight.z;
-      fieldParams[19] = 0;
-      fieldParams[20] = next.cameraUp.x;
-      fieldParams[21] = next.cameraUp.y;
-      fieldParams[22] = next.cameraUp.z;
-      fieldParams[23] = 0;
       // A field light is always the resolved sprite: it is not the orrery's dust band. Its flux is
       // already in the instance colour, so the uniform's gain and exposure are neutral.
-      fieldParams[24] = 1;
-      fieldParams[25] = 1;
-      fieldParams[26] = 1;
-      fieldParams[27] = time;
+      writeFrameInfo(fieldParams, next, { resolve: 1, gain: 1, exposure: 1, time });
       device.queue.writeBuffer(fieldUniform, 0, fieldParams);
       if (next.count > 0) {
         device.queue.writeBuffer(
@@ -626,8 +651,6 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
 
       lastField = next;
       lastFieldKey = key;
-      lastFieldHeld = new Set(selection.galaxies.map((galaxy) => galaxy.key));
-      lastFieldSelection = selection;
     }
 
     return lastField;
@@ -1011,7 +1034,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
   }
 
   function resize(): void {
-    const dpr = Math.min(Math.max(window.devicePixelRatio || 1, 1), 2);
+    const dpr = renderPixelRatio();
     const width = Math.max(1, Math.round(canvas.clientWidth * dpr));
     const height = Math.max(1, Math.round(canvas.clientHeight * dpr));
     if (canvas.width !== width || canvas.height !== height) {
@@ -1441,24 +1464,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
       const selection = lastFieldSelection;
       const frame = lastField;
       if (!selection || !frame) return null;
-      const points = selection.galaxies.filter((galaxy) => galaxy.tier === 'point');
-      const smudges = selection.galaxies.filter((galaxy) => galaxy.tier === 'smudge');
-      return {
-        drawn: frame.count,
-        galaxies: selection.galaxies.length,
-        points: points.length,
-        smudges: smudges.length,
-        samples: selection.galaxies.reduce((sum, galaxy) => sum + galaxy.sampleCount, 0),
-        candidates: selection.candidates,
-        entries: selection.galaxies.map((galaxy) => ({
-          key: galaxy.key,
-          apparentDiameterPx: galaxy.apparentDiameterPx,
-          tier: galaxy.tier,
-          samples: galaxy.sampleCount,
-          transmission: galaxy.transmission,
-          distanceM: galaxy.distanceM,
-        })),
-      };
+      return summarizeField(selection, frame.count);
     },
     forceSlowFrames(frames: number) {
       debugSlowFrames = Math.max(0, Math.floor(frames));

@@ -28,7 +28,7 @@ import {
 import type { Camera } from '../state/url-state';
 import { GALAXY_RADIUS_M } from './scale';
 import { formatAddress, type Address } from '../frame/address';
-import type { FieldInstance } from '../universe/field';
+import { fieldFocalPx, type FieldInstance } from '../universe/field';
 import {
   GALACTIC_PLANE_NORMAL,
   GALAXY_TIER_STARS,
@@ -671,6 +671,15 @@ export interface FieldHit {
   readonly screenX: number;
   readonly screenY: number;
   readonly radiusPx: number;
+  /**
+   * Whether this hit may be named on hover.
+   *
+   * Only a **smudge** is interactive: ADR-0022 makes the point tier deliberately indistinguishable
+   * from a star, and naming a point would answer the ambiguity the tier exists to create. The test is
+   * "more than one sample survived the frustum", which is exactly "it is drawn as a patch, not a
+   * point" — a smudge reduced to one sample on screen is a point, and behaves like one.
+   */
+  readonly interactive: boolean;
 }
 
 export interface FieldFrame {
@@ -695,6 +704,11 @@ export const FIELD_HOVER_MIN_PX = 6;
  *
  * Instances behind the camera are dropped before upload: their quads would project through the eye and
  * cost fill for nothing, and a screen-space hover target behind the eye is meaningless.
+ *
+ * A hit is the **bounds of the sample centres** that survived, widened to `FIELD_HOVER_MIN_PX` so a
+ * small target is still hittable. It is not the sprite radius and not a second projection of the
+ * selection: the address is read off the instance that was packed, so a label can only ever name a
+ * galaxy whose light was uploaded in this frame.
  */
 export function writeFieldFrame(
   out: Float32Array,
@@ -704,7 +718,7 @@ export function writeFieldFrame(
   viewportWidthPx: number,
   viewportHeightPx: number,
 ): FieldFrame {
-  const focalPx = viewportHeightPx / (2 * Math.tan(FOV_Y_RAD / 2));
+  const focalPx = fieldFocalPx(viewportHeightPx);
   const basis = cameraBasis(camera.yaw, camera.pitch);
   const tanHalf = Math.tan(FOV_Y_RAD / 2);
   const aspect = viewportWidthPx / Math.max(1, viewportHeightPx);
@@ -719,7 +733,8 @@ export function writeFieldFrame(
     maxX: number;
     minY: number;
     maxY: number;
-    seen: boolean;
+    /** How many instances of this galaxy reach the screen; more than one means a patch. */
+    samples: number;
   }
   const boxes = new Map<string, Box>();
   let write = 0;
@@ -764,7 +779,7 @@ export function writeFieldFrame(
       box.maxX = Math.max(box.maxX, screenX);
       box.minY = Math.min(box.minY, screenY);
       box.maxY = Math.max(box.maxY, screenY);
-      box.seen = true;
+      box.samples += 1;
     } else {
       boxes.set(key, {
         address: instance.address,
@@ -772,7 +787,7 @@ export function writeFieldFrame(
         maxX: screenX,
         minY: screenY,
         maxY: screenY,
-        seen: true,
+        samples: 1,
       });
     }
   }
@@ -787,10 +802,18 @@ export function writeFieldFrame(
       screenX: (box.minX + box.maxX) * 0.5,
       screenY: (box.minY + box.maxY) * 0.5,
       radiusPx,
+      interactive: box.samples > 1,
     });
   }
 
-  return { instances: out, count: write, hits, viewProjection, cameraRight: basis.right, cameraUp: basis.up };
+  return {
+    instances: out,
+    count: write,
+    hits,
+    viewProjection,
+    cameraRight: basis.right,
+    cameraUp: basis.up,
+  };
 }
 
 /**

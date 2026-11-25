@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { formatAddress, parseAddressOrThrow } from '../frame/address';
+import fieldSource from './field.ts?raw';
+import sampleSource from './field-sample.ts?raw';
 import type { Camera } from '../state/url-state';
 import { GALACTIC_PLANE_NORMAL } from './disc';
 import {
@@ -98,20 +100,33 @@ describe('the render set is a selection, not a population', () => {
     );
   });
 
-  it('never lets a new entrant be nearer than a retained galaxy', () => {
-    // Membership is by distance, so hysteresis can only add at the far end of the set. The residual
-    // risk — a large but distant galaxy entering at a visible size — is a capture question, not a
-    // rule the set can settle (plan §7).
+  it('only admits entrants that would have been drawn without hysteresis', () => {
+    // Rank is distance, so "entrant is within the first CAP ranks" is "no entrant is farther than
+    // the farthest galaxy a cold selection at the new camera would pick". Before the fix, entrants
+    // could come from ranks 21-22 and this fails.
     const first = selectField(SEED, ORIGIN, AT_HOME, 1080);
     const held = new Set(first.galaxies.map((galaxy) => galaxy.key));
-    const moved = selectField(SEED, ORIGIN, { ...AT_HOME, x: 1e20, z: 2e20 }, 1080, held);
-    const retained = moved.galaxies.filter((galaxy) => held.has(galaxy.key));
+    const movedCamera = { ...AT_HOME, x: 1e20, z: 2e20 };
+    const moved = selectField(SEED, ORIGIN, movedCamera, 1080, held);
+    const cold = selectField(SEED, ORIGIN, movedCamera, 1080);
     const entrants = moved.galaxies.filter((galaxy) => !held.has(galaxy.key));
-    if (retained.length > 0 && entrants.length > 0) {
-      const farthestRetained = Math.max(...retained.map((galaxy) => galaxy.distanceM));
-      for (const entrant of entrants) {
-        expect(entrant.distanceM).toBeGreaterThanOrEqual(farthestRetained * 0.5);
-      }
+    const farthestCold = Math.max(...cold.galaxies.map((galaxy) => galaxy.distanceM));
+    for (const entrant of entrants) {
+      expect(entrant.distanceM).toBeLessThanOrEqual(farthestCold + 1);
+    }
+    // And the retained set is what makes hysteresis worth having: the moved set is not simply cold.
+    expect(moved.galaxies.length).toBeLessThanOrEqual(20);
+  });
+
+  it('does not reach for the galaxy generator', () => {
+    // Plan §4.2. A full population is ~98 ms and the field is a selection of shapes; the cheapest
+    // honest guard is that neither module imports the generator. `./galaxy` is still imported for
+    // `starColor`/`starBrightness` — those are the tint and brightness laws, not a population.
+    // Only the import statements are scanned: the prose in both headers names the generator to say
+    // it is *not* used, which a whole-file substring check would misread.
+    for (const source of [fieldSource, sampleSource]) {
+      const imports = source.match(/import[\s\S]*?;/g) ?? [];
+      expect(imports.join('\n')).not.toContain('generateGalaxy');
     }
   });
 });

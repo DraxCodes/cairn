@@ -54,3 +54,20 @@ because that test only ran at the root.
   *excludes the home galaxy when the camera is inside a star* in `src/universe/field.test.ts`.
 - The field is also `null` unless `RendererOptions.galaxyAddress` is set, so probe mode and the root
   camera draw no field at all.
+
+# Selection is cached on position, packing on orientation
+
+**Cause.** `writeField` was first keyed on
+`${camera.x},${camera.y},${camera.z},${camera.yaw},${camera.pitch},${width},${height}`. Selection walks
+256 candidate addresses and samples up to 3,406 stars, so an orbit — which changes only yaw/pitch and
+cannot change which galaxies are nearby — paid the whole selection and sampling cost on every drag.
+
+**What to do instead.**
+
+- Two caches, two keys: `selectionKey = position, width, height` guards `selectField` +
+  `sampleFieldGalaxy`; `key = selectionKey, yaw, pitch` guards `writeFieldFrame` (world-space samples
+  → camera-relative quads and screen-space hits). Both live in `src/gpu/renderer.ts`.
+- The hysteresis set (`lastFieldHeld`) is updated in the **selection** branch, not the packing branch,
+  or an orbit would re-seed it from an unchanged set.
+- Hits are device pixels; convert pointer coordinates with `renderPixelRatio()` from `src/lib/device.ts`
+  — the same clamp the canvas backing store uses. A second copy of the clamp drifts silently.
