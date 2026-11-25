@@ -234,9 +234,19 @@ is its evidence (10/10).
    unroutable at its `min80` floor (best eligible discount 69.4%) and the rule is to note a skip
    rather than silently change the seat. `8e6f73e` has not been through the security lens.
 5. **Galaxy naming.** A deterministic name per galaxy address, presentation-only, shown on hover.
+   **First cut, 2026-11-25:** `src/universe/galaxy-name.ts` hashes `formatAddress` into a two-syllable
+   name; the hover reads the address off an instance the renderer actually packed, so it cannot name a
+   light that is not under the pointer. Procedural only — the curated-list half is not built. No
+   uniqueness claim: two addresses may share a name.
 6. **Multi-galaxy rendering.** Instanced galaxy impostors with LOD, selected by apparent brightness.
    Addressable density stays full; the *render* set is a selection — that is how "infinite feel,
    finite render" works.
+   **Correction, 2026-11-25: not by brightness.** ADR-0015 makes a galaxy visible because it is *big and
+   faint*, so ranking by brightness selects exactly what the tone ceiling suppresses. The render set is
+   the **nearest 20 by distance**, with a 2-slot hysteresis; apparent diameter then chooses the tier.
+   Ranking by diameter was the first replacement and also failed: it picks the largest galaxies, all of
+   which are smudges, and empties the point tier that ADR-0022 makes the largest. See
+   `docs/issues/plan-many-galaxies.md` §2.1 and `council-many-galaxies.md` §16.
 7. **Other galaxies on every tier, not just in the sky.** The distant population is a **continuum of
    appearance**, and the tiers are the whole point (ADR-0022):
 
@@ -245,6 +255,12 @@ is its evidence (10/10).
    - **Smudge** — a small elongated blob, "is that one?".
    - **Point** — an ordinary dot, indistinguishable from a star. Deliberately ambiguous, and the
      largest tier: many of those dots are galaxies.
+
+   **First cut, 2026-11-25:** smudge and point tiers are drawn; the **resolved** tier is deferred (it is
+   the existing galaxy scene — a neighbour resolved needs a few-hundred-kpc camera and a wider wheel).
+   The tier split is an apparent diameter of **8 px**; a smudge is sampled from the frozen disc law at
+   `clamp(0.6 · π(d/2)², 200, 1200)` samples, so surface brightness is constant as it grows. Occlusion
+   is a ray against the home disc as a finite cylinder, so the band is opaque and open sky is not.
 
    **The sky is anisotropic, and that is the point.** Appearance depends on *two* axes, not one: distance
    (resolved / smudge / point) **and** direction relative to the disc's plane. Looking **into** the plane
