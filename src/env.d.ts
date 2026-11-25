@@ -84,6 +84,30 @@ interface UniverseDebug {
     centre: readonly [number, number, number] | null;
   } | null;
   readonly state: UniverseDebugState;
+  /** The neighbouring-galaxy field: drawn counts and the selection behind them. */
+  readonly field: {
+    drawn: number;
+    galaxies: number;
+    points: number;
+    smudges: number;
+    samples: number;
+    candidates: number;
+    entries: readonly {
+      key: string;
+      apparentDiameterPx: number;
+      tier: 'point' | 'smudge';
+      samples: number;
+      transmission: number;
+      distanceM: number;
+    }[];
+  } | null;
+  /** Hover targets for the field, in device pixels. */
+  readonly fieldHits: readonly {
+    address: string;
+    x: number;
+    y: number;
+    radiusPx: number;
+  }[];
   /** Null unless the URL asked for `precision=fixed` or `precision=naive`. */
   readonly precisionReport: UniversePrecisionReport | null;
   sampleCanvas(): Promise<{ mean: number; stdev: number; samples: number }>;

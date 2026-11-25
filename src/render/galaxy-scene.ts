@@ -27,6 +27,8 @@ import {
 } from './camera';
 import type { Camera } from '../state/url-state';
 import { GALAXY_RADIUS_M } from './scale';
+import { formatAddress, type Address } from '../frame/address';
+import type { FieldInstance } from '../universe/field';
 import {
   GALACTIC_PLANE_NORMAL,
   GALAXY_TIER_STARS,
@@ -631,6 +633,164 @@ export function writeGalaxyFrame(
     cameraRight: basis.right,
     cameraUp: basis.up,
   };
+}
+
+/**
+ * What the field actually drew, for evidence.
+ *
+ * Not a second source of truth: `drawn` is the count that was uploaded and `perGalaxy` is the
+ * selection that produced it, so a capture can state the field's numbers without re-deriving them.
+ */
+export interface FieldReport {
+  /** Instances uploaded to the GPU. */
+  readonly drawn: number;
+  readonly galaxies: number;
+  readonly points: number;
+  readonly smudges: number;
+  readonly samples: number;
+  readonly candidates: number;
+  readonly entries: readonly {
+    readonly key: string;
+    readonly apparentDiameterPx: number;
+    readonly tier: 'point' | 'smudge';
+    readonly samples: number;
+    readonly transmission: number;
+    readonly distanceM: number;
+  }[];
+}
+
+/**
+ * One hover target, in device pixels. Derived from the **packed instances**, never from the selection.
+ *
+ * `address` is read off an instance that was actually written to the buffer, so the popup cannot name
+ * a galaxy whose light is not the one under the pointer. That invariant is the whole reason the field
+ * carries an address per instance (council §8.4; ADR-0011).
+ */
+export interface FieldHit {
+  readonly address: Address;
+  readonly screenX: number;
+  readonly screenY: number;
+  readonly radiusPx: number;
+}
+
+export interface FieldFrame {
+  readonly instances: Float32Array;
+  readonly count: number;
+  readonly hits: readonly FieldHit[];
+  /** The same reverse-Z projection the home galaxy and the orrery use. */
+  readonly viewProjection: Float32Array;
+  readonly cameraRight: Vec3;
+  readonly cameraUp: Vec3;
+}
+
+/** Hover targets smaller than this are hard to hit; the smudge as a whole is the target. */
+export const FIELD_HOVER_MIN_PX = 6;
+
+/**
+ * Pack the field's lights into `out`, camera-relative, and return the hover targets they imply.
+ *
+ * The arithmetic is the home galaxy's packer's: subtract the camera in doubles, divide by the display
+ * scale, and size each quad by the pixel footprint it should cover at its distance. Nothing new is
+ * uploaded — the eight-float record is unchanged, so `galaxy.wgsl` and its pipeline are untouched.
+ *
+ * Instances behind the camera are dropped before upload: their quads would project through the eye and
+ * cost fill for nothing, and a screen-space hover target behind the eye is meaningless.
+ */
+export function writeFieldFrame(
+  out: Float32Array,
+  instances: readonly FieldInstance[],
+  camera: Camera,
+  scaleM: number,
+  viewportWidthPx: number,
+  viewportHeightPx: number,
+): FieldFrame {
+  const focalPx = viewportHeightPx / (2 * Math.tan(FOV_Y_RAD / 2));
+  const basis = cameraBasis(camera.yaw, camera.pitch);
+  const tanHalf = Math.tan(FOV_Y_RAD / 2);
+  const aspect = viewportWidthPx / Math.max(1, viewportHeightPx);
+  const viewProjection = multiply(
+    reverseZProjection(aspect, NEAR_UNITS),
+    viewFromBasis(basis),
+  );
+
+  interface Box {
+    readonly address: Address;
+    minX: number;
+    maxX: number;
+    minY: number;
+    maxY: number;
+    seen: boolean;
+  }
+  const boxes = new Map<string, Box>();
+  let write = 0;
+
+  for (const instance of instances) {
+    const x = (instance.x - camera.x) / scaleM;
+    const y = (instance.y - camera.y) / scaleM;
+    const z = (instance.z - camera.z) / scaleM;
+    const depth = x * basis.forward.x + y * basis.forward.y + z * basis.forward.z;
+    if (!(depth > 0)) continue;
+
+    const distance = Math.hypot(x, y, z);
+    // A world-space radius that projects to the intended footprint. Never zero.
+    const radius = Math.max((instance.footprintPx * distance) / focalPx, 1e-12);
+
+    const base = write * GALAXY_INSTANCE_FLOATS;
+    out[base + 0] = x;
+    out[base + 1] = y;
+    out[base + 2] = z;
+    out[base + 3] = radius;
+    // Amplitude folded into the colour exactly as the home galaxy's packer does, so brightness is
+    // luminosity rather than a second, independent gain.
+    out[base + 4] = instance.rgb[0] * instance.amplitude;
+    out[base + 5] = instance.rgb[1] * instance.amplitude;
+    out[base + 6] = instance.rgb[2] * instance.amplitude;
+    out[base + 7] = instance.alpha;
+    write += 1;
+
+    // Screen-space target for hover. Same projection as `reverseZProjection` + `viewFromBasis`,
+    // computed in doubles here so a root-distance centre does not lose its sub-pixel position.
+    const right = x * basis.right.x + y * basis.right.y + z * basis.right.z;
+    const up = x * basis.up.x + y * basis.up.y + z * basis.up.z;
+    const ndcX = right / depth / (tanHalf * aspect);
+    const ndcY = up / depth / tanHalf;
+    const screenX = (ndcX + 1) * 0.5 * viewportWidthPx;
+    const screenY = (1 - ndcY) * 0.5 * viewportHeightPx;
+
+    const key = formatAddress(instance.address);
+    const box = boxes.get(key);
+    if (box) {
+      box.minX = Math.min(box.minX, screenX);
+      box.maxX = Math.max(box.maxX, screenX);
+      box.minY = Math.min(box.minY, screenY);
+      box.maxY = Math.max(box.maxY, screenY);
+      box.seen = true;
+    } else {
+      boxes.set(key, {
+        address: instance.address,
+        minX: screenX,
+        maxX: screenX,
+        minY: screenY,
+        maxY: screenY,
+        seen: true,
+      });
+    }
+  }
+
+  const hits: FieldHit[] = [];
+  for (const box of boxes.values()) {
+    const width = box.maxX - box.minX;
+    const height = box.maxY - box.minY;
+    const radiusPx = Math.max(FIELD_HOVER_MIN_PX, Math.hypot(width, height) * 0.5);
+    hits.push({
+      address: box.address,
+      screenX: (box.minX + box.maxX) * 0.5,
+      screenY: (box.minY + box.maxY) * 0.5,
+      radiusPx,
+    });
+  }
+
+  return { instances: out, count: write, hits, viewProjection, cameraRight: basis.right, cameraUp: basis.up };
 }
 
 /**

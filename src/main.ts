@@ -190,6 +190,21 @@ window.__ugb = {
   get precisionReport() {
     return renderer?.precisionReport() ?? null;
   },
+  /** The field's drawn counts and selection, for capture evidence. */
+  get field() {
+    return renderer?.fieldReport() ?? null;
+  },
+  /** Hover targets in device pixels, as the pointer hit test sees them. */
+  get fieldHits() {
+    return (
+      renderer?.fieldHits().map((hit) => ({
+        address: formatAddress(hit.address),
+        x: hit.screenX,
+        y: hit.screenY,
+        radiusPx: hit.radiusPx,
+      })) ?? []
+    );
+  },
   sampleCanvas() {
     if (!renderer) return Promise.reject(new Error('The renderer is not ready.'));
     return renderer.sampleFrame();
@@ -582,6 +597,7 @@ async function init(attempt: number): Promise<AppHandle> {
       camera: state.camera,
       system,
       galaxy,
+      galaxyAddress: galaxy ? galaxyAddressOf(state.address) : null,
       galaxyTier: GALAXY_TIER,
       precision: probe,
       precisionMode: state.precision ?? 'fixed',

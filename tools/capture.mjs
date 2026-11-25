@@ -149,6 +149,7 @@ async function captureShot(browserInstance, baseUrl, outDir, shot) {
         // The live crossfade and population: evidence that the galaxy pass actually ran, and
         // that the still is the frame the manifest says it is.
         galaxy: debug.galaxy,
+        field: debug.field,
         state: debug.state,
         precisionReport: debug.precisionReport,
         // The app's own verdict on the query string. Non-empty means it replaced a value with
@@ -182,6 +183,7 @@ async function captureShot(browserInstance, baseUrl, outDir, shot) {
     assertDarkOnly(shot.name, observed);
     assertPrecisionControl(shot, observed.precisionReport);
     assertGalaxy(shot, observed.galaxy);
+    assertField(shot, observed.field);
 
     const sample = await page.evaluate(() => window.__ugb.sampleCanvas());
     if (!Number.isFinite(sample.mean) || !Number.isFinite(sample.stdev)) {
@@ -218,6 +220,7 @@ async function captureShot(browserInstance, baseUrl, outDir, shot) {
       state: observed.state,
       precisionReport: observed.precisionReport,
       galaxy: observed.galaxy,
+      field: observed.field,
       clip: shot.clip ?? null,
       url: observed.url,
       viewport: observed.viewport,
@@ -310,6 +313,14 @@ function validateShot(shot, file) {
       !(shot.expectGalaxyLod >= 0 && shot.expectGalaxyLod <= 1)
     ) {
       throw new Error(`${where}: expectGalaxyLod must be a number in [0, 1] when present.`);
+    }
+  }
+  if (shot.expectField !== undefined) {
+    for (const key of ['minGalaxies', 'minPoints', 'minSmudges']) {
+      const value = shot.expectField?.[key];
+      if (value !== undefined && (!Number.isInteger(value) || value < 0)) {
+        throw new Error(`${where}: expectField.${key} must be a non-negative integer.`);
+      }
     }
   }
 }
@@ -448,6 +459,35 @@ function assertGalaxy(shot, galaxy) {
       `Shot ${shot.name} has lod ${galaxy.lod.toFixed(3)}, not the expected ` +
         `${shot.expectGalaxyLod.toFixed(3)} (camera or trigger drifted).`,
     );
+  }
+}
+
+/**
+ * The neighbouring-galaxy field drew the tiers the shot claims. A still can prove the counts and the
+ * split; it cannot prove a transition, and nothing here re-derives the selection.
+ */
+function assertField(shot, field) {
+  if (shot.expectField === undefined) return;
+  if (!field) {
+    throw new Error(`Shot ${shot.name} expected the field pass, but no field frame exists.`);
+  }
+  const problems = [];
+  if (field.drawn <= 0) problems.push('no field instances were uploaded');
+  for (const [key, label] of [
+    ['minGalaxies', 'selected galaxies'],
+    ['minPoints', 'point-tier galaxies'],
+    ['minSmudges', 'smudge-tier galaxies'],
+  ]) {
+    const expected = shot.expectField[key];
+    if (expected === undefined) continue;
+    if (field[key.slice(3).toLowerCase()] < expected) {
+      problems.push(
+        `only ${field[key.slice(3).toLowerCase()]} ${label}, expected at least ${expected}`,
+      );
+    }
+  }
+  if (problems.length > 0) {
+    throw new Error(`Shot ${shot.name} did not draw the field it claims:\n${problems.map(indent).join('\n')}`);
   }
 }
 
