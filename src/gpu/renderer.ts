@@ -21,7 +21,6 @@ import { displayOrbitRadius } from '../universe/system';
 import { cameraBasis, FOV_Y_RAD, projectPoint } from '../render/camera';
 import { buildSceneFrame, displayScaleM, type SceneFrame } from '../render/system-scene';
 import {
-  GALAXY_GAIN,
   GALAXY_INSTANCE_FLOATS,
   GALAXY_MAX_INSTANCES,
   WATCHDOG_FRAME_MS,
@@ -474,8 +473,8 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
       galaxyParams[21] = next.cameraUp.y;
       galaxyParams[22] = next.cameraUp.z;
       galaxyParams[23] = 0;
-      galaxyParams[24] = next.lod;
-      galaxyParams[25] = GALAXY_GAIN;
+      galaxyParams[24] = next.resolve;
+      galaxyParams[25] = next.gain;
       galaxyParams[26] = next.exposure;
       galaxyParams[27] = time;
       device.queue.writeBuffer(galaxyUniform, 0, galaxyParams);

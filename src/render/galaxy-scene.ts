@@ -56,22 +56,120 @@ export function galaxyMaxDistanceM(radius: number): number {
 export const GALAXY_MAX_DISTANCE_M = galaxyMaxDistanceM(GALAXY_RADIUS_M);
 
 /**
- * The smallest a galaxy impostor may get, in device pixels **at 1080p**. A point that shrinks
- * below a pixel disappears between samples, and 45k sub-pixel dots read as stipple rather than a
- * disc; the minimum footprint is what keeps the field continuous. It is the first knob the budget
- * turns (issue 04 D6), and it is scaled by the viewport height in `writeGalaxyFrame` so 4K and
- * 1080p keep the same visual density instead of 4K becoming a sparser field.
+ * The impostor's screen footprint, in device pixels **at 1080p**.
+ *
+ * The footprint is constant in pixels because a star is a point source: its apparent size is the
+ * optics' PSF, not its distance. What must *not* be constant is the number of stars a pixel holds —
+ * that falls as `1/distance²`, which is what makes approaching resolve the field instead of merely
+ * enlarging it.
+ *
+ * Earlier values (`4.65`–`5.05`) came from issue 04 D6, which measured *grain* on the whole-frame
+ * image and concluded "footprint, not count, controls stipple". That was right about stipple and
+ * wrong about what the eye was being asked to see: a 9.7 px diameter soft sprite at every distance
+ * tiles the disc into a continuous carpet at the gated 2.6 R framing (median visible blob 400 px
+ * across, 6% of peaks with real contrast), so there is no "star" anywhere in the picture to resolve
+ * into. The owner's reference field measures a 2 px median peak with 90% of the disc black.
+ *
+ * The spread matters as much as the span: `MIN` is a dim star, `MAX` a bright one, and the gap
+ * between them is the per-star size cue the iteration-4 gate asked for (flaw F1). It is scaled by
+ * `viewportHeightPx / 1080` so 4K keeps the same covered fraction instead of becoming sparse.
+ *
+ * **Both footprints exist, and `resolve` chooses.** `GALAXY_BOOT_*` is the old 9.7 px sprite: at
+ * the orrery the disc is an unresolved dust band behind the system, its stars overlap ~19×, and
+ * the wide sprite is what makes that a smooth band instead of a belt of points (ADR-0015 pins that
+ * frame). `GALAXY_STAR_*` is the resolved field. Interpolating by `resolve` keeps Layer 2's boot
+ * frame exactly as it was while the approach resolves — which is also the physical reading: the
+ * same population is unresolved when far and resolved when near.
+ *
+ * Not `lod`: `lod` also falls when the camera enters the disc, which would revert a deep view to
+ * the boot blob. See `GALAXY_SPRITE_RESOLVE_START_R`.
  */
-export const GALAXY_STAR_MIN_PX = 4.65;
-/** The largest a dim impostor gets, before `size` spreads the brighter stars out further. */
-export const GALAXY_STAR_MAX_PX = 5.05;
+export const GALAXY_STAR_MIN_PX = 1.10;
+/** The largest a bright impostor gets. See `GALAXY_STAR_MIN_PX` for why the span is wide. */
+export const GALAXY_STAR_MAX_PX = 3.10;
+/** The boot/orrery footprint: the pre-resolve sprite, kept so Layer 2's dust band does not change. */
+export const GALAXY_BOOT_STAR_MIN_PX = 4.65;
+/** The largest boot impostor. See `GALAXY_BOOT_STAR_MIN_PX`. */
+export const GALAXY_BOOT_STAR_MAX_PX = 5.05;
 /**
- * Overall additive gain. The band is visible from the orrery (the thesis's "faint dust band")
- * but has to stay behind the orrery, not compete with it. Re-calibrated for the 55,000-star rich
- * disc and wider mid-body impostor overlap so arms stay continuous without blowing out mean
- * luminance or filling the inter-arm lanes.
+ * Overall additive gain **at `resolve` 0** (the orrery), unchanged from the gated baseline.
+ *
+ * A star's total light is `amplitude · gain · ∫shape · (2·footprintPx)²`. Every other gain is
+ * derived from this one by holding that product constant (`galaxyGain`), so moving the footprint
+ * — or the fragment profile — redistributes the same flux instead of dimming or lifting the disc.
+ * The arithmetic and its measured effect are in `docs/notes/galaxy-never-resolves-on-approach.md`.
  */
 export const GALAXY_GAIN = 0.194;
+
+/**
+ * Where the sprite stops being the orrery's dust band and starts being a resolved star, in
+ * multiples of the **galaxy radius** from the home star.
+ *
+ * This is deliberately *not* `lod`. `lod` answers "is the galaxy legible as a spiral" — it is a
+ * property of the disc's silhouette against the frame, and it correctly falls to 0 both at the
+ * orrery and when the camera is inside the disc. Keying the sprite on it therefore meant that
+ * flying *into* the disc silently put every star back to the 9.7 px boot blob, and the last leg of
+ * the approach collapsed into undifferentiated grain (the iteration-5 gate's binding flaw).
+ *
+ * "Has the camera left the system?" is the question the sprite actually depends on, and it has a
+ * clean seven-decade margin on this population: the orrery orbits the home star at ~7e12 m, which
+ * is 1.4e-8 R, while the closest a galaxy view reaches is ~0.5 R. The ramp is 1e-4 R → 1e-3 R:
+ * ~7,000× (four decades) above the orrery and ~500× (under three decades) below the nearest
+ * resolved view, so no legitimate framing sits inside the ramp. It is monotonic along both zoom
+ * paths — out of the system, and in through the disc — so there is exactly one crossing and no
+ * reversal to pop.
+ *
+ * ADR-0015 pins the orrery frame as a smooth dust band: `resolve` is 0 there, so the wide sprite,
+ * the wide footprint, the boot gain and the boot reveal window are all still selected, and that
+ * frame is byte-identical.
+ */
+export const GALAXY_SPRITE_RESOLVE_START_R = 1e-4;
+/** Full resolution distance, in galaxy radii. See `GALAXY_SPRITE_RESOLVE_START_R`. */
+export const GALAXY_SPRITE_RESOLVE_FULL_R = 1e-3;
+
+/**
+ * How resolved the field is, 0 at the orrery and 1 once the camera is a thousandth of the galaxy's
+ * radius from home (the whole disc, and anything inside it, is 1).
+ *
+ * `cameraToHomeM` — not the distance to the galactic centre — because home sits at 0.55 R from the
+ * centre and is the orbit target: the two views that must be told apart, the orrery and a deep
+ * zoom, are the *same* point in the disc's frame and differ only in how far the eye has travelled.
+ */
+export function galaxyResolve(radius: number, cameraToHomeM: number): number {
+  return smoothstep(
+    GALAXY_SPRITE_RESOLVE_START_R * radius,
+    GALAXY_SPRITE_RESOLVE_FULL_R * radius,
+    cameraToHomeM,
+  );
+}
+
+const BOOT_MEAN_PX = (GALAXY_BOOT_STAR_MIN_PX + GALAXY_BOOT_STAR_MAX_PX) / 2;
+const RESOLVED_MEAN_PX = (GALAXY_STAR_MIN_PX + GALAXY_STAR_MAX_PX) / 2;
+/** `∫shape` over the unit quad for the boot profile (`0.72·core + 0.28·w`), Simpson 1e6. */
+const BOOT_PROFILE_INTEGRAL = 0.690718;
+/** `∫shape` for the resolved profile (`0.93·core + 0.07·w²`), Simpson 1e6. */
+const RESOLVED_PROFILE_INTEGRAL = 0.343501;
+
+/** The impostor footprint's lower bound at this `resolve`, in device px at 1080p. */
+export function galaxyFootprintMinPx(resolve: number): number {
+  return GALAXY_BOOT_STAR_MIN_PX + (GALAXY_STAR_MIN_PX - GALAXY_BOOT_STAR_MIN_PX) * resolve;
+}
+
+/** The impostor footprint's upper bound at this `resolve`, in device px at 1080p. */
+export function galaxyFootprintMaxPx(resolve: number): number {
+  return GALAXY_BOOT_STAR_MAX_PX + (GALAXY_STAR_MAX_PX - GALAXY_BOOT_STAR_MAX_PX) * resolve;
+}
+
+/**
+ * The additive gain that keeps each star's flux constant as the footprint and profile move with
+ * `resolve`. Linear in neither term — it is `1 / r²` — so it is computed rather than interpolated.
+ */
+export function galaxyGain(resolve: number): number {
+  const meanPx = BOOT_MEAN_PX + (RESOLVED_MEAN_PX - BOOT_MEAN_PX) * resolve;
+  const integral =
+    BOOT_PROFILE_INTEGRAL + (RESOLVED_PROFILE_INTEGRAL - BOOT_PROFILE_INTEGRAL) * resolve;
+  return GALAXY_GAIN * (BOOT_MEAN_PX / meanPx) ** 2 * (BOOT_PROFILE_INTEGRAL / integral);
+}
 
 /**
  * The local field's collapse window, in projected pixels. Five thousand stars sit inside 100 ly
@@ -201,6 +299,17 @@ export interface GalaxyFrame {
   readonly identity: number;
   /** Per-seed apparent-area exposure factor (`1.0` at `lod === 0` so Layer 2 is untouched). */
   readonly exposure: number;
+  /**
+   * The additive gain for this frame's `resolve`, derived so each star emits the same flux while
+   * its footprint and profile blend from the boot sprite to the resolved one.
+   */
+  readonly gain: number;
+  /**
+   * How resolved the field is, 0 at the orrery and 1 in any galaxy view. Distinct from `lod`: this
+   * one never falls when the camera enters the disc. It is what the sprite, the profile blend and
+   * the gain key on. See `galaxyResolve`.
+   */
+  readonly resolve: number;
   /** The same reverse-Z projection the orrery uses, so the two passes share one camera. */
   readonly viewProjection: Float32Array;
   readonly cameraRight: Vec3;
@@ -350,9 +459,17 @@ export function writeGalaxyFrame(
   const basis = cameraBasis(camera.yaw, camera.pitch);
   const viewProjection = multiply(reverseZProjection(aspect, NEAR_UNITS), viewFromBasis(basis));
 
-  // The faint population fills in behind the bright arm tracers as the crossfade proceeds. The
-  // threshold moves smoothly with `lod`, so there is no brightness class that appears at once —
-  // and its window closes to zero at full legibility, or the dimmest third of the disc would stay
+  // How resolved the sprite is. `lod` says whether the galaxy reads as a spiral *object* and is 0
+  // both at the orrery and inside the disc; this says whether the camera has left the system, and
+  // is 1 everywhere the galaxy is the subject. Everything about drawing a *star* keys on this, so
+  // flying into the disc resolves the field instead of reverting it to the boot dust band. See
+  // `galaxyResolve` for why the threshold has seven decades of margin.
+  const cameraToHomeM = Math.hypot(camera.x, camera.y, camera.z);
+  const resolve = galaxyResolve(galaxy.radius, cameraToHomeM);
+
+  // The faint population fills in behind the bright arm tracers as the field resolves. The
+  // threshold moves smoothly with `resolve`, so there is no brightness class that appears at once —
+  // and its window closes to zero at full resolution, or the dimmest third of the disc would stay
   // suppressed in the finished galaxy and the field would read as stipple.
   //
   // `0.06` is calibrated against the population, not picked: disc brightness is
@@ -360,17 +477,16 @@ export function writeGalaxyFrame(
   // than half the in-frame boot stars were withheld — and since only ≈750 of 40 000 disc
   // impostors fall in the orrery's 50°×80° FOV, that withheld majority was the whole band. With
   // the threshold down at 0.06 the plane's faint stripe is drawn instead of culled.
-  const threshold = 0.06 * (1 - legibility.lod);
-  // No floor: the window has to close to exactly zero at lod 1, or the dimmest stars stay partly
-  // suppressed in the finished galaxy. With a `max(0.02, …)` floor a nucleus star at 0.004
+  const threshold = 0.06 * (1 - resolve);
+  // No floor: the window has to close to exactly zero at resolve 1, or the dimmest stars stay
+  // partly suppressed in the finished galaxy. With a `max(0.02, …)` floor a nucleus star at 0.004
   // brightness (dim bulge times the nucleus gradient) sat inside a 0.02-wide window and never
-  // reached full reveal — 1650 of 40 000 disc stars were held back at lod 1.
-  const revealWidth = 0.24 * (1 - legibility.lod);
+  // reached full reveal — 1650 of 40 000 disc stars were held back at full legibility.
+  const revealWidth = 0.24 * (1 - resolve);
 
   // How many pixels the whole local field spans around home. Its stars all project inside this
   // radius, so once it is a couple of pixels they are one saturated dot on top of the star.
-  const localFieldPx =
-    (LOCAL_RADIUS_M * focalPx) / Math.max(Math.hypot(camera.x, camera.y, camera.z), 1e-9);
+  const localFieldPx = (LOCAL_RADIUS_M * focalPx) / Math.max(cameraToHomeM, 1e-9);
   const localConvergence = smoothstep(
     LOCAL_CONVERGENCE_MIN_PX,
     LOCAL_CONVERGENCE_FULL_PX,
@@ -382,9 +498,11 @@ export function writeGalaxyFrame(
   // every star measures its angular separation from this one point.
   const homeRel = { x: -camera.x / scaleM, y: -camera.y / scaleM, z: -camera.z / scaleM };
   const homeDistance = Math.hypot(homeRel.x, homeRel.y, homeRel.z);
-  // The gap only exists once the fields share a frame; at lod 0 the galaxy is a band behind the
-  // orrery and carving a hole in it would be a change to Layer 2's frame for no reason.
-  const homeGapPx = HOME_GAP_PX * legibility.lod;
+  // The gap only exists once the fields share a frame; at resolve 0 the galaxy is a band behind
+  // the orrery and carving a hole in it would be a change to Layer 2's frame for no reason. It
+  // follows `resolve` rather than `lod` so the home star stays findable in the deep field, where
+  // `lod` has fallen but the field is at its most resolved.
+  const homeGapPx = HOME_GAP_PX * resolve;
 
   // Balance apparent surface brightness across galaxies whose centres sit at slightly different
   // distances from the camera. The reference framing distance is `2.6 R` **of this galaxy**, so a
@@ -399,13 +517,20 @@ export function writeGalaxyFrame(
   );
   const distRatio = centreDistance / (2.6 * galaxy.radius);
   const rawExposure = Math.min(1.55, Math.max(0.80, Math.pow(Math.max(distRatio, 0.35), -0.40)));
+  // Exposure stays on `lod`, deliberately. It normalises apparent surface brightness *between
+  // galaxies at the framing distance*, which only means something while the disc is being compared
+  // as a whole object. Inside the disc the ratio collapses toward zero and the formula would
+  // over-brighten every star by 50% for no viewer-legible reason, so `lod`'s 0 there (exposure 1)
+  // is the correct answer and this is the one term that must not follow `resolve`.
   const exposure = 1 + (rawExposure - 1) * legibility.lod;
-  const sizeBias = 0.15 * legibility.lod;
+  const sizeBias = 0.15 * resolve;
 
-  // At lod 0 (boot/orrery view), the disc forms the faint sky dust band behind the isotropic
-  // local field. Compensate for the denser 55k disc and wider impostor PSF at lod 0 so the dust
-  // band keeps its anisotropy behind the orrery (axisRatio >= 2.2), blending cleanly to 1.0 by lod 1.
-  const discBootLift = 1 - 0.12 * (1 - legibility.lod);
+  // At resolve 0 (boot/orrery view), the disc forms the faint sky dust band behind the isotropic
+  // local field. Compensate for the denser 55k disc and wider impostor PSF there so the dust band
+  // keeps its anisotropy behind the orrery (axisRatio >= 2.2), blending cleanly to 1.0 as the
+  // field resolves. Following `resolve` keeps the compensation tied to the wide sprite it exists
+  // for: once the sprite is tight the extra dimming would be unmotivated.
+  const discBootLift = 1 - 0.12 * (1 - resolve);
 
   const pack = (star: GalaxyStar, fieldReveal = 1, emissionScale = 1): void => {
     // The system's own star is the identity impostor: the orrery's glare quad keeps a minimum
@@ -418,13 +543,16 @@ export function writeGalaxyFrame(
     const z = (star.z - camera.z) / scaleM;
     const distance = Math.hypot(x, y, z);
 
-    // `size` runs 0.55..1.65 in the generator; map it to a 1080p footprint, then scale with the
-    // viewport so the same fraction of the frame is covered at any height.
+    // `size` runs 0.55..1.65 in the generator; map it to a footprint that blends from the boot
+    // sprite to the resolved one as `resolve` rises, then scale with the viewport so the same
+    // fraction of the frame is covered at any height. `sizeBias` nudges the whole field one notch
+    // larger once the field resolves, which keeps the arms continuous without flattening the
+    // spread that makes one star distinguishable from the next.
     const sizeFraction = clamp01((star.size - 0.55) / 1.1);
     const adjustedSize = clamp01(sizeFraction + sizeBias);
-    const footprintPx =
-      (GALAXY_STAR_MIN_PX + (GALAXY_STAR_MAX_PX - GALAXY_STAR_MIN_PX) * adjustedSize) *
-      (viewportHeightPx / 1080);
+    const minPx = galaxyFootprintMinPx(resolve);
+    const maxPx = galaxyFootprintMaxPx(resolve);
+    const footprintPx = (minPx + (maxPx - minPx) * adjustedSize) * (viewportHeightPx / 1080);
     // A world-space radius that projects to the footprint. Never zero: the quad would vanish.
     const radius = Math.max((footprintPx * distance) / focalPx, 1e-12);
 
@@ -497,6 +625,8 @@ export function writeGalaxyFrame(
     contrast: legibility.contrast,
     identity: legibility.fit * legibility.resolved,
     exposure,
+    gain: galaxyGain(resolve),
+    resolve,
     viewProjection,
     cameraRight: basis.right,
     cameraUp: basis.up,

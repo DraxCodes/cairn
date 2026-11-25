@@ -1,0 +1,44 @@
+{
+  "schemaVersion": 1,
+  "kind": "hillclimb",
+  "status": "passed",
+  "startedAt": "2026-11-25T20:55:00.000Z",
+  "endedAt": "2026-11-25T22:20:00.000Z",
+  "base": {
+    "name": "drax-ai-workflow",
+    "version": "0.7.1",
+    "commit": "e63ff43"
+  },
+  "project": "UniverseGoBrr",
+  "task": "Layer 3 perception gate, iteration 6 (ticket 06 item 4, the resolve pass): the iteration-5 gate scored 7/10 because the resolve pass keyed the impostor sprite on `lod`, whose `fit` term collapses as the disc overfills the frame, so the approach reverted every star to the 9.7 px boot blob below ~1.3 R. This cut keys the footprint, fragment profile and additive gain on a new `galaxyResolve(radius, cameraToHomeM)` (ramp 1e-4 R -> 1e-3 R), and swaps the bulge to the field's smallest sprites with emission lifted to hold flux. Chair-owned; no external handoff.",
+  "commit": "uncommitted tree at gate time (base 0904d19); the gate ran on the working tree",
+  "models": [
+    "surplus30/deepseek-v4.1-flash-1017#high (chair)",
+    "surplus30/deepseek-v4.1-flash-1017#high (experience gate, quality-gatekeeper)",
+    "surplus/glm-5.3-flash (blindspot, visual-review seat)"
+  ],
+  "rubric": "perception",
+  "verdict": "8/10, SHIP. Target met: the approach now resolves at every rung instead of reverting below 1.3 R (bright peaks 1.2 R 4,513 -> 20,798; 0.8 R 3,981 -> 12,742; 0.5 R 4,103 -> 7,811), and the inner disc stipples instead of reading as a cream fill beside crisp arms (nucleus patch peaks +9.7% with the arm annulus unchanged). The gate scored 8, not 9, because three named imperfections remain: (1) the population is two hues where the owner's references carry pink HII and blue OB families (peak chroma 0.106 vs 0.118-0.373) - an APPEARANCE_VERSION change deliberately outside the approved shader+pack scope; (2) resolved points are still soft (FWHM 4 px at 2.6 R vs the refs' 2 px, 39% of peaks with contrast >0.3 vs 60-64%, and 6-10 px discs at 1:1 4K); (3) the 0.5 R rung is the weakest tile (41% of the scene above 0.02, mean 0.0286) because 60k stars cannot fill a sphere the camera stands inside.",
+  "notes": "Floor green on the gated tree: tsc clean, vitest 27 files / 340 passed + 1 skipped, build 124.48 kB / 42.57 kB gzip, capture 20/20 with 0 failures (verdict-checked in summary.json). The boot frame was byte-identical (288b3693...) with the resolve change alone; the bulge emission swap then moved it to mean 0.0318 -> 0.0321, stdev 0.0548 -> 0.0551, nucleus patch 13.3 -> 13.5 peaks/1k, which the owner accepted as a boot re-colour. Version: GALAXY_VERSION 10 -> 11; APPEARANCE_VERSION stays 9 because no RNG draw changed, only the mapping from a draw to a sprite size and emission scale. Blindspot pass ran in three calls on 1,200x800 crops and a half-scale sheet - the bound reviewer returns an empty response above ~1 MP, so whole frames could not be shown - and produced 15 findings: one real budget limit (the 0.5 R rung), one real framing fact (the orbit target is the home star, so the nucleus leaves the frame as the camera closes), one refuted instrument bug (a crop tool clamped past the frame's last row and repeated one scanline; crop.mjs now throws instead of clamping), and the rest palette or out of scope. The gate accepted that adjudication and independently re-cropped the frame to confirm the refutation. Not run by anyone: probe:watchdog, verify:dev, the full probe set; the wheel handler itself was not exercised by the gate. opencode.json and package-lock.json are dirty in the tree and are excluded from the commit.",
+  "scores": {
+    "perception": 8,
+    "baseline": 7
+  },
+  "evidence": [
+    "docs/issues/gates/gate-layer-3-iteration-6-brief.md",
+    "docs/issues/gates/gate-layer-3-iteration-5-brief.md",
+    "docs/notes/galaxy-never-resolves-on-approach.md",
+    ".scratch/sheets/approach-E.png",
+    ".scratch/ladder-E/ladder.json",
+    ".scratch/captures/summary.json",
+    ".scratch/gate6/galaxy-core-1to1.png",
+    ".scratch/gate6/deep-1.2R-1to1-clean.png",
+    ".scratch/ref-crops-E/ours-2.6R-arm.png",
+    ".scratch/ref-crops-E/ours-core-3x.png",
+    ".scratch/crops/boot-before.png",
+    ".scratch/crops/boot-after.png",
+    ".scratch/gate6/run-arm/findings.glm.json",
+    ".scratch/gate6/run-b/findings.glm.json",
+    ".scratch/gate6/run-c/findings.glm.json"
+  ]
+}

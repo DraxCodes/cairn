@@ -177,16 +177,58 @@ is its evidence (10/10).
    passed. Caveats: the harness `arm-measure.test.ts` is opt-in (`UGB_MEASURE=1`) and asserts
    nothing - its numbers are a calibration to paste into `galaxy-scene.ts`.
 
-   **Gate: `perception` 8/10, SHIP** (`.scratch/runs/layer3-iteration4-gate.json`). The three nits
-   that hold it below 9, all recorded and carried: (1) 4K 1:1 stars are uniform pebbles with no
-   per-star size cue - the one change that would reach 9, and it is shader work (Neon handoff
-   territory); (2) halo clumps at the top of the halo range read as detached wads; (3) lane:arm
+   **Gate: the iteration-4 `perception` 8/10 is WITHDRAWN (2026-11-25).** It was scored from a
+   single still at 2.6 R (`.scratch/runs/layer3-iteration4-gate.json`), so it could not see the
+   defect the owner then reported: *"the galaxy has no detail to resolve at any zoom."* The still
+   was already wrong on its own terms — a 400 px median "star", 6% of peaks with real contrast,
+   2.7% of the disc dark, against the owner's references at 2 px / 60-64% / 90% — because the
+   impostor footprint was fixed at 4.65–5.05 px, which cancels the projection exactly. Note with
+   the measurements and the fix: `docs/notes/galaxy-never-resolves-on-approach.md`. Resolve pass:
+   `docs/issues/gates/gate-layer-3-iteration-5-brief.md`. The three carried nits still stand,
+   except (1), the per-star size cue, which this pass closes.
+
+   **The three nits the withdrawn gate recorded:** (1) 4K 1:1 stars are uniform pebbles with no
+   per-star size cue — closed by the resolved footprint's 1.10–3.10 px spread; (2) halo clumps at
+   the top of the halo range read as detached wads; (3) lane:arm
    width 2.33 at the thin-arm end. The blindspot pass ran and found no art defect; of its 12
    findings 9 were downscale misreads of HUD text and 2 restated the home-star camera anchor. Its
    one real hit was against **my own brief**, not the art: the camera targets the home star, which
    is a random point in the disc, so the nucleus sits ~237 px off frame centre by design. Proof of
    the size law now exists at a fixed camera: `--fixed-distance-m 3.0e21` shows `v1/2` at ~52 px and
    `v1/0` at ~196 px from identical camera coordinates.
+
+   **Iteration 5 scored 7/10.** Its binding flaw: the resolve pass keyed the sprite on `lod`, and
+   `lod`'s `fit` term collapses as the disc overfills the frame, so the approach reverted to the
+   boot blob below ~1.3 R. Secondary: the bulge read as a smooth cream fill beside crisp arms.
+   Brief: `docs/issues/gates/gate-layer-3-iteration-5-brief.md`.
+
+   **Iteration 6 (the current tree) fixes both at their cause.** The sprite, profile and gain key on
+   a new `galaxyResolve(radius, cameraToHomeM)` (1e-4 R → 1e-3 R, which no legitimate framing sits
+   inside), so the deep leg resolves instead of reverting; bright-peak counts at 1.2 / 0.8 / 0.5 R
+   went 4,513 / 3,981 / 4,103 → 20,798 / 12,742 / 7,811. The bulge draws the field's *smallest*
+   sprites with emission lifted to hold flux (nucleus peaks +9.7%, arm annulus unchanged).
+   `GALAXY_VERSION` 10→11; `APPEARANCE_VERSION` stays 9 (no draw changed). Brief and blindspot
+   adjudication: `docs/issues/gates/gate-layer-3-iteration-6-brief.md`. Named, not fixed: the
+   population's chroma and per-unit brightness (an `APPEARANCE_VERSION` change, out of the approved
+   approach), and the 0.5 R rung's sparseness at the 60k budget.
+
+   **Gate: `perception` 8/10, SHIP** (`.scratch/runs/layer3-iteration6-gate.json`, run
+   `20261125T222530-c8c06cf8`). The gate confirmed the sequence holds below 1.3 R, the inner disc
+   stipples, and the boot band is still smooth; it scored 8, not 9, on the two-hue palette, the 4 px
+   star width at 2.6 R, and the 0.5 R rung. The blindspot pass ran (three calls, crops only — the
+   bound reviewer returns empty above ~1 MP) and its one render "major" was my crop tool clamping
+   past the last row, now an error instead of a smear.
+
+   **One correction to the gate's record, for the next session.** The gate saw a 16 px cream
+   annulus around the home star at 0.5 R and called it pre-existing because it is pixel-identical in
+   `.scratch/ladder-D/d-0.50R.png`. That ladder is *after* the resolve change, so the comparison does
+   not support it: `.scratch/ladder-C/d-0.50R.png` (before) shows a solid cream disc. The annulus is
+   **introduced by this cut** — with 1.1–3.1 px sprites the disc's 120 ly exclusion sphere around
+   home resolves into a visible ring, where the 9.7 px boot sprite used to smear over it, and its
+   centre is empty because `writeGalaxyFrame` deliberately skips the home star (`if (star.home)
+   return`). Candidate fix: draw the home star in this pass at deep zoom, or feather the exclusion
+   edge with the same `resolve`-gated ring. Not fixed here; the gate scored the artifact as it
+   stands and 8 is ship.
 
    **Not done for this item:** the security lens was skipped, not passed - `surplus/glm-5.3` was
    unroutable at its `min80` floor (best eligible discount 69.4%) and the rule is to note a skip

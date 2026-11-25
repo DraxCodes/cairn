@@ -12,14 +12,16 @@ import { defaultSystemCamera, displayScaleM } from './system-scene';
 import {
   GALAXY_INSTANCE_FLOATS,
   GALAXY_MAX_INSTANCES,
-  GALAXY_STAR_MAX_PX,
-  GALAXY_STAR_MIN_PX,
   armModulation,
   f32Ulp,
   f64Ulp,
+  galaxyFootprintMaxPx,
+  galaxyFootprintMinPx,
+  galaxyGain,
   galaxyLegibility,
   galaxyLod,
   galaxyMaxDistanceM,
+  galaxyResolve,
   nextQualityTier,
   writeGalaxyFrame,
 } from './galaxy-scene';
@@ -189,17 +191,68 @@ describe('the impostor buffer', () => {
         );
         const px = (radius / distance) * focalPx;
         // 1080p is the footprint constants' reference height, so the scale is exactly 1 here.
-        // The lower bound is the load-bearing one (a sub-pixel point disappears between samples);
-        // the upper bound guards a runaway radius. Both read the constants, so tuning the look
-        // does not leave a stale literal behind.
-        expect(px, `instance ${sample.index} at ${frame.lod.toFixed(3)}`).toBeGreaterThanOrEqual(
-          GALAXY_STAR_MIN_PX * 0.999,
+        // The bounds move with the sprite's `resolve`, so they are read at the frame's own value:
+        // the wide boot sprite at 0, the resolved point at 1. Both read the exported law, so tuning
+        // the look does not leave a stale literal behind.
+        expect(px, `instance ${sample.index} at ${frame.resolve.toFixed(3)}`).toBeGreaterThanOrEqual(
+          galaxyFootprintMinPx(frame.resolve) * 0.999,
         );
-        expect(px, `instance ${sample.index} at ${frame.lod.toFixed(3)}`).toBeLessThanOrEqual(
-          GALAXY_STAR_MAX_PX * 1.001,
+        expect(px, `instance ${sample.index} at ${frame.resolve.toFixed(3)}`).toBeLessThanOrEqual(
+          galaxyFootprintMaxPx(frame.resolve) * 1.001,
         );
       }
     }
+  });
+
+  it('holds each star\'s flux constant as the footprint and profile resolve', () => {
+    // The footprint shrinks 4.85 → 2.10 px and the profile tightens as `resolve` rises. If the
+    // gain did not compensate, the boot band would dim and the resolved field would brighten - the
+    // disc would change brightness for a reason no viewer could name. This pins the invariant the
+    // two laws exist to serve: `gain · r² · ∫shape` is the same at every resolve value.
+    const integrals = [0.690718, 0.343501];
+    const flux = (resolve: number) => {
+      const meanPx = (galaxyFootprintMinPx(resolve) + galaxyFootprintMaxPx(resolve)) / 2;
+      const integral = integrals[0]! + (integrals[1]! - integrals[0]!) * resolve;
+      return galaxyGain(resolve) * meanPx ** 2 * integral;
+    };
+    const boot = flux(0);
+    for (const resolve of [0, 0.25, 0.5, 0.75, 1]) {
+      expect(flux(resolve) / boot).toBeCloseTo(1, 9);
+    }
+    // And the endpoints are the two calibrated values: the gated baseline gain, and the flux-neutral
+    // gain for the resolved sprite (~2.08, from 0.194 · (4.85/2.10)² · (0.690718/0.343501)).
+    expect(galaxyGain(0)).toBeCloseTo(0.194, 9);
+    expect(galaxyGain(1)).toBeCloseTo(2.081, 2);
+  });
+
+  it('resolves the sprite by camera distance from home, not by arm legibility', () => {
+    // The iteration-5 gate's binding flaw: `lod` is 0 both at the orrery and inside the disc, so
+    // keying the sprite on it reverted every star to the boot blob as the camera flew inward. The
+    // two views are the *same* point in the disc's frame (home is 0.55 R from the centre and is
+    // the orbit target), so the only thing that separates them is how far the eye has travelled
+    // from home. This pins that: the orrery is unresolved, and a deep zoom is resolved even
+    // though its `lod` has collapsed.
+    expect(galaxyResolve(GALAXY.radius, Math.hypot(ORRERY.x, ORRERY.y, ORRERY.z))).toBe(0);
+
+    const deep = orbitTo(0, PITCH, 0.5 * GALAXY.radius);
+    const legibility = galaxyLegibility(GALAXY, deep, HEIGHT);
+    const frame = frameAt('rich', deep).frame;
+    // The flaw, stated as a test: arm legibility has fallen ...
+    expect(legibility.lod).toBeLessThan(0.05);
+    // ... but the sprite is fully resolved, so the deep frame draws points, not the dust band.
+    expect(frame.resolve).toBe(1);
+    expect(frame.gain).toBeCloseTo(galaxyGain(1), 9);
+  });
+
+  it('leaves the orrery frame on the boot sprite', () => {
+    // ADR-0015 pins that frame. `resolve` 0 selects the wide footprint, the wide profile, the boot
+    // gain and the boot reveal window, so the band behind the orrery cannot drift when the
+    // resolved field is retuned.
+    const frame = frameAt('rich', ORRERY).frame;
+    expect(frame.resolve).toBe(0);
+    expect(frame.gain).toBeCloseTo(0.194, 9);
+    expect(galaxyFootprintMinPx(frame.resolve)).toBeCloseTo(4.65, 9);
+    expect(galaxyFootprintMaxPx(frame.resolve)).toBeCloseTo(5.05, 9);
   });
 
   it('scales the footprint with the viewport, so 4K keeps 1080p density', () => {

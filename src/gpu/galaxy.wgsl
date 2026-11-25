@@ -14,7 +14,8 @@ struct Galaxy {
   view_proj: mat4x4f,
   camera_right: vec4f,
   camera_up: vec4f,
-  // x: lod, y: gain, z: exposure (1.0 at lod 0), w: time.
+  // x: the sprite's resolve (0 = boot dust band, 1 = resolved star), y: gain, z: exposure
+  // (1.0 at resolve 0), w: time.
   // (`meta` is a reserved word in WGSL, not just a name clash.)
   frame_info: vec4f,
 };
@@ -62,15 +63,29 @@ fn fs_star(in: StarOut) -> @location(0) vec4f {
     discard;
   }
 
-  // Compact Gaussian-like luminous core with a C¹ smooth tail reaching zero slope at r = 1.
-  // Moderately broadened mid-body (`3.2` core + `0.28` tail) lets neighbouring arm impostors
-  // merge into a band of light while keeping individual bright stars crisp and lanes open.
+  // Two profiles, blended by `frame_info.x` (the sprite's `resolve`, *not* `lod`):
+  //
+  // - `wide` is the boot sprite: 28% of peak intensity spread across a 9.7 px quad, so the 55k
+  //   disc stars overlap into the smooth dust band behind the orrery (ADR-0015 pins that frame).
+  // - `tight` is a resolved star: a luminous core that reaches half intensity inside ~0.3 of the
+  //   quad, plus a small `(1−r²)⁴` halo that bridges a gap at full density without filling the
+  //   space between stars.
+  //
+  // At `resolve` 0 every star is the wide sprite on the wide footprint and Layer 2's frame is
+  // bit-for-bit what it was. At `resolve` 1 every star is a resolved point. The CPU keeps the flux
+  // constant across the blend (`galaxyGain`), so the band does not brighten or dim as it resolves.
+  //
+  // The blend keys on `resolve` rather than `lod` because `lod` falls to 0 when the camera enters
+  // the disc: keying on it meant flying inward reverted every star to the 9.7 px boot blob and the
+  // approach dissolved into grain. `resolve` never falls once the camera has left the system.
   let r = clamp(d, 0.0, 1.0);
   let edge = 1.0 - r * r;
   let w = edge * edge;
-  let core = exp(-r * r * 3.2) * w;
-  let glow = w * 0.28;
-  let shape = core * 0.72 + glow;
+  let sprite = clamp(galaxy.frame_info.x, 0.0, 1.0);
+
+  let wide = exp(-r * r * 3.2) * w * 0.72 + w * 0.28;
+  let tight = exp(-r * r * 7.5) * w * 0.93 + w * w * 0.07;
+  let shape = mix(wide, tight, sprite);
 
   // Additive into rgba16float HDR: alpha is the reveal, not opacity.
   let intensity = in.color.a * galaxy.frame_info.y * galaxy.frame_info.z;
@@ -122,9 +137,10 @@ fn fs_composite(@builtin(position) frag: vec4f) -> @location(0) vec4f {
     color = color * (0.93 / peak);
   }
 
-  // Premultiplied-alpha optical depth gated by lod: at lod 0 or in dark lanes, alpha is 0
-  // (pure additive over sky); in the dense luminous core at lod 1, background infinity stars
-  // are occluded behind the bulge so they never poke clipped 1 px pinpricks through it.
+  // Premultiplied-alpha optical depth gated by the sprite's resolve: at resolve 0 or in dark
+  // lanes, alpha is 0 (pure additive over sky); in the dense luminous core once the field is
+  // resolved, background infinity stars are occluded behind the bulge so they never poke clipped
+  // 1 px pinpricks through it.
   let core_alpha = smoothstep(0.08, 0.48, mapped_lum) * galaxy.frame_info.x;
   return vec4f(color, core_alpha);
 }

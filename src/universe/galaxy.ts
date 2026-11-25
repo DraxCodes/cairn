@@ -106,8 +106,16 @@ export type { Vec3 } from './disc';
  * depend on the same galaxy's drawn law (bulge radius, flattening, dust, colour age), so a galaxy
  * that is now visibly different must not keep a light profile fitted to the old fixed design.
  * `APPEARANCE_VERSION` moves with it for that reason, not because an address changed.
+ *
+ * 10 → 11: **the bulge draws smaller and brighter** (ticket 06 item 4, the resolve pass). Its
+ * stars were the largest impostors in the field, which is backwards: at 2.6 R the bulge overlaps
+ * enough to saturate into a smooth cream fill while the arms read as points. The sprite shrinks
+ * (`0.85 + 0.65·base` → `0.55 + 0.35·base`) and the emission rises to hold the flux, so the core
+ * stipples in the same language as the arms. Positions and the appearance stream are unchanged —
+ * `APPEARANCE_VERSION` deliberately does *not* move, because no colour, base brightness or RNG draw
+ * changed; only the mapping from a draw to a sprite size and emission scale did.
  */
-export const GALAXY_VERSION = 10;
+export const GALAXY_VERSION = 11;
 
 export type GalaxyTier = 'rich' | 'medium' | 'low';
 
@@ -305,10 +313,18 @@ export function generateGalaxy(seed: string, address: Address, tier: GalaxyTier)
         placed.inBulge || placed.inHalo
           ? 1
           : 1 - shape.dustDepth * (1 - placed.armMix) ** 2;
-      const emitBase = placed.inBulge ? base * 0.72 : Math.pow(base, 0.42) * 0.73;
+      // The bulge is the one place the field can out-run its own resolution: hundreds of large
+      // sprites inside 0.14 R overlap until the tone curve's shoulder erases every per-star
+      // maximum, and the core reads as an airbrushed cream fill while the arms read as points
+      // (the iteration-5 gate's second flaw). Its stars were also the *largest* in the field
+      // (`0.85 + base·0.65`, footprint ~1.8 px at the resolved framing) when a dense region needs
+      // the *smallest* ones: coverage falls with sprite area, so shrinking the sprite is what
+      // turns the fill back into a stipple. `emitBase` rises with the lost area so the core keeps
+      // its light — `flux ∝ amplitude · footprint²`, and 1.55 · (1.16/1.75)² ≈ 0.68 · 1.47.
+      const emitBase = placed.inBulge ? base * 1.55 : Math.pow(base, 0.42) * 0.73;
       const brightness = clampUnit(Math.max(0.008, emitBase * radialScale * armLum * dust));
       const size = placed.inBulge
-        ? 0.85 + Math.min(1, base) * 0.65
+        ? 0.55 + base * 0.35
         : placed.inHalo
           ? 0.5 + base * 0.5
           : 0.55 + base * (0.75 + 0.35 * placed.armMix);
