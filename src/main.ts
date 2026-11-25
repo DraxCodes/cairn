@@ -13,6 +13,7 @@ import { AU_M, describeSystem, type StarSystem } from './universe/system';
 import { resolveSystem } from './universe/authored';
 import { generateGalaxy, type Galaxy, type GalaxyTier } from './universe/galaxy';
 import { LY_M, galaxyAddressOf, galaxyFrame } from './universe/disc';
+import { fieldLabel } from './universe/galaxy-name';
 import { GALAXY_DEPTH, galaxySizeFraction, hasSystemScene } from './universe/levels';
 import { placement } from './universe/placement';
 import { galaxyFraming, nearestAnchors, planZoomOut } from './universe/navigation';
@@ -736,15 +737,53 @@ async function init(attempt: number): Promise<AppHandle> {
       void start();
     };
 
+    // Hover identity for the field. The hit list is read from the renderer, which derived it from the
+    // instances it actually packed — so a popup can only ever name a galaxy whose light is drawn.
+    //
+    // Coordinates convert CSS px → device px with the same DPR clamp the renderer resizes with; the
+    // hits are in device pixels because that is the frame the packer reasons in.
+    const onPointerMove = (event: PointerEvent): void => {
+      if (event.buttons !== 0) {
+        // A drag is a camera gesture, not a query. Leaving a label pinned mid-orbit is noise.
+        hud.setFieldLabel(null);
+        return;
+      }
+      const dpr = Math.min(Math.max(window.devicePixelRatio || 1, 1), 2);
+      const rect = canvas.getBoundingClientRect();
+      const x = (event.clientX - rect.left) * dpr;
+      const y = (event.clientY - rect.top) * dpr;
+
+      let best: { text: string; distance: number } | null = null;
+      for (const hit of created.fieldHits()) {
+        const dx = hit.screenX - x;
+        const dy = hit.screenY - y;
+        const distance = Math.hypot(dx, dy);
+        if (distance > hit.radiusPx) continue;
+        if (!best || distance / hit.radiusPx < best.distance) {
+          best = { text: fieldLabel(hit.address), distance: distance / hit.radiusPx };
+        }
+      }
+
+      if (!best) {
+        hud.setFieldLabel(null);
+        return;
+      }
+      hud.setFieldLabel(best.text, event.clientX - rect.left, event.clientY - rect.top);
+    };
+
     window.addEventListener('keydown', onKey);
     window.addEventListener('ugb:device-lost', onDeviceLost);
     window.addEventListener('popstate', onPopState);
+    canvas.addEventListener('pointermove', onPointerMove);
+    canvas.addEventListener('pointerleave', () => hud.setFieldLabel(null));
 
     return {
       dispose() {
         window.removeEventListener('keydown', onKey);
         window.removeEventListener('ugb:device-lost', onDeviceLost);
         window.removeEventListener('popstate', onPopState);
+        canvas.removeEventListener('pointermove', onPointerMove);
+        hud.setFieldLabel(null);
         controls?.dispose();
         created.dispose();
         if (renderer === created) renderer = null;

@@ -50,6 +50,11 @@ export interface Hud {
   notice(text: string): void;
   /** Hide any active transient notice immediately (e.g. on Back/Forward navigation). */
   clearNotice(): void;
+  /**
+   * Name the neighbouring galaxy under the pointer, or clear it. Position is in **CSS pixels**, so
+   * the HUD never needs to know the device pixel ratio the renderer packs at.
+   */
+  setFieldLabel(text: string | null, xPx?: number, yPx?: number): void;
 }
 
 export function mountHud(
@@ -73,6 +78,7 @@ export function mountHud(
   const fpsEl = byId('hud-fps');
   const issuesEl = byId('hud-issues');
   const noticeEl = byId('hud-notice');
+  const fieldLabelEl = byId('field-label');
   const compassEl = byId('hud-compass');
 
   const urlIssues = [...issues];
@@ -312,6 +318,16 @@ ${mode === 'fixed' ? 'naive' : 'fixed'} · ${other.spreadPx.toFixed(0)} px · ${
         noticeTimer = null;
       }
       noticeEl.hidden = true;
+    },
+    setFieldLabel(text, xPx = 0, yPx = 0) {
+      if (text === null) {
+        fieldLabelEl.hidden = true;
+        return;
+      }
+      fieldLabelEl.textContent = text;
+      fieldLabelEl.style.left = `${Math.round(xPx)}px`;
+      fieldLabelEl.style.top = `${Math.round(yPx)}px`;
+      fieldLabelEl.hidden = false;
     },
   };
 }
