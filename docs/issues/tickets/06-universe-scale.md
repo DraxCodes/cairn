@@ -261,6 +261,11 @@ is its evidence (10/10).
    The tier split is an apparent diameter of **8 px**; a smudge is sampled from the frozen disc law at
    `clamp(0.6 · π(d/2)², 200, 1200)` samples, so surface brightness is constant as it grows. Occlusion
    is a ray against the home disc as a finite cylinder, so the band is opaque and open sky is not.
+   **"The point tier is the largest" is a claim about the addressable set, not the drawn 20.** With 16
+   smudges and 4 points in `layer3-field-1080p`, the point tier is the smallest *drawn* tier: the large
+   dot population the eye sees is still `stage0`'s unaddressed points, which this cut deliberately does
+   not change. What the field adds is that *some* dots now have an address behind them; the ambiguity is
+   in the fact that you cannot tell which.
 
    **The sky is anisotropic, and that is the point.** Appearance depends on *two* axes, not one: distance
    (resolved / smudge / point) **and** direction relative to the disc's plane. Looking **into** the plane
