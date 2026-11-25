@@ -131,8 +131,9 @@ export const ARM_SWEEP_MIN_RAD = 6.6;
 export const ARM_SWEEP_MAX_RAD = 9.6;
 /** The reference bulge radius, as a fraction of the radius. Varies now. */
 export const BULGE_RADIUS_FRACTION_REFERENCE = 0.13;
-/** Disc thickness, as a fraction of the radius. */
-const DISC_THICKNESS_FRACTION = 0.025;
+/** Disc thickness, as a fraction of the radius. Exported so the field's occlusion cylinder uses the
+ * same disc the renderer draws, rather than a second number that can drift from it. */
+export const DISC_THICKNESS_FRACTION = 0.025;
 /**
  * Fraction of the disc that is always inter-arm, so the gaps do not close. Kept at 0.08: the
  * lane is emptied visually by narrowing the arm profile and by cutting the impostor halo, not by

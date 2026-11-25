@@ -401,7 +401,7 @@ function discCoreTaper(fraction: number): number {
 }
 
 /** Heavy-tailed: most stars dim, a few bright. Never zero, or the field disappears. */
-function starBrightness(rng: Rng): number {
+export function starBrightness(rng: Rng): number {
   const u = rng.next();
   return 0.10 + 0.90 * u * u * u;
 }
@@ -426,7 +426,7 @@ function starColorLocal(brightness: number, rng: Rng): readonly [number, number,
  * bulge reads, so two galaxies differ in *colour* as well as in shape and size — one palette per
  * galaxy rather than one palette per app.
  */
-function starColor(
+export function starColor(
   baseBrightness: number,
   rng: Rng,
   armMix: number,
