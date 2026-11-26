@@ -10,7 +10,7 @@ import type { Vec3 } from '../disc';
 
 export const GALAXY_MOTION_CONFIG = {
   /** Tunable base angular drift at core radius (radians per rendered second). */
-  angularSpeedRadPerS: 0.0045,
+  angularSpeedRadPerS: 0.0022,
   /** Core transition radius as a fraction of the galaxy radius `R`. */
   coreRadiusFraction: 0.14,
   /** Peculiar/hypervelocity drift multiplier reserved for rogue stars/planets. */

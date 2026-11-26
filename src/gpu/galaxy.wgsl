@@ -50,6 +50,7 @@ fn vs_star(
   let corner = corners[vertex_index];
 
   var rotated_center = center;
+  var scaled_radius = radius;
   let spin = galaxy.disc_normal_spin.w;
   let disc_r = galaxy.disc_centre_radius.w;
   if (spin != 0.0 && disc_r > 0.0) {
@@ -67,12 +68,13 @@ fn vs_star(
       let ca = cos(angle);
       let sa = sin(angle);
       rotated_center = c + n * axial + rel_perp * ca + cross(n, rel_perp) * sa;
+      scaled_radius = radius * (length(rotated_center) / max(length(center), 1e-12));
     }
   }
 
   let world = rotated_center
-    + galaxy.camera_right.xyz * corner.x * radius
-    + galaxy.camera_up.xyz * corner.y * radius;
+    + galaxy.camera_right.xyz * corner.x * scaled_radius
+    + galaxy.camera_up.xyz * corner.y * scaled_radius;
 
   var out: StarOut;
   out.position = galaxy.view_proj * vec4f(world, 1.0);

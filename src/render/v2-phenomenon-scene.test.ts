@@ -13,6 +13,7 @@ import {
 } from '../universe/v2';
 import {
   PHENOMENON_FLOATS,
+  approachDescriptorForStarSystem,
   defaultPhenomenonCamera,
   resolveV2Phenomenon,
   writePhenomenonUniform,
@@ -133,5 +134,14 @@ describe('v2-phenomenon-scene', () => {
     expect(buf[18]).toBeCloseTo(-3, 4);
     expect(buf[19]).toBe(1);
     expect(buf[35]).toBeCloseTo(0.75, 5);
+  });
+
+  it('builds a star-system approach descriptor matching the orrery host star', () => {
+    const desc = approachDescriptorForStarSystem('ugb-0', V2_SOL_ADDRESS);
+    expect(desc).not.toBeNull();
+    expect(desc!.kind).toBe('rogue-star');
+    expect(desc!.name).toBe('Sol');
+    expect(desc!.radiusM).toBeGreaterThan(0);
+    expect(Number.isFinite(desc!.radiusM)).toBe(true);
   });
 });

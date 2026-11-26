@@ -7,6 +7,7 @@ import { formatAddress, type Address } from '../frame/address';
 import { orbitTo } from '../input/orbit-controls';
 import { fnv1a32 } from '../lib/hash';
 import type { Camera } from '../state/url-state';
+import { resolveSystem } from '../universe/authored';
 import {
   V2_OBJECT_DEPTH,
   blackHoleRecipe,
@@ -28,6 +29,7 @@ import {
   type Rgb,
 } from '../universe/v2';
 import { cameraBasis, multiply, reverseZProjection, viewFromBasis, type Vec3 } from './camera';
+import { STAR_CORE_RADIUS, displayScaleM } from './system-scene';
 
 export type PhenomenonKind =
   | 'nebula'
@@ -259,6 +261,39 @@ export function resolveV2Phenomenon(
   }
 
   return null;
+}
+
+/**
+ * Build a temporary host-star approach descriptor for a `star-system` destination so
+ * continuous flight grows the approaching star naturally in 3D before settling into the orrery.
+ */
+export function approachDescriptorForStarSystem(
+  seed: string,
+  address: Address,
+): V2PhenomenonDescriptor | null {
+  if (!isV2Address(address) || v2KindOf(address) !== 'node') return null;
+  if (classifyNode(seed, address) !== 'star-system') return null;
+  const sys = resolveSystem(seed, address);
+  if (!sys) return null;
+  const scaleM = displayScaleM(sys);
+  const starRadiusM = (STAR_CORE_RADIUS / 0.38) * scaleM;
+  return {
+    kind: 'rogue-star',
+    address,
+    name: v2NodeName(seed, address, 'star-system'),
+    subtitle: 'star system',
+    radiusM: starRadiusM,
+    subkindCode: 0,
+    param1: 1.15,
+    param2: 1.0,
+    param3: 0,
+    param4: 1.0,
+    param5: 1.0,
+    colorA: sys.star.color,
+    colorB: sys.star.color,
+    colorC: sys.star.color,
+    seedSalt: (fnv1a32(`${seed}|${formatAddress(address)}|star-approach`) % 10000) / 100,
+  };
 }
 
 export function defaultPhenomenonCamera(desc: V2PhenomenonDescriptor): Camera {

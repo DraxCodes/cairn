@@ -57,6 +57,7 @@ import {
 import { createFlightFx, type FlightFxHandle } from './render/flight-fx';
 import { MPC_M, type RootPosition } from './universe/layout';
 import {
+  approachDescriptorForStarSystem,
   defaultPhenomenonCamera,
   resolveV2Phenomenon,
   type V2PhenomenonDescriptor,
@@ -126,6 +127,18 @@ let configuredCanvas: {
   device: GPUDevice;
   format: GPUTextureFormat;
 } | null = null;
+let spinAccumS = 0;
+let lastSpinWallMs = performance.now();
+
+function getVisualSpinTimeS(live: boolean): number {
+  const now = performance.now();
+  const dt = Math.min(0.25, Math.max(0, (now - lastSpinWallMs) / 1000));
+  lastSpinWallMs = now;
+  if (live) {
+    spinAccumS = wrapSpinTimeS(spinAccumS + dt);
+  }
+  return spinAccumS;
+}
 
 function cancelActiveFlightLoop(keepFx: boolean = false): void {
   if (activeFlight !== null) {
@@ -830,7 +843,16 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
       ) {
         const curStar = currentGalaxy.stars.find((s) => sameAddress(s.address, state.address));
         if (curStar) {
-          currentNodeOffset = { x: curStar.x, y: curStar.y, z: curStar.z };
+          const curRecipe = galaxyRecipe(state.seed, currentObj);
+          const spinTimeNow = getVisualSpinTimeS(state.t !== null);
+          const pos = rotateGalacticPosition(
+            curStar,
+            currentGalaxy.centre,
+            galaxyDiscBasis(curRecipe.orientation).normal,
+            currentGalaxy.radius,
+            spinTimeNow,
+          );
+          currentNodeOffset = { x: pos.x, y: pos.y, z: pos.z };
         }
       }
       const camStartRoot: RootPosition = {
@@ -844,12 +866,28 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
       const targetObj = v2ObjectOf(address);
       if (currentObj && targetObj && sameAddress(currentObj, targetObj) && currentGalaxy) {
         if (sameAddress(address, V2_SOL_ADDRESS) || sameAddress(address, currentObj)) {
-          targetRoot = { ...renderOrigin };
+          const recipeNow = v2IsGalaxy ? galaxyRecipe(state.seed, currentObj) : null;
+          const spinTimeNow = recipeNow ? getVisualSpinTimeS(state.t !== null) : 0;
+          const homePos =
+            recipeNow && spinTimeNow !== 0
+              ? rotateGalacticPosition(
+                  { x: 0, y: 0, z: 0 },
+                  currentGalaxy.centre,
+                  galaxyDiscBasis(recipeNow.orientation).normal,
+                  currentGalaxy.radius,
+                  spinTimeNow,
+                )
+              : { x: 0, y: 0, z: 0 };
+          targetRoot = {
+            x: renderOrigin.x + homePos.x,
+            y: renderOrigin.y + homePos.y,
+            z: renderOrigin.z + homePos.z,
+          };
         } else {
           const star = currentGalaxy.stars.find((s) => sameAddress(s.address, address));
           if (star) {
             const recipeNow = v2IsGalaxy ? galaxyRecipe(state.seed, currentObj) : null;
-            const spinTimeNow = recipeNow ? wrapSpinTimeS(clockSeconds(state, Date.now())) : 0;
+            const spinTimeNow = recipeNow ? getVisualSpinTimeS(state.t !== null) : 0;
             const pos =
               recipeNow && spinTimeNow !== 0
                 ? rotateGalacticPosition(
@@ -893,7 +931,13 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
       const simScale = FLIGHT_SIM_SECONDS_PER_REAL_SECOND;
       const arrivalCam = arrivalCamera(state.seed, address);
       const endDistM = Math.max(1, orbitDistance(arrivalCam));
-      const targetDesc = resolveV2Phenomenon(state.seed, address);
+      const targetDesc =
+        resolveV2Phenomenon(state.seed, address) ??
+        (isV2Address(address) &&
+        v2KindOf(address) === 'node' &&
+        classifyNode(state.seed, address) === 'star-system'
+          ? approachDescriptorForStarSystem(state.seed, address)
+          : null);
       const flightOrigin: RootPosition = {
         x: renderOrigin.x + currentNodeOffset.x,
         y: renderOrigin.y + currentNodeOffset.y,
@@ -945,22 +989,23 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
           return;
         }
 
-        // Phase 2: honest physical speed during cruise, keeping perspective approach continuous
-        // all the way to `endDistM` and preventing single-frame overshoots on compact targets.
+        // Phase 2: honest physical speed during cruise, then frame-rate-independent deceleration
+        // over `25 * endDistM` so any destination (nebula, black hole, planet, or solar system)
+        // grows smoothly into frame and settles with a sense of scale.
         const cruiseTime = activeFlight.elapsedWallS - SLEW_DURATION_S;
         const accel = Math.min(1, cruiseTime / 0.65);
         const prevRemToOrbitM = Math.max(0, activeFlight.state.remainingM - endDistM);
         let effDt = dt * accel;
+        const brakeZoneM = endDistM * 25;
         if (
           currentDrive.speedMPerS !== null &&
           currentDrive.speedMPerS > 0 &&
           prevRemToOrbitM > 0
         ) {
-          const brakeZoneM = endDistM * 6;
           const maxAdvanceM =
             prevRemToOrbitM <= brakeZoneM
-              ? Math.max(endDistM * 0.02, prevRemToOrbitM * 0.28)
-              : Math.max(brakeZoneM * 0.5, prevRemToOrbitM * 0.45);
+              ? Math.max(endDistM * 0.14 * dt, prevRemToOrbitM * Math.min(0.65, 1.55 * dt))
+              : Math.max(brakeZoneM * 0.4, prevRemToOrbitM - brakeZoneM * 0.85);
           const maxDt = maxAdvanceM / (currentDrive.speedMPerS * activeFlight.simScale);
           if (effDt > maxDt) effDt = maxDt;
         }
@@ -977,7 +1022,7 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
         hud.setFlight(`${currentDrive.label} · ${describeDistanceM(remToOrbitM)} left`);
 
         const fxFade =
-          remToOrbitM < endDistM * 2 ? Math.max(0, remToOrbitM / (endDistM * 2)) : 1;
+          remToOrbitM < brakeZoneM ? Math.pow(Math.max(0, remToOrbitM / brakeZoneM), 0.7) : 1;
         flightFx.render(currentDrive.id, accel * fxFade, now / 1000);
 
         // Rebase silently into the destination coordinate only once physically at `endDistM`.
@@ -1111,7 +1156,19 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
     ) {
       const curStar = galaxy.stars.find((s) => sameAddress(s.address, state.address));
       if (curStar) {
-        nodeOffsetM = { x: curStar.x, y: curStar.y, z: curStar.z };
+        if (v2Recipe) {
+          const spinTimeS = getVisualSpinTimeS(state.t !== null);
+          const pos = rotateGalacticPosition(
+            curStar,
+            galaxy.centre,
+            galaxyDiscBasis(v2Recipe.orientation).normal,
+            galaxy.radius,
+            spinTimeS,
+          );
+          nodeOffsetM = { x: pos.x, y: pos.y, z: pos.z };
+        } else {
+          nodeOffsetM = { x: curStar.x, y: curStar.y, z: curStar.z };
+        }
       }
     }
 
@@ -1150,7 +1207,7 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
       const eyeX = nodeOffsetM.x + state.camera.x;
       const eyeY = nodeOffsetM.y + state.camera.y;
       const eyeZ = nodeOffsetM.z + state.camera.z;
-      const spinTimeS = v2Recipe ? wrapSpinTimeS(clockSeconds(state, Date.now())) : 0;
+      const spinTimeS = v2Recipe ? getVisualSpinTimeS(state.t !== null) : 0;
       const discNormal = v2Recipe ? galaxyDiscBasis(v2Recipe.orientation).normal : null;
       const maxFlybyM = 800 * LY_M;
 
@@ -1262,6 +1319,7 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
           }
         : null,
       getTime: () => clockSeconds(state, Date.now()),
+      getSpinTime: () => getVisualSpinTimeS(state.t !== null),
       onReadyToPresent: () => {
         retireNow();
         if (
@@ -1454,7 +1512,7 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
               canvas.height,
               x,
               y,
-              v2Recipe ? wrapSpinTimeS(clockSeconds(state, Date.now())) : 0,
+              v2Recipe ? getVisualSpinTimeS(state.t !== null) : 0,
               nodeOffsetM,
             )
           : null;
@@ -1537,7 +1595,7 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
               canvas.height,
               x,
               y,
-              v2Recipe ? wrapSpinTimeS(clockSeconds(state, Date.now())) : 0,
+              v2Recipe ? getVisualSpinTimeS(state.t !== null) : 0,
               nodeOffsetM,
             )
           : null;

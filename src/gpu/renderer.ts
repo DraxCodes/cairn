@@ -144,6 +144,8 @@ export interface RendererOptions {
   /** Optional active tier mask playing across a committed travel arrival. */
   travelMask?: TravelMaskOptions | null;
   getTime(): number;
+  /** Wall-clock spin time (seconds) driving differential galactic rotation smoothly without clock jumps. */
+  getSpinTime?(): number;
   /** Called once all GPU pipelines are built and the new renderer is ready to take over the canvas. */
   onReadyToPresent?(): void;
   onFirstFrame(): void;
@@ -697,7 +699,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     }
 
     const v2Recipe = options.v2GalaxyRecipe ?? null;
-    const spinTime = v2Recipe ? wrapSpinTimeS(time) : time;
+    const spinTime = v2Recipe ? wrapSpinTimeS(options.getSpinTime?.() ?? 0) : time;
     const viewCam = galaxyViewCamera();
 
     // Repack instances only when camera, viewport, or tier changes; on idle v2 frames only the
@@ -861,7 +863,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     }
 
     const v2Recipe = options.v2GalaxyRecipe ?? null;
-    const spinTime = v2Recipe ? wrapSpinTimeS(time) : time;
+    const spinTime = v2Recipe ? wrapSpinTimeS(options.getSpinTime?.() ?? 0) : time;
     const identity = galaxyFrame?.identity ?? 0;
     const key = `${skyKey},${width},${height},${viewCam.yaw},${viewCam.pitch},${identity.toFixed(3)}`;
     if (key !== lastV2BodyKey || !lastV2Bodies) {
