@@ -586,7 +586,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
   let lastV2Sky: V2SkySelection | null = null;
   let phenomenonOpacity = options.phenomenonOpacity ?? 1;
   let nearbyPhenomena: readonly ApproachPhenomenon[] = [];
-  let visibleNearbyPhenomCount = 0;
+  const phenomDrawBindGroups: GPUBindGroup[] = [];
   /** The selection and its samples, kept across an orbit: only the packing depends on yaw/pitch. */
   let lastFieldSelection: FieldSelection | null = null;
   let lastFieldSamples: readonly FieldInstance[] = [];
@@ -928,13 +928,19 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
   }
 
   function writePhenomenon(time: number, width: number, height: number): void {
-    visibleNearbyPhenomCount = 0;
+    phenomDrawBindGroups.length = 0;
     if (options.precision) return;
     const aspect = width / Math.max(1, height);
     const phenom = options.phenomenon ?? null;
+    const hasNonNebulaFocus = Boolean((phenom && phenom.kind !== 'nebula') || system !== null);
+    const drawList: Array<{ bindGroup: GPUBindGroup; dist: number }> = [];
     if (phenom) {
       writePhenomenonUniform(phenomenonParams, phenom, camera, aspect, time, phenomenonOpacity);
       device.queue.writeBuffer(phenomenonUniform, 0, phenomenonParams);
+      drawList.push({
+        bindGroup: phenomenonBindGroup,
+        dist: Math.hypot(camera.x, camera.y, camera.z),
+      });
     }
     if (nearbyPhenomena.length > 0) {
       const basis = cameraBasis(camera.yaw, camera.pitch);
@@ -951,7 +957,16 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
         const distFade = Math.min(1, (maxDist - dist) / (target.desc.radiusM * 120));
         const backFade =
           forwardDot < 0 ? Math.max(0, 1 + forwardDot / (target.desc.radiusM * 3)) : 1;
-        visible.push({ target, dist, opacity: distFade * backFade });
+        const insideFade =
+          target.desc.kind === 'nebula'
+            ? 0.22 + 0.78 * Math.min(1, dist / (target.desc.radiusM * 1.8))
+            : 1;
+        const focusCap = hasNonNebulaFocus && target.desc.kind === 'nebula' ? 0.52 : 1;
+        visible.push({
+          target,
+          dist,
+          opacity: Math.min(focusCap, distFade * backFade * insideFade),
+        });
       }
       visible.sort((a, b) => b.dist - a.dist);
       const count = Math.min(MAX_NEARBY_PHENOMENA, visible.length);
@@ -968,8 +983,13 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
           entry.target.offsetM,
         );
         device.queue.writeBuffer(slot.uniform, 0, slot.params);
+        drawList.push({ bindGroup: slot.bindGroup, dist: entry.dist });
       }
-      visibleNearbyPhenomCount = count;
+    }
+
+    drawList.sort((a, b) => b.dist - a.dist);
+    for (const item of drawList) {
+      phenomDrawBindGroups.push(item.bindGroup);
     }
   }
 
@@ -1317,16 +1337,10 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
       pass.draw(3);
     }
 
-    if (options.phenomenon && !options.precision) {
+    if (phenomDrawBindGroups.length > 0 && !options.precision) {
       pass.setPipeline(phenomenonPipeline);
-      pass.setBindGroup(0, phenomenonBindGroup);
-      pass.draw(6);
-    }
-
-    if (visibleNearbyPhenomCount > 0 && !options.precision) {
-      pass.setPipeline(phenomenonPipeline);
-      for (let i = 0; i < visibleNearbyPhenomCount; i += 1) {
-        pass.setBindGroup(0, nearbyPhenomSlots[i]!.bindGroup);
+      for (const bindGroup of phenomDrawBindGroups) {
+        pass.setBindGroup(0, bindGroup);
         pass.draw(6);
       }
     }
