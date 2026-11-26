@@ -1,0 +1,332 @@
+[
+  {
+    "id": "m42-orion",
+    "nodeIndex": 100001,
+    "kind": "nebula",
+    "name": "Orion Nebula (M42)",
+    "subtitle": "diffuse star-forming nebula · Orion",
+    "coord": { "galactic": { "lDeg": 209.01, "bDeg": -19.38, "distanceLy": 1344 } },
+    "radiusLy": 12,
+    "nebulaRecipe": {
+      "morphology": "diffuse",
+      "cavityRadius": 0.24,
+      "gasDensity": 1.45,
+      "dustDensity": 0.95,
+      "noiseScale": 2.4,
+      "warpStrength": 0.85,
+      "innerColor": [0.35, 0.85, 1.0],
+      "midColor": [1.0, 0.36, 0.68],
+      "outerColor": [0.72, 0.16, 0.26]
+    },
+    "pois": [
+      { "name": "Theta¹ Orionis C · Trapezium Core", "subtitle": "O6Vp ionizing giant · 39,000 K", "kind": "stellar-nursery-core", "offsetLy": { "x": 0.0, "y": 0.0, "z": 0.0 }, "radiusAu": 0.45, "tempK": 39000, "color": [0.72, 0.88, 1.0], "brightness": 1.0, "size": 1.5 },
+      { "name": "Theta¹ Orionis A", "subtitle": "Trapezium B0.5V star", "kind": "ob-star", "offsetLy": { "x": 0.12, "y": 0.05, "z": -0.08 }, "radiusAu": 0.28, "tempK": 29000, "color": [0.78, 0.9, 1.0] },
+      { "name": "Becklin-Neugebauer Object", "subtitle": "embedded massive protostar", "kind": "protostar", "offsetLy": { "x": -0.22, "y": 0.18, "z": 0.15 }, "radiusAu": 0.35, "tempK": 3400, "color": [1.0, 0.65, 0.35] }
+    ],
+    "meta": { "catalogIds": ["M42", "NGC 1976"], "constellation": "Orion", "distanceLy": 1344 }
+  },
+  {
+    "id": "m16-eagle",
+    "nodeIndex": 100002,
+    "kind": "nebula",
+    "name": "Eagle Nebula (M16)",
+    "subtitle": "pillars star-forming region · Serpens",
+    "coord": { "galactic": { "lDeg": 16.95, "bDeg": 0.79, "distanceLy": 5700 } },
+    "radiusLy": 35,
+    "nebulaRecipe": {
+      "morphology": "pillars",
+      "cavityRadius": 0.3,
+      "gasDensity": 1.4,
+      "dustDensity": 1.35,
+      "noiseScale": 2.6,
+      "warpStrength": 0.78,
+      "innerColor": [0.22, 0.84, 0.92],
+      "midColor": [1.0, 0.64, 0.24],
+      "outerColor": [0.58, 0.22, 0.14]
+    },
+    "pois": [
+      { "name": "Pillar I · Elephant Trunk", "subtitle": "photoevaporating molecular pillar", "kind": "landmark", "offsetLy": { "x": 1.4, "y": -2.1, "z": 0.6 }, "radiusLy": 2.5, "color": [0.95, 0.68, 0.36] },
+      { "name": "Pillar II · Middle Spire", "subtitle": "star-forming dust column", "kind": "bok-globule", "offsetLy": { "x": -0.5, "y": -2.4, "z": -0.8 }, "radiusLy": 1.9, "color": [0.92, 0.56, 0.28] },
+      { "name": "NGC 6611 · Ionizing Cluster", "subtitle": "young OB open cluster", "kind": "stellar-nursery-core", "offsetLy": { "x": 0.2, "y": 4.2, "z": 0.3 }, "radiusAu": 0.6, "tempK": 34000, "color": [0.76, 0.9, 1.0] }
+    ],
+    "meta": { "catalogIds": ["M16", "NGC 6611", "IC 4703"], "constellation": "Serpens", "distanceLy": 5700 }
+  },
+  {
+    "id": "ngc3372-carina",
+    "nodeIndex": 100003,
+    "kind": "nebula",
+    "name": "Carina Nebula (NGC 3372)",
+    "subtitle": "giant diffuse H II complex · Carina",
+    "coord": { "galactic": { "lDeg": 287.6, "bDeg": -0.57, "distanceLy": 8500 } },
+    "radiusLy": 110,
+    "nebulaRecipe": {
+      "morphology": "diffuse",
+      "cavityRadius": 0.28,
+      "gasDensity": 1.55,
+      "dustDensity": 1.25,
+      "innerColor": [0.25, 0.82, 1.0],
+      "midColor": [1.0, 0.52, 0.22],
+      "outerColor": [0.68, 0.18, 0.14]
+    },
+    "pois": [
+      { "name": "Eta Carinae · Homunculus", "subtitle": "luminous blue variable binary", "kind": "ob-star", "offsetLy": { "x": 0.0, "y": 0.0, "z": 0.0 }, "radiusAu": 0.85, "tempK": 36000, "color": [0.82, 0.92, 1.0], "brightness": 1.0, "size": 1.55 },
+      { "name": "Mystic Mountain (HH 901)", "subtitle": "3-ly dust pillar & Herbig-Haro jet", "kind": "herbig-haro", "offsetLy": { "x": -11.0, "y": 5.5, "z": 4.0 }, "radiusLy": 3.0, "color": [1.0, 0.68, 0.38] }
+    ],
+    "meta": { "catalogIds": ["NGC 3372", "Caldwell 92"], "constellation": "Carina", "distanceLy": 8500 }
+  },
+  {
+    "id": "m1-crab",
+    "nodeIndex": 100004,
+    "kind": "nebula",
+    "name": "Crab Nebula (M1)",
+    "subtitle": "pulsar wind synchrotron nebula · Taurus",
+    "coord": { "galactic": { "lDeg": 184.56, "bDeg": -5.78, "distanceLy": 6500 } },
+    "radiusLy": 5.5,
+    "nebulaRecipe": {
+      "morphology": "crab",
+      "cavityRadius": 0.18,
+      "gasDensity": 1.35,
+      "dustDensity": 0.45,
+      "noiseScale": 3.1,
+      "innerColor": [0.38, 0.86, 1.0],
+      "midColor": [1.0, 0.56, 0.32],
+      "outerColor": [0.85, 0.24, 0.28]
+    },
+    "pois": [
+      { "name": "Crab Pulsar (PSR B0531+21)", "subtitle": "30.2 Hz neutron star", "kind": "ob-star", "offsetLy": { "x": 0.0, "y": 0.0, "z": 0.0 }, "radiusAu": 0.18, "tempK": 45000, "color": [0.74, 0.92, 1.0] }
+    ],
+    "meta": { "catalogIds": ["M1", "NGC 1952"], "constellation": "Taurus", "distanceLy": 6500 }
+  },
+  {
+    "id": "b33-horsehead",
+    "nodeIndex": 100005,
+    "kind": "nebula",
+    "name": "Horsehead Nebula (B33 / IC 434)",
+    "subtitle": "dark absorption nebula · Orion",
+    "coord": { "galactic": { "lDeg": 206.95, "bDeg": -16.79, "distanceLy": 1375 } },
+    "radiusLy": 3.5,
+    "nebulaRecipe": {
+      "morphology": "horsehead",
+      "cavityRadius": 0.16,
+      "gasDensity": 1.15,
+      "dustDensity": 1.5,
+      "innerColor": [1.0, 0.34, 0.42],
+      "midColor": [0.85, 0.18, 0.26],
+      "outerColor": [0.35, 0.08, 0.14]
+    },
+    "meta": { "catalogIds": ["Barnard 33", "IC 434"], "constellation": "Orion", "distanceLy": 1375 }
+  },
+  {
+    "id": "ngc2237-rosette",
+    "nodeIndex": 100006,
+    "kind": "nebula",
+    "name": "Rosette Nebula (NGC 2237)",
+    "subtitle": "wind-carved H II wreath · Monoceros",
+    "coord": { "galactic": { "lDeg": 206.31, "bDeg": -2.07, "distanceLy": 5200 } },
+    "radiusLy": 65,
+    "nebulaRecipe": {
+      "morphology": "rosette",
+      "cavityRadius": 0.38,
+      "gasDensity": 1.35,
+      "dustDensity": 0.9,
+      "innerColor": [0.46, 0.82, 1.0],
+      "midColor": [1.0, 0.32, 0.42],
+      "outerColor": [0.68, 0.12, 0.22]
+    },
+    "pois": [
+      { "name": "NGC 2244 · Central Cavity Cluster", "subtitle": "young O-star cluster", "kind": "stellar-nursery-core", "offsetLy": { "x": 0, "y": 0, "z": 0 }, "radiusAu": 0.5, "tempK": 33000, "color": [0.76, 0.89, 1.0] }
+    ],
+    "meta": { "catalogIds": ["NGC 2237", "Caldwell 49"], "constellation": "Monoceros", "distanceLy": 5200 }
+  },
+  {
+    "id": "ngc6543-cats-eye",
+    "nodeIndex": 100007,
+    "kind": "nebula",
+    "name": "Cat's Eye Nebula (NGC 6543)",
+    "subtitle": "concentric planetary nebula · Draco",
+    "coord": { "galactic": { "lDeg": 96.47, "bDeg": 29.95, "distanceLy": 3300 } },
+    "radiusLy": 0.45,
+    "nebulaRecipe": {
+      "morphology": "cats-eye",
+      "cavityRadius": 0.22,
+      "gasDensity": 1.4,
+      "dustDensity": 0.25,
+      "innerColor": [0.24, 0.94, 0.88],
+      "midColor": [0.45, 0.68, 1.0],
+      "outerColor": [1.0, 0.32, 0.46]
+    },
+    "meta": { "catalogIds": ["NGC 6543", "Caldwell 6"], "constellation": "Draco", "distanceLy": 3300 }
+  },
+  {
+    "id": "ic2118-witch-head",
+    "nodeIndex": 100008,
+    "kind": "nebula",
+    "name": "Witch Head Nebula (IC 2118)",
+    "subtitle": "blue reflection nebula · Eridanus",
+    "coord": { "galactic": { "lDeg": 207.22, "bDeg": -27.49, "distanceLy": 900 } },
+    "radiusLy": 35,
+    "nebulaRecipe": {
+      "morphology": "witch-head",
+      "cavityRadius": 0.2,
+      "gasDensity": 1.1,
+      "dustDensity": 0.75,
+      "innerColor": [0.52, 0.82, 1.0],
+      "midColor": [0.28, 0.56, 0.95],
+      "outerColor": [0.12, 0.24, 0.52]
+    },
+    "meta": { "catalogIds": ["IC 2118", "NGC 1909"], "constellation": "Eridanus", "distanceLy": 900 }
+  },
+  {
+    "id": "m8-lagoon",
+    "nodeIndex": 100009,
+    "kind": "nebula",
+    "name": "Lagoon Nebula (M8)",
+    "subtitle": "diffuse emission nebula · Sagittarius",
+    "coord": { "galactic": { "lDeg": 6.01, "bDeg": -1.21, "distanceLy": 4100 } },
+    "radiusLy": 55,
+    "nebulaRecipe": {
+      "morphology": "diffuse",
+      "cavityRadius": 0.22,
+      "gasDensity": 1.4,
+      "dustDensity": 1.05,
+      "innerColor": [0.95, 0.65, 0.82],
+      "midColor": [1.0, 0.32, 0.48],
+      "outerColor": [0.64, 0.14, 0.28]
+    },
+    "meta": { "catalogIds": ["M8", "NGC 6523"], "constellation": "Sagittarius", "distanceLy": 4100 }
+  },
+  {
+    "id": "m20-trifid",
+    "nodeIndex": 100010,
+    "kind": "nebula",
+    "name": "Trifid Nebula (M20)",
+    "subtitle": "emission + reflection trifurcated nebula · Sagittarius",
+    "coord": { "galactic": { "lDeg": 7.0, "bDeg": -0.24, "distanceLy": 4100 } },
+    "radiusLy": 21,
+    "nebulaRecipe": {
+      "morphology": "reflection",
+      "cavityRadius": 0.2,
+      "gasDensity": 1.3,
+      "dustDensity": 1.25,
+      "innerColor": [1.0, 0.36, 0.56],
+      "midColor": [0.36, 0.72, 1.0],
+      "outerColor": [0.58, 0.16, 0.34]
+    },
+    "meta": { "catalogIds": ["M20", "NGC 6514"], "constellation": "Sagittarius", "distanceLy": 4100 }
+  },
+  {
+    "id": "m57-ring",
+    "nodeIndex": 100011,
+    "kind": "nebula",
+    "name": "Ring Nebula (M57)",
+    "subtitle": "ionized planetary shell · Lyra",
+    "coord": { "galactic": { "lDeg": 63.17, "bDeg": 13.98, "distanceLy": 2567 } },
+    "radiusLy": 1.3,
+    "nebulaRecipe": {
+      "morphology": "planetary",
+      "cavityRadius": 0.42,
+      "gasDensity": 1.25,
+      "dustDensity": 0.2,
+      "innerColor": [0.24, 0.86, 1.0],
+      "midColor": [0.95, 0.78, 0.34],
+      "outerColor": [1.0, 0.28, 0.26]
+    },
+    "meta": { "catalogIds": ["M57", "NGC 6720"], "constellation": "Lyra", "distanceLy": 2567 }
+  },
+  {
+    "id": "ngc7293-helix",
+    "nodeIndex": 100012,
+    "kind": "nebula",
+    "name": "Helix Nebula (NGC 7293)",
+    "subtitle": "nearby planetary nebula · Aquarius",
+    "coord": { "galactic": { "lDeg": 36.16, "bDeg": -57.12, "distanceLy": 655 } },
+    "radiusLy": 2.87,
+    "nebulaRecipe": {
+      "morphology": "planetary",
+      "cavityRadius": 0.44,
+      "gasDensity": 1.2,
+      "dustDensity": 0.3,
+      "innerColor": [0.28, 0.88, 0.96],
+      "midColor": [1.0, 0.68, 0.32],
+      "outerColor": [0.92, 0.24, 0.28]
+    },
+    "meta": { "catalogIds": ["NGC 7293", "Caldwell 63"], "constellation": "Aquarius", "distanceLy": 655 }
+  },
+  {
+    "id": "veil-nebula",
+    "nodeIndex": 100013,
+    "kind": "nebula",
+    "name": "Veil Nebula (Cygnus Loop)",
+    "subtitle": "shocked filamentary supernova remnant · Cygnus",
+    "coord": { "galactic": { "lDeg": 74.04, "bDeg": -8.56, "distanceLy": 2400 } },
+    "radiusLy": 65,
+    "nebulaRecipe": {
+      "morphology": "filament",
+      "cavityRadius": 0.34,
+      "gasDensity": 1.2,
+      "dustDensity": 0.45,
+      "noiseScale": 3.0,
+      "innerColor": [0.28, 0.88, 1.0],
+      "midColor": [1.0, 0.36, 0.48],
+      "outerColor": [0.68, 0.16, 0.32]
+    },
+    "meta": { "catalogIds": ["NGC 6960", "NGC 6992"], "constellation": "Cygnus", "distanceLy": 2400 }
+  },
+  {
+    "id": "ngc6302-butterfly",
+    "nodeIndex": 100014,
+    "kind": "nebula",
+    "name": "Butterfly Nebula (NGC 6302)",
+    "subtitle": "bipolar planetary nebula · Scorpius",
+    "coord": { "galactic": { "lDeg": 349.51, "bDeg": 1.06, "distanceLy": 3400 } },
+    "radiusLy": 1.5,
+    "nebulaRecipe": {
+      "morphology": "bipolar",
+      "cavityRadius": 0.18,
+      "gasDensity": 1.38,
+      "dustDensity": 1.1,
+      "innerColor": [0.54, 0.88, 1.0],
+      "midColor": [1.0, 0.44, 0.64],
+      "outerColor": [0.85, 0.24, 0.32]
+    },
+    "meta": { "catalogIds": ["NGC 6302", "Caldwell 69"], "constellation": "Scorpius", "distanceLy": 3400 }
+  },
+  {
+    "id": "ngc7000-north-america",
+    "nodeIndex": 100015,
+    "kind": "nebula",
+    "name": "North America Nebula (NGC 7000)",
+    "subtitle": "diffuse H II emission nebula · Cygnus",
+    "coord": { "galactic": { "lDeg": 85.31, "bDeg": -0.99, "distanceLy": 2590 } },
+    "radiusLy": 50,
+    "nebulaRecipe": {
+      "morphology": "diffuse",
+      "cavityRadius": 0.2,
+      "gasDensity": 1.25,
+      "dustDensity": 1.15,
+      "innerColor": [1.0, 0.48, 0.56],
+      "midColor": [0.92, 0.24, 0.36],
+      "outerColor": [0.46, 0.1, 0.18]
+    },
+    "meta": { "catalogIds": ["NGC 7000", "Caldwell 20"], "constellation": "Cygnus", "distanceLy": 2590 }
+  },
+  {
+    "id": "rho-ophiuchi",
+    "nodeIndex": 100016,
+    "kind": "nebula",
+    "name": "Rho Ophiuchi Cloud Complex",
+    "subtitle": "nearest dark/reflection nursery · Ophiuchus",
+    "coord": { "galactic": { "lDeg": 353.2, "bDeg": 16.53, "distanceLy": 460 } },
+    "radiusLy": 14,
+    "nebulaRecipe": {
+      "morphology": "reflection",
+      "cavityRadius": 0.22,
+      "gasDensity": 1.15,
+      "dustDensity": 1.4,
+      "innerColor": [0.48, 0.78, 1.0],
+      "midColor": [1.0, 0.76, 0.36],
+      "outerColor": [0.76, 0.24, 0.28]
+    },
+    "meta": { "catalogIds": ["IC 4604", "LDN 1688"], "constellation": "Ophiuchus", "distanceLy": 460 }
+  }
+]

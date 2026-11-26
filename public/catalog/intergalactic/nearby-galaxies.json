@@ -1,0 +1,205 @@
+[
+  {
+    "id": "ngc253-sculptor",
+    "slot": 1020,
+    "kind": "galaxy",
+    "name": "Sculptor Galaxy (NGC 253)",
+    "subtitle": "SAB(s)c starburst spiral · Sculptor Group",
+    "coord": { "galactic": { "lDeg": 97.37, "bDeg": -87.96, "distanceMpc": 3.5 } },
+    "radiusM": 4.2e20,
+    "galaxyRecipe": { "morphology": "barred-spiral", "radiusM": 4.2e20, "armCount": 2, "dustOpacity": 0.9, "hiiDensity": 0.8 },
+    "meta": { "catalogIds": ["NGC 253", "Caldwell 65"], "constellation": "Sculptor", "distanceMpc": 3.5 }
+  },
+  {
+    "id": "ngc5128-centaurus-a",
+    "slot": 1021,
+    "kind": "galaxy",
+    "name": "Centaurus A (NGC 5128)",
+    "subtitle": "S0 pec radio galaxy · Centaurus A Group",
+    "coord": { "galactic": { "lDeg": 309.52, "bDeg": 19.42, "distanceMpc": 3.8 } },
+    "radiusM": 4.6e20,
+    "galaxyRecipe": {
+      "morphology": "lenticular",
+      "radiusM": 4.6e20,
+      "bulgeRadius": 0.36,
+      "bulgeDensity": 0.72,
+      "dustOpacity": 0.95,
+      "smbhEnabled": true,
+      "smbhMassScale": 2.8,
+      "smbhJetStrength": 0.92
+    },
+    "meta": { "catalogIds": ["NGC 5128", "Cen A", "Caldwell 77"], "constellation": "Centaurus", "distanceMpc": 3.8 }
+  },
+  {
+    "id": "m81-bodes",
+    "slot": 1022,
+    "kind": "galaxy",
+    "name": "M81 (Bode's Galaxy)",
+    "subtitle": "SA(s)ab grand-design spiral · M81 Group",
+    "coord": { "galactic": { "lDeg": 142.09, "bDeg": 40.9, "distanceMpc": 3.6 } },
+    "radiusM": 4.3e20,
+    "galaxyRecipe": { "morphology": "spiral", "radiusM": 4.3e20, "armCount": 2, "spiralPitch": 2.9, "bulgeDensity": 0.55 },
+    "meta": { "catalogIds": ["M81", "NGC 3031"], "constellation": "Ursa Major", "distanceMpc": 3.6 }
+  },
+  {
+    "id": "m82-cigar",
+    "slot": 1023,
+    "kind": "galaxy",
+    "name": "M82 (Cigar Galaxy)",
+    "subtitle": "I0 starburst galaxy · M81 Group",
+    "coord": { "galactic": { "lDeg": 141.41, "bDeg": 40.57, "distanceMpc": 3.6 } },
+    "radiusM": 1.8e20,
+    "galaxyRecipe": {
+      "morphology": "irregular",
+      "radiusM": 1.8e20,
+      "hiiDensity": 0.95,
+      "emissionOpacity": 0.92,
+      "hiiColor": [1.0, 0.2, 0.3],
+      "orientation": { "tiltRad": 1.4, "yawRad": 0.8, "rollRad": 0.1 }
+    },
+    "meta": { "catalogIds": ["M82", "NGC 3034"], "constellation": "Ursa Major", "distanceMpc": 3.6 }
+  },
+  {
+    "id": "ngc2403",
+    "slot": 1024,
+    "kind": "galaxy",
+    "name": "NGC 2403",
+    "subtitle": "SAB(s)cd intermediate spiral · M81 Group",
+    "coord": { "galactic": { "lDeg": 150.57, "bDeg": 29.19, "distanceMpc": 3.2 } },
+    "radiusM": 2.4e20,
+    "galaxyRecipe": { "morphology": "spiral", "radiusM": 2.4e20, "armCount": 2, "hiiDensity": 0.72 },
+    "meta": { "catalogIds": ["NGC 2403", "Caldwell 7"], "constellation": "Camelopardalis", "distanceMpc": 3.2 }
+  },
+  {
+    "id": "m83-southern-pinwheel",
+    "slot": 1025,
+    "kind": "galaxy",
+    "name": "M83 (Southern Pinwheel)",
+    "subtitle": "SAB(s)c barred spiral · M83 Group",
+    "coord": { "galactic": { "lDeg": 314.58, "bDeg": 31.97, "distanceMpc": 4.66 } },
+    "radiusM": 2.6e20,
+    "galaxyRecipe": { "morphology": "barred-spiral", "radiusM": 2.6e20, "armCount": 4, "barStrength": 0.62, "hiiDensity": 0.82 },
+    "meta": { "catalogIds": ["M83", "NGC 5236"], "constellation": "Hydra", "distanceMpc": 4.66 }
+  },
+  {
+    "id": "m64-black-eye",
+    "slot": 1026,
+    "kind": "galaxy",
+    "name": "(R)SA(r)ab Black Eye Galaxy (M64)",
+    "subtitle": "dust-ring spiral · Coma Berenices",
+    "coord": { "galactic": { "lDeg": 315.68, "bDeg": 84.42, "distanceMpc": 5.3 } },
+    "radiusM": 2.5e20,
+    "galaxyRecipe": { "morphology": "spiral", "radiusM": 2.5e20, "armCount": 2, "dustOpacity": 0.96, "bulgeDensity": 0.56 },
+    "meta": { "catalogIds": ["M64", "NGC 4826"], "constellation": "Coma Berenices", "distanceMpc": 5.3 }
+  },
+  {
+    "id": "m101-pinwheel",
+    "slot": 1027,
+    "kind": "galaxy",
+    "name": "M101 (Pinwheel Galaxy)",
+    "subtitle": "SAB(rs)cd face-on spiral · M101 Group",
+    "coord": { "galactic": { "lDeg": 102.04, "bDeg": 59.77, "distanceMpc": 6.4 } },
+    "radiusM": 8.0e20,
+    "galaxyRecipe": {
+      "morphology": "spiral",
+      "radiusM": 8.0e20,
+      "armCount": 4,
+      "armAsymmetry": 0.24,
+      "spiralPitch": 2.55,
+      "hiiDensity": 0.85,
+      "orientation": { "tiltRad": 0.31, "yawRad": 0.2, "rollRad": 0 }
+    },
+    "meta": { "catalogIds": ["M101", "NGC 5457"], "constellation": "Ursa Major", "distanceMpc": 6.4 }
+  },
+  {
+    "id": "m51-whirlpool",
+    "slot": 1028,
+    "kind": "galaxy",
+    "name": "M51 (Whirlpool Galaxy)",
+    "subtitle": "SA(s)bc grand-design spiral · Canes Venatici",
+    "coord": { "galactic": { "lDeg": 104.85, "bDeg": 68.56, "distanceMpc": 8.58 } },
+    "radiusM": 3.6e20,
+    "galaxyRecipe": {
+      "morphology": "spiral",
+      "radiusM": 3.6e20,
+      "armCount": 2,
+      "spiralPitch": 3.0,
+      "armSpread": 0.34,
+      "dustOpacity": 0.92,
+      "hiiDensity": 0.88,
+      "orientation": { "tiltRad": 0.38, "yawRad": 0.5, "rollRad": 0 }
+    },
+    "meta": { "catalogIds": ["M51", "NGC 5194"], "constellation": "Canes Venatici", "distanceMpc": 8.58 }
+  },
+  {
+    "id": "m63-sunflower",
+    "slot": 1029,
+    "kind": "galaxy",
+    "name": "M63 (Sunflower Galaxy)",
+    "subtitle": "SA(rs)bc flocculent spiral · M51 Group",
+    "coord": { "galactic": { "lDeg": 106.02, "bDeg": 74.29, "distanceMpc": 8.9 } },
+    "radiusM": 4.6e20,
+    "galaxyRecipe": { "morphology": "spiral", "radiusM": 4.6e20, "armCount": 4, "armNoise": 0.44, "armSpread": 0.58 },
+    "meta": { "catalogIds": ["M63", "NGC 5055"], "constellation": "Canes Venatici", "distanceMpc": 8.9 }
+  },
+  {
+    "id": "m104-sombrero",
+    "slot": 1030,
+    "kind": "galaxy",
+    "name": "M104 (Sombrero Galaxy)",
+    "subtitle": "SA(s)a edge-on bulge & dust lane · Virgo",
+    "coord": { "galactic": { "lDeg": 298.46, "bDeg": 51.15, "distanceMpc": 9.55 } },
+    "radiusM": 2.4e20,
+    "galaxyRecipe": {
+      "morphology": "lenticular",
+      "radiusM": 2.4e20,
+      "bulgeRadius": 0.38,
+      "bulgeDensity": 0.85,
+      "dustOpacity": 0.94,
+      "orientation": { "tiltRad": 1.47, "yawRad": 0.25, "rollRad": 0 }
+    },
+    "meta": { "catalogIds": ["M104", "NGC 4594"], "constellation": "Virgo", "distanceMpc": 9.55 }
+  },
+  {
+    "id": "m87-virgo-a",
+    "slot": 1031,
+    "kind": "galaxy",
+    "name": "M87 (Virgo A)",
+    "subtitle": "E+0-1 giant elliptical · Virgo Cluster core",
+    "coord": { "galactic": { "lDeg": 283.78, "bDeg": 74.49, "distanceMpc": 16.4 } },
+    "radiusM": 5.7e20,
+    "galaxyRecipe": {
+      "morphology": "elliptical",
+      "radiusM": 5.7e20,
+      "bulgeRadius": 0.68,
+      "bulgeDensity": 0.92,
+      "coreColor": [1.0, 0.82, 0.52],
+      "smbhEnabled": true,
+      "smbhMassScale": 3.5,
+      "smbhJetStrength": 0.95
+    },
+    "meta": { "catalogIds": ["M87", "NGC 4486", "Virgo A"], "constellation": "Virgo", "distanceMpc": 16.4 }
+  },
+  {
+    "id": "cartwheel-galaxy",
+    "slot": 1032,
+    "kind": "galaxy",
+    "name": "Cartwheel Galaxy",
+    "subtitle": "S pec collisional ring galaxy · Sculptor",
+    "coord": { "galactic": { "lDeg": 254.07, "bDeg": -82.61, "distanceMpc": 150 } },
+    "radiusM": 6.8e20,
+    "galaxyRecipe": { "morphology": "ring", "radiusM": 6.8e20, "outerArmColor": [0.32, 0.72, 1.0], "hiiDensity": 0.9 },
+    "meta": { "catalogIds": ["ESO 350-40", "PGC 2248"], "constellation": "Sculptor", "distanceMpc": 150 }
+  },
+  {
+    "id": "hoags-object",
+    "slot": 1033,
+    "kind": "galaxy",
+    "name": "Hoag's Object",
+    "subtitle": "SA0 ring galaxy · Serpens Caput",
+    "coord": { "galactic": { "lDeg": 29.59, "bDeg": 55.83, "distanceMpc": 187.9 } },
+    "radiusM": 5.7e20,
+    "galaxyRecipe": { "morphology": "ring", "radiusM": 5.7e20, "coreColor": [1.0, 0.78, 0.44], "outerArmColor": [0.38, 0.68, 1.0] },
+    "meta": { "catalogIds": ["PGC 54559"], "constellation": "Serpens", "distanceMpc": 187.9 }
+  }
+]

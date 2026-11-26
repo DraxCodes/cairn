@@ -6,6 +6,7 @@
   "description": "A procedural universe explorer for the web (WebGPU + TypeScript).",
   "scripts": {
     "dev": "vite",
+    "start": "node server/serve.mjs",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "test": "vitest run",

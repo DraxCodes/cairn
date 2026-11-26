@@ -1,9 +1,10 @@
 # Cairn
 
-A procedural universe explorer for the web: TypeScript, WebGPU, no assets, no server.
-This repository is at **Layer 2** of the roadmap in `docs/issues/spec.md` — one
-procedural star system. Layer 1 (frames and precision) is complete; there is no travel and no
-gameplay yet.
+A WebGPU universe explorer in TypeScript: infinite 3D spatial grid (`v2`), procedural & real-world galaxies, 3D nebulae/black holes/megastructures, and interruptible multi-drive travel — distributed as a coordinate URL (`?seed=...&addr=v2/0.0.0.0`).
+
+- **Active branch (`agent/antigravity-v2-skeleton`):** Boots into `v2/0.0.0.0` (Milky Way) with a hybrid procedural galaxy body + 60,000-node stellar population, dense multi-galaxy deep field, star-forming nebula interiors with depth-7 POIs, screen-space node picking, and an extensible diagnostics panel.
+- **V1 baseline (`main`):** Single-galaxy + 20-neighbour field loop (`?addr=v1/...` links remain supported).
+- **Dashboard & Docs:** Open `/status.html` in the app for the owner build dashboard, or browse [`docs/README.md`](docs/README.md) and [`docs/authoring-regions-and-canons.md`](docs/authoring-regions-and-canons.md).
 
 ![A nine-planet system seen as an orrery, with orbit rings around an amber K-type primary](docs/media/layer2-orrery.jpg)
 
@@ -201,25 +202,31 @@ be later. Shading changes do **not** bump it: it covers structure and state, not
 
 | Path | Role |
 | --- | --- |
-| `src/main.ts` | `init()` — parse the coordinate, acquire the device, start the app, cache the device through HMR |
+| `src/main.ts` | `init()` — parse the coordinate, acquire the device, start the app, flight loop & diagnostics wiring |
 | `src/gpu/device.ts` | The one `GPUDevice`, cached on `import.meta.hot.data` |
-| `src/gpu/renderer.ts` | Pipeline, frame loop, GPU readback, shader-only HMR boundary |
-| `src/gpu/stage0.wgsl` | Layer 1's placeholder starfield and the precision probe; Layer 2 draws over it |
-| `src/gpu/scene.wgsl` | Layer 2: the star, orbit rings and every planet surface |
-| `src/frame/position.ts` | `Position`, camera-relative float32, and the naive path kept for the control |
-| `src/frame/address.ts` | Unbounded versioned address: parse, format, one level deeper |
-| `src/frame/precision-probe.ts` | The three-marker scene and its per-path pixel/error report |
+| `src/gpu/renderer.ts` | Pipelines, frame loop, GPU timestamps, readback & shader-only HMR boundary |
+| `src/gpu/stage0.wgsl` | Infinity sky backdrop & precision probe |
+| `src/gpu/scene.wgsl` | Star system orrery: host star, orbit rings, and lit procedural planets |
+| `src/gpu/galaxy.wgsl` | 60k-star HDR impostors & soft-shoulder tone-mapped composite (`ADR-0015`) |
+| `src/gpu/galaxy-body.wgsl` | Continuous procedural galaxy bodies & intergalactic sky objects |
+| `src/gpu/phenomenon.wgsl` | 3D raymarched nebulae, black holes, supernovae, rogue stars/planets & megastructures |
+| `src/universe/v2/` | Infinite 3D spatial grid, taxonomy, recipes, nebula interiors, drives & flight |
+| `src/universe/authored/` | Hand-authored anchor systems (`Sol`) checked before procedural generation (`ADR-0009`) |
+| `src/render/` | Camera-relative packing, legibility, picking grid, tier masks, flight FX & perf metrics |
+| `src/diagnostics/` | Persistent bug/perf report capture (IndexedDB + Vite dev disk archive) |
+| `src/frame/` | Double-precision camera-relative `Position`, unbounded versioned `Address`, and rebase helpers |
 | `src/state/url-state.ts` | Pure URL coordinate parser/serializer |
-| `src/ui/hud.ts` | Dev HUD and fatal-error panel |
-| `tools/capture.mjs` | Capture harness |
-| `tools/check-dev-loop.mjs` | HMR/device-reuse proof |
+| `src/ui/hud.ts` | Dev HUD, compass, drive selector, and fatal-error panel |
+| `tools/` | Capture harness (`capture.mjs`), dev-loop check, and live WebGPU probes |
 
-Editing `src/gpu/stage0.wgsl` rebuilds the shader module and pipeline only: the page, the
+Editing `src/gpu/*.wgsl` rebuilds the shader module and pipeline only: the page, the
 canvas and the `GPUDevice` survive. A WGSL error keeps the last good pipeline alive and shows
 the error in the HUD.
 
-## Not here yet
+## Roadmap & Multi-Canon Architecture
 
-Layers 3–6 of the spec: the real star fields, travel tiers, nebulae, surfaces.
-Int64 cells and automatic rebasing arrive with travel (ADR-0008). The backlog in spec §9 is
-captured, not started.
+See [`docs/adr/0025-hybrid-catalog-regions-and-portable-world-store.md`](docs/adr/0025-hybrid-catalog-regions-and-portable-world-store.md), [`docs/authoring-regions-and-canons.md`](docs/authoring-regions-and-canons.md), and [`docs/notes/persistence-catalogs-and-authored-worlds.md`](docs/notes/persistence-catalogs-and-authored-worlds.md):
+
+- **Phase 1 (Next):** Multi-chunk real-world astronomical catalog layer (`public/catalog/`), zero-regret self-hostable `WorldRepository` (`node:sqlite` default, PostgreSQL-portable DDL + NDJSON snapshots, IndexedDB fallback), `CosmicRegion`s, `Civilization`s (`sphere` + `disc-wedge` territories), `ArchetypeRegistry`, `Connection`s / `Network`s, and HUD Time Speed control.
+- **Phase 2:** Milky Way volumetric dust/bar/arm photorealism pass + startup compute-baked 3D noise LUT, 12 sculpted nebula morphologies, and gravitationally lensed black holes.
+- **Phase 3:** Large-scale HYG/Gaia/OpenNGC catalog chunks, coexisting sci-fi `CosmicRegion`s (Star Trek, Stargate, Andromeda, custom lore), and optional PostgreSQL / GPU compute culling scale-up.

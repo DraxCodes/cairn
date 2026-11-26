@@ -1,0 +1,177 @@
+[
+  {
+    "id": "cygnus-x1",
+    "nodeIndex": 100101,
+    "kind": "black-hole",
+    "name": "Cygnus X-1",
+    "subtitle": "21.2 M☉ X-ray binary black hole · Cygnus",
+    "coord": { "galactic": { "lDeg": 71.33, "bDeg": 3.07, "distanceLy": 7200 } },
+    "blackHoleRecipe": {
+      "massScale": 2.4,
+      "spin": 0.99,
+      "diskStyle": "thin-keplerian",
+      "accretionOpacity": 1.25,
+      "accretionRadius": 7.8,
+      "jetStrength": 0.32,
+      "inclinationRad": 0.48
+    },
+    "meta": { "catalogIds": ["Cyg X-1", "HDE 226868"], "constellation": "Cygnus", "distanceLy": 7200, "massSolar": 21.2 }
+  },
+  {
+    "id": "v404-cygni",
+    "nodeIndex": 100102,
+    "kind": "black-hole",
+    "name": "V404 Cygni",
+    "subtitle": "9 M☉ microquasar black hole · Cygnus",
+    "coord": { "galactic": { "lDeg": 73.12, "bDeg": -2.09, "distanceLy": 7800 } },
+    "blackHoleRecipe": {
+      "massScale": 1.4,
+      "spin": 0.92,
+      "diskStyle": "tidal-disruption",
+      "accretionOpacity": 1.15,
+      "jetStrength": 0.45,
+      "inclinationRad": -0.62
+    },
+    "meta": { "catalogIds": ["V404 Cyg", "GS 2023+338"], "constellation": "Cygnus", "distanceLy": 7800, "massSolar": 9.0 }
+  },
+  {
+    "id": "gaia-bh1",
+    "nodeIndex": 100103,
+    "kind": "black-hole",
+    "name": "Gaia BH1",
+    "subtitle": "9.6 M☉ nearest known black hole · Ophiuchus",
+    "coord": { "galactic": { "lDeg": 22.63, "bDeg": 18.06, "distanceLy": 1560 } },
+    "blackHoleRecipe": {
+      "massScale": 1.3,
+      "spin": 0.55,
+      "diskStyle": "sgr-a-dim",
+      "accretionOpacity": 0.42,
+      "jetStrength": 0.05,
+      "inclinationRad": 0.35
+    },
+    "meta": { "catalogIds": ["Gaia DR3 4373465352415301632"], "constellation": "Ophiuchus", "distanceLy": 1560, "massSolar": 9.6 }
+  },
+  {
+    "id": "gaia-bh3",
+    "nodeIndex": 100104,
+    "kind": "black-hole",
+    "name": "Gaia BH3",
+    "subtitle": "32.7 M☉ stellar-origin black hole · Aquila",
+    "coord": { "galactic": { "lDeg": 45.14, "bDeg": -4.64, "distanceLy": 1926 } },
+    "blackHoleRecipe": {
+      "massScale": 2.9,
+      "spin": 0.7,
+      "diskStyle": "sgr-a-dim",
+      "accretionOpacity": 0.48,
+      "jetStrength": 0.08,
+      "inclinationRad": -0.28
+    },
+    "meta": { "catalogIds": ["Gaia DR3 4318465066420528000"], "constellation": "Aquila", "distanceLy": 1926, "massSolar": 32.7 }
+  },
+  {
+    "id": "cas-a",
+    "nodeIndex": 100105,
+    "kind": "supernova",
+    "name": "Cassiopeia A (Cas A)",
+    "subtitle": "~350 yr oxygen-rich supernova remnant · Cassiopeia",
+    "coord": { "galactic": { "lDeg": 111.73, "bDeg": -2.13, "distanceLy": 11000 } },
+    "radiusLy": 5.0,
+    "supernovaRecipe": { "phase": 0.42, "coreColor": [0.78, 0.94, 1.0], "shellColor": [0.35, 0.85, 1.0] },
+    "meta": { "catalogIds": ["Cas A", "3C 461"], "constellation": "Cassiopeia", "distanceLy": 11000 }
+  },
+  {
+    "id": "vela-snr",
+    "nodeIndex": 100106,
+    "kind": "supernova",
+    "name": "Vela Supernova Remnant",
+    "subtitle": "nearby pulsar-powered SNR · Vela",
+    "coord": { "galactic": { "lDeg": 263.55, "bDeg": -2.79, "distanceLy": 815 } },
+    "radiusLy": 50,
+    "supernovaRecipe": { "phase": 0.78, "coreColor": [0.85, 0.94, 1.0], "shellColor": [1.0, 0.45, 0.56] },
+    "meta": { "catalogIds": ["Gum 16", "Vela XYZ"], "constellation": "Vela", "distanceLy": 815 }
+  },
+  {
+    "id": "tychos-snr",
+    "nodeIndex": 100107,
+    "kind": "supernova",
+    "name": "Tycho's Supernova (SN 1572)",
+    "subtitle": "Type Ia spherical remnant · Cassiopeia",
+    "coord": { "galactic": { "lDeg": 120.09, "bDeg": 1.41, "distanceLy": 8000 } },
+    "radiusLy": 10,
+    "supernovaRecipe": { "phase": 0.55, "coreColor": [1.0, 0.9, 0.76], "shellColor": [1.0, 0.48, 0.24] },
+    "meta": { "catalogIds": ["SN 1572", "3C 10"], "constellation": "Cassiopeia", "distanceLy": 8000 }
+  },
+  {
+    "id": "keplers-snr",
+    "nodeIndex": 100108,
+    "kind": "supernova",
+    "name": "Kepler's Supernova (SN 1604)",
+    "subtitle": "Type Ia remnant · Ophiuchus",
+    "coord": { "galactic": { "lDeg": 4.52, "bDeg": 6.82, "distanceLy": 20000 } },
+    "radiusLy": 7,
+    "supernovaRecipe": { "phase": 0.48, "coreColor": [0.85, 0.92, 1.0], "shellColor": [1.0, 0.42, 0.34] },
+    "meta": { "catalogIds": ["SN 1604", "3C 358"], "constellation": "Ophiuchus", "distanceLy": 20000 }
+  },
+  {
+    "id": "m45-pleiades",
+    "nodeIndex": 100109,
+    "kind": "nebula",
+    "name": "Pleiades (M45 · Merope Cloud)",
+    "subtitle": "young open cluster & reflection nebula · Taurus",
+    "coord": { "galactic": { "lDeg": 166.57, "bDeg": -23.52, "distanceLy": 444 } },
+    "radiusLy": 8.5,
+    "nebulaRecipe": {
+      "morphology": "reflection",
+      "cavityRadius": 0.14,
+      "gasDensity": 0.95,
+      "dustDensity": 0.65,
+      "innerColor": [0.72, 0.88, 1.0],
+      "midColor": [0.42, 0.68, 1.0],
+      "outerColor": [0.18, 0.35, 0.72]
+    },
+    "pois": [
+      { "name": "Alcyone (Eta Tauri)", "subtitle": "B7III blue giant · cluster core", "kind": "ob-star", "offsetLy": { "x": 0.0, "y": 0.0, "z": 0.0 }, "radiusAu": 0.35, "tempK": 13000, "color": [0.78, 0.88, 1.0] },
+      { "name": "Merope (23 Tauri)", "subtitle": "B6IV reflection host", "kind": "ob-star", "offsetLy": { "x": 1.1, "y": -0.6, "z": 0.8 }, "radiusAu": 0.25, "tempK": 14000, "color": [0.76, 0.88, 1.0] }
+    ],
+    "meta": { "catalogIds": ["M45", "NGC 1435"], "constellation": "Taurus", "distanceLy": 444 }
+  },
+  {
+    "id": "ngc5139-omega-centauri",
+    "nodeIndex": 100110,
+    "kind": "star-system",
+    "name": "Omega Centauri (NGC 5139)",
+    "subtitle": "largest Milky Way globular cluster · Centaurus",
+    "coord": { "galactic": { "lDeg": 309.1, "bDeg": 14.97, "distanceLy": 17090 } },
+    "color": [1.0, 0.86, 0.62],
+    "brightness": 1.0,
+    "size": 1.6,
+    "starSystem": { "spectralClass": "K" },
+    "meta": { "catalogIds": ["NGC 5139", "Caldwell 80"], "constellation": "Centaurus", "distanceLy": 17090 }
+  },
+  {
+    "id": "ngc104-47-tucanae",
+    "nodeIndex": 100111,
+    "kind": "star-system",
+    "name": "47 Tucanae (NGC 104)",
+    "subtitle": "dense globular cluster · Tucana",
+    "coord": { "galactic": { "lDeg": 305.89, "bDeg": -44.89, "distanceLy": 14500 } },
+    "color": [1.0, 0.88, 0.68],
+    "brightness": 0.98,
+    "size": 1.55,
+    "starSystem": { "spectralClass": "K" },
+    "meta": { "catalogIds": ["NGC 104", "Caldwell 106"], "constellation": "Tucana", "distanceLy": 14500 }
+  },
+  {
+    "id": "m13-hercules",
+    "nodeIndex": 100112,
+    "kind": "star-system",
+    "name": "Hercules Globular Cluster (M13)",
+    "subtitle": "northern globular cluster · Hercules",
+    "coord": { "galactic": { "lDeg": 59.01, "bDeg": 40.91, "distanceLy": 22200 } },
+    "color": [1.0, 0.9, 0.74],
+    "brightness": 0.96,
+    "size": 1.5,
+    "starSystem": { "spectralClass": "G" },
+    "meta": { "catalogIds": ["M13", "NGC 6205"], "constellation": "Hercules", "distanceLy": 22200 }
+  }
+]

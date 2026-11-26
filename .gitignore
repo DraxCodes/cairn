@@ -30,6 +30,9 @@ blob-report/
 *.pem
 *.key
 
+# Self-hosted local world database (SQLite / local runtime data)
+data/
+
 # Local evidence: capture sets, probe frames and scratch diagnostics stay on this
 # machine. The decision record is tracked under docs/ (spec, tickets, gates, audits,
 # notes, ADRs, reference images).

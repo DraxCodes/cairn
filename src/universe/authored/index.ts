@@ -13,6 +13,8 @@
  */
 
 import { formatAddress, type Address } from '../../frame/address';
+import { DEFAULT_CATALOG_REGISTRY } from '../catalog';
+import { ACTIVE_WORLD_CACHE } from '../persistence';
 import { generateSystem, type StarSystem } from '../system';
 import { V2_SOL_ADDRESS_STR } from '../v2/address';
 import { SOL_SYSTEM, SOL_ADDRESS } from './sol';
@@ -44,9 +46,14 @@ export const AUTHORED_SYSTEMS: readonly AuthoredSystem[] = Object.freeze([
 
 const BY_ADDRESS = new Map(AUTHORED_SYSTEMS.map((entry) => [entry.address, entry.system]));
 
-/** The authored system for an address, or `null` to fall through to the generator. */
+/** The authored system for an address, or `null` to fall through to catalog/generator. */
 export function authoredSystemFor(address: Address): StarSystem | null {
-  return BY_ADDRESS.get(formatAddress(address)) ?? null;
+  return (
+    ACTIVE_WORLD_CACHE.systemFor(address) ??
+    BY_ADDRESS.get(formatAddress(address)) ??
+    DEFAULT_CATALOG_REGISTRY.systemFor(address) ??
+    null
+  );
 }
 
 /** Every reserved address, for tests and for a future address HUD. */

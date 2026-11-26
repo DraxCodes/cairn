@@ -1,0 +1,207 @@
+[
+  {
+    "id": "alpha-centauri",
+    "nodeIndex": 100201,
+    "kind": "star-system",
+    "name": "Alpha Centauri",
+    "subtitle": "G2V nearest sun-like neighbour · 4.37 ly",
+    "coord": { "galactic": { "lDeg": 315.73, "bDeg": -0.68, "distanceLy": 4.37 } },
+    "color": [1.0, 0.94, 0.84],
+    "brightness": 1.0,
+    "size": 1.45,
+    "starSystem": { "spectralClass": "G" },
+    "meta": { "catalogIds": ["Rigil Kentaurus", "HIP 71683"], "constellation": "Centaurus", "spectralType": "G2V", "distanceLy": 4.37 }
+  },
+  {
+    "id": "proxima-centauri",
+    "nodeIndex": 100202,
+    "kind": "star-system",
+    "name": "Proxima Centauri",
+    "subtitle": "M5.5Ve nearest star to Sol · 4.25 ly",
+    "coord": { "galactic": { "lDeg": 313.92, "bDeg": -1.92, "distanceLy": 4.246 } },
+    "color": [1.0, 0.62, 0.36],
+    "brightness": 0.85,
+    "size": 1.2,
+    "starSystem": {
+      "spectralClass": "M",
+      "planets": [
+        { "name": "Proxima d", "class": "rock", "semiMajorAxisAu": 0.0289, "radiusM": 5.1e6, "spinPeriodS": 442368, "tiltDeg": 2, "atmosphere": 0.05 },
+        { "name": "Proxima b", "class": "super-earth", "semiMajorAxisAu": 0.0486, "radiusM": 6.8e6, "spinPeriodS": 966500, "tiltDeg": 3, "atmosphere": 0.65 },
+        { "name": "Proxima c", "class": "ice", "semiMajorAxisAu": 1.489, "radiusM": 1.6e7, "spinPeriodS": 54000, "tiltDeg": 15, "atmosphere": 0.85 }
+      ]
+    },
+    "meta": { "catalogIds": ["Alpha Centauri C", "HIP 70890"], "constellation": "Centaurus", "spectralType": "M5.5Ve", "distanceLy": 4.246 }
+  },
+  {
+    "id": "barnards-star",
+    "nodeIndex": 100203,
+    "kind": "star-system",
+    "name": "Barnard's Star",
+    "subtitle": "M4Ve high-proper-motion red dwarf · 5.96 ly",
+    "coord": { "galactic": { "lDeg": 31.01, "bDeg": 14.07, "distanceLy": 5.96 } },
+    "color": [1.0, 0.64, 0.38],
+    "brightness": 0.82,
+    "size": 1.15,
+    "starSystem": { "spectralClass": "M" },
+    "meta": { "catalogIds": ["HIP 87937", "GJ 699"], "constellation": "Ophiuchus", "distanceLy": 5.96 }
+  },
+  {
+    "id": "sirius",
+    "nodeIndex": 100204,
+    "kind": "star-system",
+    "name": "Sirius",
+    "subtitle": "A1V brightest star in Earth's sky · 8.60 ly",
+    "coord": { "galactic": { "lDeg": 227.23, "bDeg": -8.89, "distanceLy": 8.6 } },
+    "color": [0.88, 0.94, 1.0],
+    "brightness": 1.0,
+    "size": 1.55,
+    "starSystem": { "spectralClass": "A" },
+    "meta": { "catalogIds": ["Alpha Canis Majoris", "HIP 32349"], "constellation": "Canis Major", "distanceLy": 8.6 }
+  },
+  {
+    "id": "epsilon-eridani",
+    "nodeIndex": 100205,
+    "kind": "star-system",
+    "name": "Epsilon Eridani",
+    "subtitle": "K2V young debris-disk system · 10.48 ly",
+    "coord": { "galactic": { "lDeg": 195.85, "bDeg": -48.05, "distanceLy": 10.48 } },
+    "color": [1.0, 0.82, 0.56],
+    "brightness": 0.94,
+    "size": 1.35,
+    "starSystem": {
+      "spectralClass": "K",
+      "planets": [
+        { "name": "AEgir (Epsilon Eridani b)", "class": "gas", "semiMajorAxisAu": 3.53, "radiusM": 7.1e7, "spinPeriodS": 36000, "tiltDeg": 12, "atmosphere": 1.0 }
+      ]
+    },
+    "meta": { "catalogIds": ["Ran", "HIP 16537"], "constellation": "Eridanus", "distanceLy": 10.48 }
+  },
+  {
+    "id": "tau-ceti",
+    "nodeIndex": 100206,
+    "kind": "star-system",
+    "name": "Tau Ceti",
+    "subtitle": "G8V nearby sun-like star · 11.91 ly",
+    "coord": { "galactic": { "lDeg": 173.1, "bDeg": -73.44, "distanceLy": 11.91 } },
+    "color": [1.0, 0.9, 0.72],
+    "brightness": 0.94,
+    "size": 1.35,
+    "starSystem": { "spectralClass": "G" },
+    "meta": { "catalogIds": ["HIP 8102"], "constellation": "Cetus", "distanceLy": 11.91 }
+  },
+  {
+    "id": "procyon",
+    "nodeIndex": 100207,
+    "kind": "star-system",
+    "name": "Procyon",
+    "subtitle": "F5IV-V subgiant binary · 11.46 ly",
+    "coord": { "galactic": { "lDeg": 213.7, "bDeg": 13.02, "distanceLy": 11.46 } },
+    "color": [0.97, 0.96, 0.92],
+    "brightness": 0.96,
+    "size": 1.4,
+    "starSystem": { "spectralClass": "F" },
+    "meta": { "catalogIds": ["Alpha Canis Minoris", "HIP 37279"], "constellation": "Canis Minor", "distanceLy": 11.46 }
+  },
+  {
+    "id": "vega",
+    "nodeIndex": 100208,
+    "kind": "star-system",
+    "name": "Vega",
+    "subtitle": "A0Va rapid rotator · 25.04 ly",
+    "coord": { "galactic": { "lDeg": 67.45, "bDeg": 19.24, "distanceLy": 25.04 } },
+    "color": [0.85, 0.92, 1.0],
+    "brightness": 0.98,
+    "size": 1.5,
+    "starSystem": { "spectralClass": "A" },
+    "meta": { "catalogIds": ["Alpha Lyrae", "HIP 91262"], "constellation": "Lyra", "distanceLy": 25.04 }
+  },
+  {
+    "id": "altair",
+    "nodeIndex": 100209,
+    "kind": "star-system",
+    "name": "Altair",
+    "subtitle": "A7V oblate fast spinner · 16.73 ly",
+    "coord": { "galactic": { "lDeg": 47.74, "bDeg": -8.91, "distanceLy": 16.73 } },
+    "color": [0.9, 0.94, 1.0],
+    "brightness": 0.96,
+    "size": 1.4,
+    "starSystem": { "spectralClass": "A" },
+    "meta": { "catalogIds": ["Alpha Aquilae", "HIP 97649"], "constellation": "Aquila", "distanceLy": 16.73 }
+  },
+  {
+    "id": "fomalhaut",
+    "nodeIndex": 100210,
+    "kind": "star-system",
+    "name": "Fomalhaut",
+    "subtitle": "A3V dusty debris-belt star · 25.13 ly",
+    "coord": { "galactic": { "lDeg": 20.49, "bDeg": -64.91, "distanceLy": 25.13 } },
+    "color": [0.88, 0.94, 1.0],
+    "brightness": 0.96,
+    "size": 1.4,
+    "starSystem": { "spectralClass": "A" },
+    "meta": { "catalogIds": ["Alpha Piscis Austrini", "HIP 113368"], "constellation": "Piscis Austrinus", "distanceLy": 25.13 }
+  },
+  {
+    "id": "trappist-1",
+    "nodeIndex": 100211,
+    "kind": "star-system",
+    "name": "TRAPPIST-1",
+    "subtitle": "M8V 7-planet resonant system · 40.66 ly",
+    "coord": { "galactic": { "lDeg": 69.71, "bDeg": -56.64, "distanceLy": 40.66 } },
+    "color": [1.0, 0.58, 0.34],
+    "brightness": 0.88,
+    "size": 1.25,
+    "starSystem": {
+      "spectralClass": "M",
+      "planets": [
+        { "name": "TRAPPIST-1b", "class": "rock", "semiMajorAxisAu": 0.01154, "radiusM": 7.11e6, "spinPeriodS": 130500, "tiltDeg": 0.5, "atmosphere": 0.05 },
+        { "name": "TRAPPIST-1c", "class": "rock", "semiMajorAxisAu": 0.01580, "radiusM": 6.99e6, "spinPeriodS": 209200, "tiltDeg": 0.5, "atmosphere": 0.1 },
+        { "name": "TRAPPIST-1d", "class": "rock", "semiMajorAxisAu": 0.02227, "radiusM": 5.02e6, "spinPeriodS": 350000, "tiltDeg": 0.5, "atmosphere": 0.25 },
+        { "name": "TRAPPIST-1e", "class": "ocean", "semiMajorAxisAu": 0.02925, "radiusM": 5.86e6, "spinPeriodS": 527000, "tiltDeg": 0.5, "atmosphere": 0.85 },
+        { "name": "TRAPPIST-1f", "class": "ocean", "semiMajorAxisAu": 0.03849, "radiusM": 6.66e6, "spinPeriodS": 795000, "tiltDeg": 0.5, "atmosphere": 0.8 },
+        { "name": "TRAPPIST-1g", "class": "super-earth", "semiMajorAxisAu": 0.04683, "radiusM": 7.19e6, "spinPeriodS": 1067000, "tiltDeg": 0.5, "atmosphere": 0.9 },
+        { "name": "TRAPPIST-1h", "class": "ice", "semiMajorAxisAu": 0.06189, "radiusM": 4.81e6, "spinPeriodS": 1621000, "tiltDeg": 0.5, "atmosphere": 0.35 }
+      ]
+    },
+    "meta": { "catalogIds": ["2MASS J23062928-0502285"], "constellation": "Aquarius", "spectralType": "M8V", "distanceLy": 40.66 }
+  },
+  {
+    "id": "arcturus",
+    "nodeIndex": 100212,
+    "kind": "star-system",
+    "name": "Arcturus",
+    "subtitle": "K1.5III orange giant · 36.7 ly",
+    "coord": { "galactic": { "lDeg": 15.05, "bDeg": 69.11, "distanceLy": 36.7 } },
+    "color": [1.0, 0.78, 0.48],
+    "brightness": 0.99,
+    "size": 1.5,
+    "starSystem": { "spectralClass": "K" },
+    "meta": { "catalogIds": ["Alpha Bootis", "HIP 69673"], "constellation": "Bootes", "distanceLy": 36.7 }
+  },
+  {
+    "id": "betelgeuse",
+    "nodeIndex": 100213,
+    "kind": "star-system",
+    "name": "Betelgeuse",
+    "subtitle": "M1-M2 red supergiant · 548 ly",
+    "coord": { "galactic": { "lDeg": 199.79, "bDeg": -8.96, "distanceLy": 548 } },
+    "color": [1.0, 0.56, 0.32],
+    "brightness": 1.0,
+    "size": 1.65,
+    "starSystem": { "spectralClass": "M" },
+    "meta": { "catalogIds": ["Alpha Orionis", "HIP 27989"], "constellation": "Orion", "distanceLy": 548 }
+  },
+  {
+    "id": "rigel",
+    "nodeIndex": 100214,
+    "kind": "star-system",
+    "name": "Rigel",
+    "subtitle": "B8Ia blue supergiant · 863 ly",
+    "coord": { "galactic": { "lDeg": 209.24, "bDeg": -25.24, "distanceLy": 863 } },
+    "color": [0.76, 0.88, 1.0],
+    "brightness": 1.0,
+    "size": 1.65,
+    "starSystem": { "spectralClass": "B" },
+    "meta": { "catalogIds": ["Beta Orionis", "HIP 24436"], "constellation": "Orion", "distanceLy": 863 }
+  }
+]

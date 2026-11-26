@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "intergalactic": [
+    "intergalactic/local-group.json",
+    "intergalactic/nearby-galaxies.json"
+  ],
+  "galaxies": {
+    "v2/0.0.0.0": [
+      "milky-way/nebulae.json",
+      "milky-way/clusters-and-remnants.json",
+      "milky-way/notable-stars.json"
+    ],
+    "v2/0.0.0.1001": [
+      "andromeda/landmarks.json"
+    ]
+  }
+}

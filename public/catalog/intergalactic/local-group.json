@@ -1,0 +1,276 @@
+[
+  {
+    "id": "m31-andromeda",
+    "slot": 1001,
+    "kind": "galaxy",
+    "name": "Andromeda (M31)",
+    "subtitle": "SA(s)b spiral galaxy · Local Group",
+    "coord": { "galactic": { "lDeg": 121.17, "bDeg": -21.57, "distanceMpc": 0.778 } },
+    "radiusM": 1.04e21,
+    "galaxyRecipe": {
+      "morphology": "spiral",
+      "radiusM": 1.04e21,
+      "diskThicknessFraction": 0.042,
+      "armCount": 2,
+      "armAsymmetry": 0.1,
+      "spiralPitch": 3.1,
+      "armSpread": 0.42,
+      "armNoise": 0.28,
+      "barStrength": 0.12,
+      "barLength": 0.15,
+      "bulgeRadius": 0.25,
+      "bulgeDensity": 0.48,
+      "bulgeFlattening": 0.58,
+      "haloFraction": 0.11,
+      "dustOpacity": 0.88,
+      "emissionOpacity": 0.78,
+      "hiiDensity": 0.52,
+      "coreColor": [1.0, 0.78, 0.46],
+      "midDiskColor": [0.92, 0.68, 0.42],
+      "outerArmColor": [0.22, 0.54, 1.0],
+      "hiiColor": [1.0, 0.16, 0.34],
+      "orientation": { "tiltRad": 1.34, "yawRad": 0.66, "rollRad": 0.22 },
+      "smbhEnabled": true,
+      "smbhMassScale": 2.4,
+      "smbhJetStrength": 0.06
+    },
+    "meta": {
+      "catalogIds": ["M31", "NGC 224", "PGC 2557"],
+      "constellation": "Andromeda",
+      "distanceMpc": 0.778,
+      "description": "Largest spiral galaxy in the Local Group (~220,000 ly diameter), bound to merge with the Milky Way in ~4.5 Gyr."
+    }
+  },
+  {
+    "id": "m33-triangulum",
+    "slot": 1002,
+    "kind": "galaxy",
+    "name": "Triangulum (M33)",
+    "subtitle": "SA(s)cd spiral galaxy · Local Group",
+    "coord": { "galactic": { "lDeg": 133.61, "bDeg": -31.33, "distanceMpc": 0.859 } },
+    "radiusM": 2.85e20,
+    "galaxyRecipe": {
+      "morphology": "spiral",
+      "radiusM": 2.85e20,
+      "armCount": 2,
+      "spiralPitch": 2.45,
+      "armSpread": 0.52,
+      "bulgeRadius": 0.14,
+      "bulgeDensity": 0.22,
+      "dustOpacity": 0.68,
+      "emissionOpacity": 0.86,
+      "hiiDensity": 0.78,
+      "coreColor": [1.0, 0.84, 0.58],
+      "outerArmColor": [0.3, 0.68, 1.0],
+      "orientation": { "tiltRad": 0.94, "yawRad": 0.4, "rollRad": 0.12 },
+      "smbhEnabled": false
+    },
+    "meta": {
+      "catalogIds": ["M33", "NGC 598"],
+      "constellation": "Triangulum",
+      "distanceMpc": 0.859,
+      "description": "Third-largest member of the Local Group, rich in star-forming H II regions such as NGC 604."
+    }
+  },
+  {
+    "id": "lmc",
+    "slot": 1003,
+    "kind": "galaxy",
+    "name": "Large Magellanic Cloud",
+    "subtitle": "SB(s)m irregular satellite · Milky Way",
+    "coord": { "galactic": { "lDeg": 280.47, "bDeg": -32.89, "distanceMpc": 0.04997 } },
+    "radiusM": 1.52e20,
+    "galaxyRecipe": {
+      "morphology": "irregular",
+      "radiusM": 1.52e20,
+      "barStrength": 0.42,
+      "bulgeRadius": 0.16,
+      "bulgeDensity": 0.24,
+      "dustOpacity": 0.58,
+      "emissionOpacity": 0.88,
+      "hiiDensity": 0.85,
+      "coreColor": [0.96, 0.82, 0.62],
+      "outerArmColor": [0.38, 0.72, 1.0],
+      "orientation": { "tiltRad": 0.61, "yawRad": 2.1, "rollRad": 0.1 },
+      "smbhEnabled": false
+    },
+    "meta": {
+      "catalogIds": ["LMC", "PGC 17223", "ESO 56-115"],
+      "constellation": "Dorado / Mensa",
+      "distanceMpc": 0.04997,
+      "description": "Largest bright satellite of the Milky Way and host of the Tarantula Nebula (30 Doradus)."
+    }
+  },
+  {
+    "id": "smc",
+    "slot": 1004,
+    "kind": "galaxy",
+    "name": "Small Magellanic Cloud",
+    "subtitle": "SB(s)m dwarf irregular · Milky Way",
+    "coord": { "galactic": { "lDeg": 302.81, "bDeg": -44.33, "distanceMpc": 0.0624 } },
+    "radiusM": 8.9e19,
+    "galaxyRecipe": {
+      "morphology": "irregular",
+      "radiusM": 8.9e19,
+      "armNoise": 0.72,
+      "emissionOpacity": 0.78,
+      "hiiDensity": 0.68,
+      "coreColor": [0.92, 0.82, 0.64],
+      "outerArmColor": [0.42, 0.74, 1.0],
+      "orientation": { "tiltRad": 0.85, "yawRad": 1.4, "rollRad": 0.25 },
+      "smbhEnabled": false
+    },
+    "meta": {
+      "catalogIds": ["SMC", "NGC 292", "PGC 3085"],
+      "constellation": "Tucana",
+      "distanceMpc": 0.0624
+    }
+  },
+  {
+    "id": "m32",
+    "slot": 1005,
+    "kind": "galaxy",
+    "name": "M32 (NGC 221)",
+    "subtitle": "cE2 compact elliptical · M31 satellite",
+    "coord": { "galactic": { "lDeg": 121.15, "bDeg": -21.98, "distanceMpc": 0.763 } },
+    "radiusM": 3.1e19,
+    "galaxyRecipe": {
+      "morphology": "elliptical",
+      "radiusM": 3.1e19,
+      "bulgeRadius": 0.65,
+      "bulgeDensity": 0.9,
+      "dustOpacity": 0.08,
+      "coreColor": [1.0, 0.82, 0.54],
+      "outerArmColor": [1.0, 0.76, 0.48],
+      "smbhEnabled": true,
+      "smbhMassScale": 0.8
+    },
+    "meta": { "catalogIds": ["M32", "NGC 221"], "constellation": "Andromeda", "distanceMpc": 0.763 }
+  },
+  {
+    "id": "m110",
+    "slot": 1006,
+    "kind": "galaxy",
+    "name": "M110 (NGC 205)",
+    "subtitle": "dE5 dwarf elliptical · M31 satellite",
+    "coord": { "galactic": { "lDeg": 120.72, "bDeg": -21.14, "distanceMpc": 0.824 } },
+    "radiusM": 8.0e19,
+    "galaxyRecipe": {
+      "morphology": "elliptical",
+      "radiusM": 8.0e19,
+      "bulgeFlattening": 0.62,
+      "dustOpacity": 0.14,
+      "coreColor": [1.0, 0.84, 0.6],
+      "outerArmColor": [0.95, 0.78, 0.56],
+      "smbhEnabled": false
+    },
+    "meta": { "catalogIds": ["M110", "NGC 205"], "constellation": "Andromeda", "distanceMpc": 0.824 }
+  },
+  {
+    "id": "ngc6822-barnards",
+    "slot": 1007,
+    "kind": "galaxy",
+    "name": "Barnard's Galaxy (NGC 6822)",
+    "subtitle": "IB(s)m barred irregular · Local Group",
+    "coord": { "galactic": { "lDeg": 25.34, "bDeg": -18.39, "distanceMpc": 0.49 } },
+    "radiusM": 3.3e19,
+    "galaxyRecipe": {
+      "morphology": "irregular",
+      "radiusM": 3.3e19,
+      "hiiDensity": 0.72,
+      "outerArmColor": [0.4, 0.76, 1.0],
+      "smbhEnabled": false
+    },
+    "meta": { "catalogIds": ["NGC 6822", "IC 4895"], "constellation": "Sagittarius", "distanceMpc": 0.49 }
+  },
+  {
+    "id": "ic1613",
+    "slot": 1008,
+    "kind": "galaxy",
+    "name": "IC 1613",
+    "subtitle": "IB(s)m dwarf irregular · Local Group",
+    "coord": { "galactic": { "lDeg": 129.74, "bDeg": -60.58, "distanceMpc": 0.725 } },
+    "radiusM": 5.0e19,
+    "galaxyRecipe": { "morphology": "irregular", "radiusM": 5.0e19, "dustOpacity": 0.25, "smbhEnabled": false },
+    "meta": { "catalogIds": ["IC 1613"], "constellation": "Cetus", "distanceMpc": 0.725 }
+  },
+  {
+    "id": "ic10",
+    "slot": 1009,
+    "kind": "galaxy",
+    "name": "IC 10",
+    "subtitle": "dIrr IV starburst dwarf · Local Group",
+    "coord": { "galactic": { "lDeg": 118.96, "bDeg": -3.33, "distanceMpc": 0.794 } },
+    "radiusM": 2.4e19,
+    "galaxyRecipe": {
+      "morphology": "irregular",
+      "radiusM": 2.4e19,
+      "hiiDensity": 0.9,
+      "emissionOpacity": 0.88,
+      "outerArmColor": [0.35, 0.74, 1.0],
+      "smbhEnabled": false
+    },
+    "meta": { "catalogIds": ["IC 10"], "constellation": "Cassiopeia", "distanceMpc": 0.794 }
+  },
+  {
+    "id": "wlm",
+    "slot": 1010,
+    "kind": "galaxy",
+    "name": "Wolf-Lundmark-Melotte (WLM)",
+    "subtitle": "IB(s)m isolated dwarf · Local Group",
+    "coord": { "galactic": { "lDeg": 75.86, "bDeg": -73.62, "distanceMpc": 0.933 } },
+    "radiusM": 3.8e19,
+    "galaxyRecipe": { "morphology": "irregular", "radiusM": 3.8e19, "smbhEnabled": false },
+    "meta": { "catalogIds": ["WLM", "DDO 221"], "constellation": "Cetus", "distanceMpc": 0.933 }
+  },
+  {
+    "id": "leo-a",
+    "slot": 1011,
+    "kind": "galaxy",
+    "name": "Leo A",
+    "subtitle": "IBm dwarf irregular · Local Group",
+    "coord": { "galactic": { "lDeg": 196.9, "bDeg": 52.42, "distanceMpc": 0.798 } },
+    "radiusM": 1.6e19,
+    "galaxyRecipe": { "morphology": "irregular", "radiusM": 1.6e19, "smbhEnabled": false },
+    "meta": { "catalogIds": ["Leo A", "UGC 5364"], "constellation": "Leo", "distanceMpc": 0.798 }
+  },
+  {
+    "id": "sculptor-dwarf",
+    "slot": 1012,
+    "kind": "galaxy",
+    "name": "Sculptor Dwarf Galaxy",
+    "subtitle": "dE3 dwarf spheroidal · Milky Way satellite",
+    "coord": { "galactic": { "lDeg": 287.53, "bDeg": -83.16, "distanceMpc": 0.086 } },
+    "radiusM": 1.4e19,
+    "galaxyRecipe": { "morphology": "elliptical", "radiusM": 1.4e19, "bulgeDensity": 0.45, "smbhEnabled": false },
+    "meta": { "catalogIds": ["Sculptor dSph", "PGC 3589"], "constellation": "Sculptor", "distanceMpc": 0.086 }
+  },
+  {
+    "id": "fornax-dwarf",
+    "slot": 1013,
+    "kind": "galaxy",
+    "name": "Fornax Dwarf Galaxy",
+    "subtitle": "dE2 dwarf spheroidal · Milky Way satellite",
+    "coord": { "galactic": { "lDeg": 237.1, "bDeg": -65.65, "distanceMpc": 0.147 } },
+    "radiusM": 2.2e19,
+    "galaxyRecipe": { "morphology": "elliptical", "radiusM": 2.2e19, "bulgeDensity": 0.48, "smbhEnabled": false },
+    "meta": { "catalogIds": ["Fornax dSph", "PGC 10074"], "constellation": "Fornax", "distanceMpc": 0.147 }
+  },
+  {
+    "id": "sagittarius-dwarf",
+    "slot": 1014,
+    "kind": "galaxy",
+    "name": "Sagittarius Dwarf Elliptical",
+    "subtitle": "dSph/E7 tidal satellite · Milky Way",
+    "coord": { "galactic": { "lDeg": 5.61, "bDeg": -14.09, "distanceMpc": 0.02 } },
+    "radiusM": 4.7e19,
+    "galaxyRecipe": {
+      "morphology": "elliptical",
+      "radiusM": 4.7e19,
+      "bulgeFlattening": 0.45,
+      "bulgeDensity": 0.42,
+      "smbhEnabled": false
+    },
+    "meta": { "catalogIds": ["Sgr dSph"], "constellation": "Sagittarius", "distanceMpc": 0.02 }
+  }
+]
