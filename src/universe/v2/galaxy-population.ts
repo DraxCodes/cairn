@@ -88,7 +88,11 @@ function mixRgb(a: Rgb, b: Rgb, t: number): Rgb {
 }
 
 function sampleLocalStar(rng: Rng): Vec3 {
-  const r = LOCAL_RADIUS_M * Math.cbrt(rng.next());
+  const u = rng.next();
+  const r =
+    LOCAL_RADIUS_M *
+    1.25 *
+    (Math.cbrt(u) / Math.pow(Math.max(0.08, 1 - u * 0.94), 0.75));
   const cosPolar = rng.range(-1, 1);
   const sinPolar = Math.sqrt(Math.max(0, 1 - cosPolar * cosPolar));
   const azimuth = rng.range(0, Math.PI * 2);

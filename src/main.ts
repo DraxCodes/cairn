@@ -1313,7 +1313,7 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
       const anchorZ = activeFlight ? nodeOffsetM.z + state.camera.z : nodeOffsetM.z;
       const spinTimeS = v2Recipe ? getVisualSpinTimeS(state.t !== null) : 0;
       const discNormal = v2Recipe ? galaxyDiscBasis(v2Recipe.orientation).normal : null;
-      const maxFlybyM = 800 * LY_M;
+      const maxFlybyM = 4_500 * LY_M;
 
       const candidates: Array<{ item: IndexedPhenomenon; distSq: number; rx: number; ry: number; rz: number }> = [];
       for (let i = 0; i < galaxyPhenomena.length; i += 1) {
@@ -1339,7 +1339,7 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
       const out: ApproachPhenomenon[] = [];
       if (forced) out.push(forced);
       const maxExtra = 15;
-      const minNebulaSepSq = (35 * LY_M) ** 2;
+      const minNebulaSepSq = (95 * LY_M) ** 2;
       const acceptedNebulae: Array<{ rx: number; ry: number; rz: number }> = [];
       for (let i = 0; i < candidates.length && out.length < maxExtra + (forced ? 1 : 0); i += 1) {
         const c = candidates[i]!;

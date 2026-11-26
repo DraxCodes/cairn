@@ -957,7 +957,21 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
         if (dist >= maxDist) continue;
         const forwardDot = dx * basis.forward.x + dy * basis.forward.y + dz * basis.forward.z;
         if (forwardDot <= -target.desc.radiusM * 3) continue;
-        const distFade = Math.min(1, (maxDist - dist) / Math.max(1, maxDist * 0.25));
+        let distFade: number;
+        if (target.maxVisibleDistM !== undefined) {
+          const fullDist = Math.max(1, maxDist * 0.08);
+          if (dist <= fullDist) {
+            distFade = 1;
+          } else {
+            const u = Math.max(
+              0,
+              Math.min(1, Math.log(maxDist / dist) / Math.max(1e-6, Math.log(maxDist / fullDist))),
+            );
+            distFade = u * u * (3 - 2 * u);
+          }
+        } else {
+          distFade = Math.min(1, (maxDist - dist) / Math.max(1, maxDist * 0.25));
+        }
         const backFade =
           forwardDot < 0 ? Math.max(0, 1 + forwardDot / (target.desc.radiusM * 3)) : 1;
         const insideFade =
