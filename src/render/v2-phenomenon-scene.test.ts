@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import type { Address } from '../frame/address';
 import {
   V2_HOME_GALAXY_ADDRESS,
   V2_SOL_ADDRESS,
@@ -14,6 +15,7 @@ import {
   defaultPhenomenonCamera,
   resolveV2Phenomenon,
   writePhenomenonUniform,
+  type V2PhenomenonDescriptor,
 } from './v2-phenomenon-scene';
 
 function findNodeOfKind(kind: NodeKind) {
@@ -63,6 +65,48 @@ describe('v2-phenomenon-scene', () => {
         expect(Number.isFinite(buf[i]!)).toBe(true);
       }
       expect(buf[19]).toBe(1);
+    }
+  });
+
+  it('returns null for the v2 root, a cell and a sector', () => {
+    const root: Address = { version: 2, levels: [] };
+    const cell: Address = { version: 2, levels: [0, 0, 0] };
+    const sector: Address = { version: 2, levels: [0, 0, 0, 0, 0] };
+
+    expect(resolveV2Phenomenon('ugb-0', root)).toBeNull();
+    expect(resolveV2Phenomenon('ugb-0', cell)).toBeNull();
+    expect(resolveV2Phenomenon('ugb-0', sector)).toBeNull();
+  });
+
+  it('reaches all 5 megastructure kinds with distinct subkind codes and finite uniforms', () => {
+    // Megastructures are ~1% of intergalactic objects and the kind is uniform over the five
+    // variants, so a deterministic scan of object addresses collects every variant in a
+    // few thousand megastructures. The cap keeps the scan bounded if the generator changes.
+    const found = new Map<number, V2PhenomenonDescriptor>();
+    for (let i = 1; i < 200_000 && found.size < 5; i += 1) {
+      const desc = resolveV2Phenomenon('ugb-0', v2ObjectAddress(i, -i, i * 3, 0));
+      if (desc?.kind === 'megastructure' && !found.has(desc.subkindCode)) {
+        found.set(desc.subkindCode, desc);
+      }
+    }
+
+    expect([...found.keys()].sort((a, b) => a - b)).toEqual([0, 1, 2, 3, 4]);
+
+    const buf = new Float32Array(PHENOMENON_FLOATS);
+    for (const [code, desc] of found) {
+      expect(desc.subkindCode).toBe(code);
+      expect(desc.name.length).toBeGreaterThan(0);
+      expect(desc.subtitle.length).toBeGreaterThan(0);
+      expect(desc.radiusM).toBeGreaterThan(0);
+
+      const cam = defaultPhenomenonCamera(desc);
+      writePhenomenonUniform(buf, desc, cam, 16 / 9, 123.4);
+      for (let i = 0; i < PHENOMENON_FLOATS; i += 1) {
+        expect(Number.isFinite(buf[i]!)).toBe(true);
+      }
+      // KIND_CODE.megastructure === 4, camera_up_subkind carries the megastructure variant.
+      expect(buf[23]).toBe(4);
+      expect(buf[27]).toBe(code);
     }
   });
 });
