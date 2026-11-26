@@ -30,6 +30,7 @@ import {
   isV2Address,
   objectPositionV2,
   queryLocalField,
+  slewAngles,
   startFlight,
   stepFlight,
   stopFlight,
@@ -42,6 +43,7 @@ import {
   type GalaxyRecipe,
   type NodeKind,
 } from './universe/v2';
+import { createFlightFx, type FlightFxHandle } from './render/flight-fx';
 import type { RootPosition } from './universe/layout';
 import {
   defaultPhenomenonCamera,
@@ -100,14 +102,21 @@ let activeFlight: {
   originRootPos: RootPosition;
   rafId: number;
   lastAt: number;
+  elapsedWallS: number;
+  startYaw: number;
+  startPitch: number;
+  targetYaw: number;
+  targetPitch: number;
   simScale: number;
 } | null = null;
+let activeFlightFx: FlightFxHandle | null = null;
 
 function cancelActiveFlightLoop(): void {
   if (activeFlight !== null) {
     cancelAnimationFrame(activeFlight.rafId);
     activeFlight = null;
   }
+  activeFlightFx?.clear();
 }
 
 function clearPendingMask(): void {
@@ -305,6 +314,7 @@ function commitTravel(
   toText: string,
   methodOverride?: string,
   elapsedOverrideS?: number,
+  maskOverride?: MaskMethod | null,
 ): UniverseTravelResult {
   if (!app) {
     return {
@@ -358,7 +368,7 @@ function commitTravel(
     cameraExplicit: true,
   };
 
-  const maskMethod = maskMethodFor(plan.method);
+  const maskMethod = maskOverride !== undefined ? maskOverride : maskMethodFor(plan.method);
   if (maskMethod !== null) {
     renderer?.interruptMask();
     const snapshot = renderer?.captureSnapshot() ?? null;
@@ -742,6 +752,12 @@ async function init(attempt: number): Promise<AppHandle> {
       return true;
     };
 
+    const fxCanvas = document.querySelector<HTMLCanvasElement>('#flight-fx');
+    const flightFx = createFlightFx(fxCanvas);
+    activeFlightFx = flightFx;
+
+    const SLEW_DURATION_S = 0.65;
+
     const engageTravel = (address: Address): void => {
       const drive =
         DEFAULT_DRIVE_REGISTRY.get(selectedDriveId) ??
@@ -753,9 +769,56 @@ async function init(attempt: number): Promise<AppHandle> {
         return;
       }
 
-      const initialFlight = startFlight(state.seed, state.address, address, drive);
-      const originRootPos = rootPosition(state.seed, state.address);
-      if (!initialFlight || !originRootPos) {
+      const currentObj = v2ObjectOf(state.address);
+      const renderOrigin =
+        (currentObj ? objectPositionV2(state.seed, currentObj) : null) ??
+        rootPosition(state.seed, state.address);
+      if (!renderOrigin) {
+        cancelActiveFlightLoop();
+        commitTravel(formatAddress(address), drive.legacyMethod);
+        return;
+      }
+
+      // Start from the live camera eye coordinate so there is zero frame-1 snap or teleport.
+      const camStartRoot: RootPosition = {
+        x: renderOrigin.x + state.camera.x,
+        y: renderOrigin.y + state.camera.y,
+        z: renderOrigin.z + state.camera.z,
+      };
+
+      // Resolve the exact visual target position (matching drawn star positions inside the same galaxy).
+      let targetRoot: RootPosition | null = null;
+      const targetObj = v2ObjectOf(address);
+      if (currentObj && targetObj && sameAddress(currentObj, targetObj) && currentGalaxy) {
+        if (sameAddress(address, V2_SOL_ADDRESS) || sameAddress(address, currentObj)) {
+          targetRoot = { ...renderOrigin };
+        } else {
+          const star = currentGalaxy.stars.find((s) => sameAddress(s.address, address));
+          if (star) {
+            targetRoot = {
+              x: renderOrigin.x + star.x,
+              y: renderOrigin.y + star.y,
+              z: renderOrigin.z + star.z,
+            };
+          }
+        }
+      }
+      targetRoot ??= rootPosition(state.seed, address);
+      if (!targetRoot) {
+        cancelActiveFlightLoop();
+        commitTravel(formatAddress(address), drive.legacyMethod);
+        return;
+      }
+
+      const initialFlight = startFlight(
+        state.seed,
+        state.address,
+        address,
+        drive,
+        camStartRoot,
+        targetRoot,
+      );
+      if (!initialFlight) {
         cancelActiveFlightLoop();
         commitTravel(formatAddress(address), drive.legacyMethod);
         return;
@@ -764,19 +827,49 @@ async function init(attempt: number): Promise<AppHandle> {
       cancelActiveFlightLoop();
       const simScale = visualSimTimeScale(drive, initialFlight.totalDistanceM);
 
-      // Point the view along the flight vector on launch; user can still drag to look around in flight.
       const tx = initialFlight.targetRootPos.x - initialFlight.startRootPos.x;
       const ty = initialFlight.targetRootPos.y - initialFlight.startRootPos.y;
       const tz = initialFlight.targetRootPos.z - initialFlight.startRootPos.z;
       const horiz = Math.hypot(tx, tz);
-      state.camera.yaw = Math.atan2(-tx, -tz);
-      state.camera.pitch = Math.max(-1.4, Math.min(1.4, Math.atan2(ty, horiz)));
+      const targetYaw = Math.atan2(-tx, -tz);
+      const targetPitch = Math.max(-1.4, Math.min(1.4, Math.atan2(ty, horiz)));
+      const startYaw = state.camera.yaw;
+      const startPitch = state.camera.pitch;
 
       const tick = (now: number): void => {
         if (!activeFlight) return;
         const dt = Math.min(0.1, Math.max(0, (now - activeFlight.lastAt) / 1000));
         activeFlight.lastAt = now;
-        const nextFlight = stepFlight(activeFlight.state, dt, activeFlight.simScale);
+        activeFlight.elapsedWallS += dt;
+
+        // Phase 1: smoothly slew camera toward destination before accelerating.
+        if (activeFlight.elapsedWallS <= SLEW_DURATION_S) {
+          const slew = slewAngles(
+            activeFlight.startYaw,
+            activeFlight.startPitch,
+            activeFlight.targetYaw,
+            activeFlight.targetPitch,
+            activeFlight.elapsedWallS / SLEW_DURATION_S,
+          );
+          state.camera.yaw = slew.yaw;
+          state.camera.pitch = slew.pitch;
+          hud.setCamera(state.camera);
+          hud.setFlight(`${drive.label} · aligning`);
+          activeFlight.rafId = requestAnimationFrame(tick);
+          return;
+        }
+
+        // Phase 2: cruise with smooth ease-in/ease-out and drive-type FX overlay.
+        const cruiseTime = activeFlight.elapsedWallS - SLEW_DURATION_S;
+        const accel = Math.min(1, cruiseTime / 0.65);
+        const p = activeFlight.state.progress;
+        const decel = p > 0.80 ? Math.max(0.16, (1 - p) / 0.20) : 1;
+
+        const nextFlight = stepFlight(
+          activeFlight.state,
+          dt * accel * decel,
+          activeFlight.simScale,
+        );
         activeFlight.state = nextFlight;
 
         state.camera.x = nextFlight.currentRootPos.x - activeFlight.originRootPos.x;
@@ -785,13 +878,20 @@ async function init(attempt: number): Promise<AppHandle> {
         hud.setCamera(state.camera);
         hud.setFlight(`${drive.label} · ${describeDistanceM(nextFlight.remainingM)} left`);
 
+        const fxIntensity = accel * (p > 0.84 ? Math.max(0, (1 - p) / 0.16) : 1);
+        flightFx.render(drive.id, fxIntensity, now / 1000);
+
         if (nextFlight.arrived) {
           cancelActiveFlightLoop();
           hud.setFlight(null);
+          // Phase 3: hand off smoothly into the renderer's departure->destination crossfade mask.
+          const arrivalMask: MaskMethod =
+            drive.id === 'slipstream' || drive.id === 'transwarp' ? 'transwarp' : 'warp';
           commitTravel(
             formatAddress(nextFlight.to),
             drive.legacyMethod,
             nextFlight.elapsedSimS,
+            arrivalMask,
           );
           return;
         }
@@ -800,12 +900,17 @@ async function init(attempt: number): Promise<AppHandle> {
 
       activeFlight = {
         state: initialFlight,
-        originRootPos,
+        originRootPos: renderOrigin,
         rafId: requestAnimationFrame(tick),
         lastAt: performance.now(),
+        elapsedWallS: 0,
+        startYaw,
+        startPitch,
+        targetYaw,
+        targetPitch,
         simScale,
       };
-      hud.setFlight(`${drive.label} · ${describeDistanceM(initialFlight.remainingM)} left`);
+      hud.setFlight(`${drive.label} · aligning`);
     };
 
     const hud = mountHud(

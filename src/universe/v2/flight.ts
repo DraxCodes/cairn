@@ -39,9 +39,11 @@ export function startFlight(
   from: Address,
   to: Address,
   drive: TravelDrive,
+  startOverride?: RootPosition,
+  targetOverride?: RootPosition,
 ): FlightState | null {
-  const startRootPos = rootPosition(seed, from);
-  const targetRootPos = rootPosition(seed, to);
+  const startRootPos = startOverride ? { ...startOverride } : rootPosition(seed, from);
+  const targetRootPos = targetOverride ? { ...targetOverride } : rootPosition(seed, to);
   if (!startRootPos || !targetRootPos) return null;
 
   const totalDistanceM = Math.hypot(
@@ -64,6 +66,24 @@ export function startFlight(
     progress: 0,
     elapsedSimS: 0,
     arrived: false,
+  };
+}
+
+/** Smoothly slew camera yaw and pitch toward a target angle along the shortest arc. */
+export function slewAngles(
+  fromYaw: number,
+  fromPitch: number,
+  toYaw: number,
+  toPitch: number,
+  t: number,
+): { readonly yaw: number; readonly pitch: number } {
+  const clamped = Math.max(0, Math.min(1, t));
+  const ease = clamped * clamped * (3 - 2 * clamped);
+  const TAU = Math.PI * 2;
+  const deltaYaw = ((((toYaw - fromYaw) % TAU) + TAU * 1.5) % TAU) - Math.PI;
+  return {
+    yaw: fromYaw + deltaYaw * ease,
+    pitch: fromPitch + (toPitch - fromPitch) * ease,
   };
 }
 

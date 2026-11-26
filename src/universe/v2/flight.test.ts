@@ -5,6 +5,7 @@ import {
   V2_HOME_GALAXY_ADDRESS,
   V2_SOL_ADDRESS,
   createDriveRegistry,
+  slewAngles,
   startFlight,
   stepFlight,
   stopFlight,
@@ -113,5 +114,27 @@ describe('v2 interruptible continuous flight', () => {
     expect(reconstructedX).toBeCloseTo(stop.stoppedRootPos.x, -8);
     expect(reconstructedY).toBeCloseTo(stop.stoppedRootPos.y, -8);
     expect(reconstructedZ).toBeCloseTo(stop.stoppedRootPos.z, -8);
+  });
+
+  it('starts from an explicit live camera position without teleporting and slews along the shortest yaw arc', () => {
+    const drive = DEFAULT_DRIVE_REGISTRY.get('warp')!;
+    const liveCam = { x: 1.4e21, y: -5e20, z: 2.2e20 };
+    const destPos = { x: 0, y: 0, z: 0 };
+    const flight = startFlight(
+      'ugb-0',
+      V2_HOME_GALAXY_ADDRESS,
+      V2_SOL_ADDRESS,
+      drive,
+      liveCam,
+      destPos,
+    )!;
+    expect(flight.startRootPos).toEqual(liveCam);
+    expect(flight.currentRootPos).toEqual(liveCam);
+    expect(flight.targetRootPos).toEqual(destPos);
+
+    // Wrapping across +pi / -pi takes the shortest 0.4 rad path instead of spinning 5.88 rad
+    const mid = slewAngles(Math.PI - 0.2, 0, -Math.PI + 0.2, 0.4, 0.5);
+    expect(mid.yaw).toBeCloseTo(Math.PI, 4);
+    expect(mid.pitch).toBeCloseTo(0.2, 4);
   });
 });
