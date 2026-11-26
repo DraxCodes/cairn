@@ -19,10 +19,12 @@ import { GALAXY_DEPTH, galaxySizeFraction, hasSystemScene } from './universe/lev
 import { GALAXY_RADIUS_MAX_M } from './render/scale';
 import {
   DEFAULT_DRIVE_REGISTRY,
+  FLIGHT_SIM_SECONDS_PER_REAL_SECOND,
   V2_HOME_GALAXY_ADDRESS,
   V2_OBJECT_DEPTH,
   V2_SOL_ADDRESS,
   approachDistance,
+  changeFlightDrive,
   classifyIntergalactic,
   classifyNode,
   galaxyCentreOffsetV2,
@@ -39,14 +41,13 @@ import {
   v2NodeName,
   v2ObjectName,
   v2ObjectOf,
-  visualSimTimeScale,
   type FlightState,
   type GalaxyRecipe,
   type NodeKind,
   type TravelDrive,
 } from './universe/v2';
 import { createFlightFx, type FlightFxHandle } from './render/flight-fx';
-import type { RootPosition } from './universe/layout';
+import { MPC_M, type RootPosition } from './universe/layout';
 import {
   defaultPhenomenonCamera,
   resolveV2Phenomenon,
@@ -425,8 +426,10 @@ function commitTravel(
 }
 
 function describeDistanceM(metres: number): string {
+  const mpc = metres / MPC_M;
+  if (mpc >= 0.1) return `${mpc.toFixed(2)} Mpc`;
   const ly = metres / LY_M;
-  return ly >= 0.1 ? `${ly.toFixed(1)} ly` : `${(metres / AU_M).toFixed(1)} AU`;
+  return ly >= 0.05 ? `${ly.toFixed(2)} ly` : `${(metres / AU_M).toFixed(1)} AU`;
 }
 
 /** How many neighbouring stars the compass lists. The pin is a fourth row, not one of these. */
@@ -859,7 +862,10 @@ async function init(attempt: number): Promise<AppHandle> {
       }
 
       cancelActiveFlightLoop();
-      const simScale = visualSimTimeScale(drive, initialFlight.totalDistanceM);
+      const simScale = FLIGHT_SIM_SECONDS_PER_REAL_SECOND;
+      const arrivalCam = arrivalCamera(state.seed, address);
+      const endDistM = Math.max(1, orbitDistance(arrivalCam));
+      const approachHandoverDistM = Math.min(endDistM * 14, initialFlight.totalDistanceM * 0.45);
 
       const tx = initialFlight.targetRootPos.x - initialFlight.startRootPos.x;
       const ty = initialFlight.targetRootPos.y - initialFlight.startRootPos.y;
@@ -872,6 +878,7 @@ async function init(attempt: number): Promise<AppHandle> {
 
       const tick = (now: number): void => {
         if (!activeFlight) return;
+        const currentDrive = activeFlight.state.drive;
         const dt = Math.min(0.1, Math.max(0, (now - activeFlight.lastAt) / 1000));
         activeFlight.lastAt = now;
         activeFlight.elapsedWallS += dt;
@@ -888,20 +895,18 @@ async function init(attempt: number): Promise<AppHandle> {
           state.camera.yaw = slew.yaw;
           state.camera.pitch = slew.pitch;
           hud.setCamera(state.camera);
-          hud.setFlight(`${drive.label} · aligning`);
+          hud.setFlight(`${currentDrive.label} · aligning · ${describeDistanceM(activeFlight.state.remainingM)}`);
           activeFlight.rafId = requestAnimationFrame(tick);
           return;
         }
 
-        // Phase 2: cruise with smooth ease-in/ease-out and drive-type FX overlay.
+        // Phase 2: honest physical speed per drive, with no artificial wall-clock timeout.
         const cruiseTime = activeFlight.elapsedWallS - SLEW_DURATION_S;
         const accel = Math.min(1, cruiseTime / 0.65);
-        const p = activeFlight.state.progress;
-        const decel = p > 0.80 ? Math.max(0.16, (1 - p) / 0.20) : 1;
 
         const nextFlight = stepFlight(
           activeFlight.state,
-          dt * accel * decel,
+          dt * accel,
           activeFlight.simScale,
         );
         activeFlight.state = nextFlight;
@@ -910,34 +915,27 @@ async function init(attempt: number): Promise<AppHandle> {
         state.camera.y = nextFlight.currentRootPos.y - activeFlight.originRootPos.y;
         state.camera.z = nextFlight.currentRootPos.z - activeFlight.originRootPos.z;
         hud.setCamera(state.camera);
-        hud.setFlight(`${drive.label} · ${describeDistanceM(nextFlight.remainingM)} left`);
+        hud.setFlight(`${currentDrive.label} · ${describeDistanceM(nextFlight.remainingM)} left`);
 
-        const fxIntensity = accel;
-        flightFx.render(drive.id, fxIntensity, now / 1000);
+        flightFx.render(currentDrive.id, accel, now / 1000);
 
-        // Silent midpoint handoff: swap into destination scene far out (14x arrival distance)
-        // with NO second warp mask, then glide smoothly in so the object comes into focus.
-        const cruiseLimitS = drive.id === 'sublight' ? 3.2 : 2.1;
-        if (nextFlight.arrived || nextFlight.progress >= 0.5 || cruiseTime >= cruiseLimitS) {
-          const arrivalCam = arrivalCamera(state.seed, nextFlight.to);
-          const endDistM = Math.max(1, orbitDistance(arrivalCam));
-          const startDistM = endDistM * 14;
+        // Hand over to destination approach ONLY once we physically reach the approach boundary.
+        if (nextFlight.arrived || nextFlight.remainingM <= approachHandoverDistM) {
+          const startDistM = Math.max(endDistM * 1.15, Math.min(endDistM * 14, nextFlight.remainingM));
           const approachStartCam = orbitTo(
             arrivalCam.yaw,
             arrivalCam.pitch,
             startDistM,
             arrivalCam.target,
           );
-          const plan = planTravel(state.seed, state.address, nextFlight.to, drive.legacyMethod);
-          const totalElapsed = plan.elapsedS ?? nextFlight.elapsedSimS;
-          const clock = advanceClock(state, totalElapsed);
+          const clock = advanceClock(state, nextFlight.elapsedSimS);
 
           pendingApproach = {
-            drive,
+            drive: currentDrive,
             arrivalCam,
             startDistM,
             endDistM,
-            durationS: drive.id === 'sublight' ? 3.4 : 2.4,
+            durationS: currentDrive.id === 'sublight' ? 5.0 : 2.2,
           };
           cancelActiveFlightLoop(true);
           clearPendingMask();
@@ -970,7 +968,7 @@ async function init(attempt: number): Promise<AppHandle> {
         targetPitch,
         simScale,
       };
-      hud.setFlight(`${drive.label} · aligning`);
+      hud.setFlight(`${drive.label} · aligning · ${describeDistanceM(initialFlight.remainingM)}`);
     };
 
     const hud = mountHud(
@@ -987,6 +985,18 @@ async function init(attempt: number): Promise<AppHandle> {
         selectDrive: (driveId) => {
           selectedDriveId = driveId;
           hud.setDrives(driveOptions, selectedDriveId);
+          if (activeFlight) {
+            const nextDrive = DEFAULT_DRIVE_REGISTRY.get(driveId);
+            if (nextDrive && !nextDrive.interruptible) {
+              const dest = activeFlight.state.to;
+              cancelActiveFlightLoop();
+              hud.setFlight(null);
+              commitTravel(formatAddress(dest), nextDrive.legacyMethod);
+            } else if (nextDrive) {
+              activeFlight.state = changeFlightDrive(activeFlight.state, nextDrive);
+              notice(`drive shifted → ${nextDrive.label}`);
+            }
+          }
         },
         stopFlight: () => {
           interruptActiveFlight();
@@ -1219,7 +1229,8 @@ async function init(attempt: number): Promise<AppHandle> {
         );
         Object.assign(state.camera, cam);
         hud.setCamera(state.camera);
-        hud.setFlight(`${activeApproach.drive.label} · approaching`);
+        const remM = Math.max(0, dist - activeApproach.endDistM);
+        hud.setFlight(`${activeApproach.drive.label} · approaching · ${describeDistanceM(remM)}`);
         flightFx.render(activeApproach.drive.id, Math.pow(1 - u, 1.8), now / 1000);
 
         if (u >= 1) {

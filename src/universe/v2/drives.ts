@@ -73,11 +73,11 @@ export const DEFAULT_DRIVES: readonly TravelDrive[] = Object.freeze([
   {
     id: 'slipstream',
     label: 'Slipstream',
-    speedMPerS: (10_000 * LY_M) / SECONDS_PER_DAY,
+    speedMPerS: (2_000_000 * LY_M) / SECONDS_PER_DAY,
     scaleHint: 'intergalactic',
     interruptible: true,
     legacyMethod: 'hyperspace',
-    description: '10,000 ly/day — intergalactic subspace corridor',
+    description: '2,000,000 ly/day — intergalactic subspace corridor',
   },
   {
     id: 'wormhole',

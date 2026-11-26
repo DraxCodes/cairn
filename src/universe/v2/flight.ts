@@ -99,23 +99,24 @@ export function approachDistance(startDistM: number, endDistM: number, t: number
   return startDistM * Math.pow(endDistM / startDistM, easeOut);
 }
 
+/** Simulation seconds elapsed per real wall-clock second during continuous flight (1 sim day / s). */
+export const FLIGHT_SIM_SECONDS_PER_REAL_SECOND = 86_400;
+
 /**
- * Pick a comfortable simulation time-compression rate so visual flight across a trip
- * takes several seconds while still reflecting the selected drive's speed hierarchy
- * (sublight drifts gently, warp/transwarp cruise, slipstream crosses Mpc briskly).
+ * Constant simulation time scale used during interactive flight so every drive runs at its
+ * own physical speed (`Sublight` ~1.7 AU/s, `Warp` 1 ly/s, `Transwarp` 100 ly/s, `Slipstream`
+ * ~0.61 Mpc/s) rather than normalizing every trip to the same wall-clock duration.
  */
-export function visualSimTimeScale(drive: TravelDrive, totalDistanceM: number): number {
-  if (drive.speedMPerS === null || !(drive.speedMPerS > 0)) return 1;
-  const realDurationS = totalDistanceM / drive.speedMPerS;
-  const targetWallSeconds =
-    drive.id === 'sublight'
-      ? 24
-      : drive.id === 'warp'
-        ? 10
-        : drive.id === 'transwarp'
-          ? 8
-          : 6.5;
-  return Math.max(1, realDurationS / targetWallSeconds);
+export function visualSimTimeScale(_drive: TravelDrive, _totalDistanceM?: number): number {
+  return FLIGHT_SIM_SECONDS_PER_REAL_SECOND;
+}
+
+/** Seamlessly shift to a different drive mid-flight without snapping or resetting progress. */
+export function changeFlightDrive(flight: FlightState, nextDrive: TravelDrive): FlightState {
+  return {
+    ...flight,
+    drive: nextDrive,
+  };
 }
 
 export function stepFlight(

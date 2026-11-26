@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { formatAddress } from '../../frame/address';
+import { LY_M } from '../disc';
 import {
   DEFAULT_DRIVE_REGISTRY,
+  FLIGHT_SIM_SECONDS_PER_REAL_SECOND,
   V2_HOME_GALAXY_ADDRESS,
   V2_SOL_ADDRESS,
   approachDistance,
+  changeFlightDrive,
   createDriveRegistry,
   slewAngles,
   startFlight,
@@ -68,7 +71,35 @@ describe('v2 TravelDrive registry', () => {
 });
 
 describe('v2 interruptible continuous flight', () => {
-  it('advances monotonically from start to target and arrives cleanly', () => {
+  it('runs each drive at its own physical speed without normalizing trips to one duration', () => {
+    const sublight = DEFAULT_DRIVE_REGISTRY.get('sublight')!;
+    const warp = DEFAULT_DRIVE_REGISTRY.get('warp')!;
+    const transwarp = DEFAULT_DRIVE_REGISTRY.get('transwarp')!;
+    const simScale = visualSimTimeScale(sublight, 100 * LY_M);
+    expect(simScale).toBe(FLIGHT_SIM_SECONDS_PER_REAL_SECOND);
+
+    // Sublight over a 100 ly trip should barely dent remaining distance after 3 real seconds
+    const startPos = { x: 0, y: 0, z: 0 };
+    const endPos = { x: 100 * LY_M, y: 0, z: 0 };
+    let flight = startFlight('ugb-0', V2_HOME_GALAXY_ADDRESS, V2_SOL_ADDRESS, sublight, startPos, endPos)!;
+    flight = stepFlight(flight, 3.0, simScale);
+    expect(flight.arrived).toBe(false);
+    expect(flight.remainingM).toBeGreaterThan(99.99 * LY_M);
+
+    // Shifting mid-flight to Warp advances 1 ly/s; shifting to Transwarp advances 100 ly/s
+    flight = changeFlightDrive(flight, warp);
+    const beforeWarp = flight.remainingM;
+    flight = stepFlight(flight, 1.0, simScale);
+    expect(beforeWarp - flight.remainingM).toBeCloseTo(1 * LY_M, -10);
+
+    flight = changeFlightDrive(flight, transwarp);
+    flight = stepFlight(flight, 1.0, simScale);
+    expect(flight.arrived).toBe(true);
+    expect(flight.remainingM).toBe(0);
+    expect(flight.currentRootPos).toEqual(flight.targetRootPos);
+  });
+
+  it('advances slipstream across intergalactic distances and arrives cleanly', () => {
     const dest = v2ObjectAddress(1, 0, -1, 0);
     const drive = DEFAULT_DRIVE_REGISTRY.get('slipstream')!;
     let flight = startFlight('ugb-0', V2_HOME_GALAXY_ADDRESS, dest, drive)!;
@@ -78,14 +109,13 @@ describe('v2 interruptible continuous flight', () => {
 
     const simScale = visualSimTimeScale(drive, flight.totalDistanceM);
     let prevRemaining = flight.remainingM;
-    for (let i = 0; i < 6; i += 1) {
+    for (let i = 0; i < 4; i += 1) {
       flight = stepFlight(flight, 0.5, simScale);
       expect(flight.remainingM).toBeLessThanOrEqual(prevRemaining);
       prevRemaining = flight.remainingM;
     }
 
-    // Complete remaining flight
-    for (let i = 0; i < 30 && !flight.arrived; i += 1) {
+    for (let i = 0; i < 40 && !flight.arrived; i += 1) {
       flight = stepFlight(flight, 0.5, simScale);
     }
 
