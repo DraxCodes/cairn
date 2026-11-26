@@ -8,3 +8,4 @@ export * from './galaxy-motion';
 export * from './node-state';
 export * from './drives';
 export * from './flight';
+export * from './nebula-interior';

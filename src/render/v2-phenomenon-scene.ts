@@ -17,6 +17,7 @@ import {
   isV2Address,
   megastructureRecipe,
   nebulaRecipe,
+  resolveNebulaPoi,
   roguePlanetRecipe,
   rogueStarRecipe,
   supernovaRecipe,
@@ -258,6 +259,48 @@ export function resolveV2Phenomenon(
     const nodeKind = classifyNode(seed, address);
     if (nodeKind === 'star-system') return null;
     return buildDescriptor(seed, address, nodeKind, v2NodeName(seed, address, nodeKind));
+  }
+
+  if (levelKind === 'body') {
+    const poi = resolveNebulaPoi(seed, address);
+    if (!poi) return null;
+    const salt = (fnv1a32(`${seed}|${formatAddress(address)}|nebula-poi`) % 10000) / 100;
+    if (poi.kind === 'bok-globule' || poi.kind === 'herbig-haro' || poi.kind === 'landmark') {
+      return {
+        kind: 'nebula',
+        address,
+        name: poi.name,
+        subtitle: poi.subtitle,
+        radiusM: poi.radiusM,
+        subkindCode: poi.kind === 'bok-globule' ? 7 : 6,
+        param1: poi.kind === 'bok-globule' ? 0.08 : 0.25,
+        param2: poi.kind === 'bok-globule' ? 1.45 : 1.15,
+        param3: poi.kind === 'bok-globule' ? 1.8 : 0.55,
+        param4: 2.6,
+        param5: 0.75,
+        colorA: poi.color,
+        colorB: poi.color,
+        colorC: poi.color,
+        seedSalt: salt,
+      };
+    }
+    return {
+      kind: 'rogue-star',
+      address,
+      name: poi.name,
+      subtitle: poi.subtitle,
+      radiusM: poi.radiusM,
+      subkindCode: 0,
+      param1: 0.85 + poi.brightness * 0.65,
+      param2: 1.0,
+      param3: 0,
+      param4: 1.0,
+      param5: 1.0,
+      colorA: poi.color,
+      colorB: poi.color,
+      colorC: poi.color,
+      seedSalt: salt,
+    };
   }
 
   return null;

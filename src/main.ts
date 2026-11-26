@@ -6,18 +6,27 @@ import {
   type FrameSnapshot,
   type RendererHandle,
 } from './gpu/renderer';
-import { pickGalaxyNode } from './render/galaxy-pick';
+import { pickGalaxyNode, type PickablePhenomenon } from './render/galaxy-pick';
 import { createPrecisionProbe } from './frame/precision-probe';
 import { formatAddress, parseAddress, sameAddress, type Address } from './frame/address';
 import { mountHud, showFatal, type CompassEntry } from './ui/hud';
 import { attachOrbitControls, orbitDistance, orbitTo } from './input/orbit-controls';
 import { defaultSystemCamera, displayScaleM } from './render/system-scene';
-import { GALAXY_MAX_DISTANCE_M, galaxyMaxDistanceM } from './render/galaxy-scene';
+import {
+  GALAXY_EXTRA_STAR_HEADROOM,
+  GALAXY_MAX_DISTANCE_M,
+  galaxyMaxDistanceM,
+} from './render/galaxy-scene';
 import { notchFactor, SYSTEM_EXTENT_M } from './render/scale';
 import { maskMethodFor, type MaskMethod } from './render/tier-mask';
 import { AU_M, describeSystem, type StarSystem } from './universe/system';
 import { resolveSystem } from './universe/authored';
-import { generateGalaxy, type Galaxy, type GalaxyTier } from './universe/galaxy';
+import {
+  generateGalaxy,
+  type Galaxy,
+  type GalaxyStar,
+  type GalaxyTier,
+} from './universe/galaxy';
 import { LY_M, galaxyAddressOf, galaxyFrame } from './universe/disc';
 import { fieldLabel } from './universe/galaxy-name';
 import { renderPixelRatio } from './lib/device';
@@ -36,10 +45,12 @@ import {
   galaxyDiscBasis,
   galaxyRecipe,
   generateGalaxyV2,
+  generateNebulaInterior,
   isSmbhAddress,
   isV2Address,
   objectPositionV2,
   queryLocalField,
+  resolveNebulaPoi,
   rotateGalacticPosition,
   slewAngles,
   startFlight,
@@ -47,6 +58,7 @@ import {
   stopFlight,
   v2KindOf,
   v2NodeName,
+  v2NodeOf,
   v2ObjectName,
   v2ObjectOf,
   wrapSpinTimeS,
@@ -488,7 +500,22 @@ function compassEntries(
   if (v2Mode) {
     if (v2Obj && !sameAddress(address, v2Obj)) {
       const match = galaxy.stars.find((s) => sameAddress(s.address, address));
-      if (match) origin = { x: match.x, y: match.y, z: match.z };
+      if (match) {
+        origin = { x: match.x, y: match.y, z: match.z };
+      } else if (v2KindOf(address) === 'body') {
+        const parentNode = v2NodeOf(address);
+        const poi = resolveNebulaPoi(state.seed, address);
+        const parentMatch = parentNode
+          ? galaxy.stars.find((s) => sameAddress(s.address, parentNode))
+          : undefined;
+        if (parentMatch && poi) {
+          origin = {
+            x: parentMatch.x + poi.offsetM.x,
+            y: parentMatch.y + poi.offsetM.y,
+            z: parentMatch.z + poi.offsetM.z,
+          };
+        }
+      }
     }
   } else {
     origin = placement(state.seed, address) ?? { x: 0, y: 0, z: 0 };
@@ -497,6 +524,55 @@ function compassEntries(
   const entries: CompassEntry[] = [];
 
   if (v2Mode && v2Obj) {
+    const activeNebula =
+      v2KindOf(address) === 'node' && classifyNode(state.seed, address) === 'nebula'
+        ? address
+        : v2KindOf(address) === 'body'
+          ? (() => {
+              const parent = v2NodeOf(address);
+              return parent && classifyNode(state.seed, parent) === 'nebula' ? parent : null;
+            })()
+          : null;
+
+    if (activeNebula) {
+      const nebStar = galaxy.stars.find((s) => sameAddress(s.address, activeNebula));
+      if (nebStar) {
+        if (v2KindOf(address) === 'body') {
+          const offset = {
+            x: nebStar.x - origin.x,
+            y: nebStar.y - origin.y,
+            z: nebStar.z - origin.z,
+          };
+          entries.push({
+            address: activeNebula,
+            label: v2NodeName(state.seed, activeNebula, 'nebula'),
+            distanceM: Math.hypot(offset.x, offset.y, offset.z),
+            offset,
+            note: 'parent nebula',
+          });
+        }
+        const interior = generateNebulaInterior(state.seed, activeNebula);
+        const poiEntries: CompassEntry[] = [];
+        for (const poi of interior.pois) {
+          if (sameAddress(poi.address, address)) continue;
+          const offset = {
+            x: nebStar.x + poi.offsetM.x - origin.x,
+            y: nebStar.y + poi.offsetM.y - origin.y,
+            z: nebStar.z + poi.offsetM.z - origin.z,
+          };
+          poiEntries.push({
+            address: poi.address,
+            label: poi.name,
+            distanceM: Math.hypot(offset.x, offset.y, offset.z),
+            offset,
+            note: poi.kind,
+          });
+        }
+        poiEntries.sort((a, b) => a.distanceM - b.distanceM);
+        entries.push(...poiEntries.slice(0, 5));
+      }
+    }
+
     // Surface Sol (in Milky Way) plus one nearby sample of each phenomenon kind.
     if (sameAddress(v2Obj, V2_HOME_GALAXY_ADDRESS) && !sameAddress(address, V2_SOL_ADDRESS)) {
       const solDist = Math.hypot(origin.x, origin.y, origin.z) || LY_M;
@@ -560,7 +636,22 @@ function compassEntries(
     let position: { x: number; y: number; z: number } | null = null;
     if (v2Mode) {
       const match = galaxy.stars.find((s) => sameAddress(s.address, from));
-      position = match ? { x: match.x, y: match.y, z: match.z } : null;
+      if (match) {
+        position = { x: match.x, y: match.y, z: match.z };
+      } else if (v2KindOf(from) === 'body') {
+        const parent = v2NodeOf(from);
+        const poi = resolveNebulaPoi(state.seed, from);
+        const parentMatch = parent
+          ? galaxy.stars.find((s) => sameAddress(s.address, parent))
+          : undefined;
+        if (parentMatch && poi) {
+          position = {
+            x: parentMatch.x + poi.offsetM.x,
+            y: parentMatch.y + poi.offsetM.y,
+            z: parentMatch.z + poi.offsetM.z,
+          };
+        }
+      }
     } else {
       position = placement(state.seed, from);
     }
@@ -579,9 +670,10 @@ function compassEntries(
             note: existing.note === null ? 'came from' : `${existing.note} · came from`,
           };
         } else {
+          const fromPoi = v2Mode && v2KindOf(from) === 'body' ? resolveNebulaPoi(state.seed, from) : null;
           entries.push({
             address: from,
-            label: formatAddress(from),
+            label: fromPoi ? fromPoi.name : formatAddress(from),
             distanceM,
             offset,
             note: 'came from',
@@ -767,6 +859,7 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
     let syncNearbyPhenomena:
       | ((forced?: ApproachPhenomenon | null, forcedAddress?: Address | null) => void)
       | null = null;
+    let currentPickablePhenomena: PickablePhenomenon[] = [];
 
     const interruptActiveFlight = (): boolean => {
       if (!activeFlight) return false;
@@ -853,7 +946,25 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
         !sameAddress(state.address, V2_SOL_ADDRESS) &&
         currentGalaxy
       ) {
-        const curStar = currentGalaxy.stars.find((s) => sameAddress(s.address, state.address));
+        const curStar =
+          currentGalaxy.stars.find((s) => sameAddress(s.address, state.address)) ??
+          (() => {
+            if (v2KindOf(state.address) !== 'body') return undefined;
+            const parent = v2NodeOf(state.address);
+            const poi = resolveNebulaPoi(state.seed, state.address);
+            const parentStar = parent
+              ? currentGalaxy.stars.find((s) => sameAddress(s.address, parent))
+              : undefined;
+            return parentStar && poi
+              ? {
+                  ...parentStar,
+                  address: state.address,
+                  x: parentStar.x + poi.offsetM.x,
+                  y: parentStar.y + poi.offsetM.y,
+                  z: parentStar.z + poi.offsetM.z,
+                }
+              : undefined;
+          })();
         if (curStar) {
           const curRecipe = galaxyRecipe(state.seed, currentObj);
           const spinTimeNow = getVisualSpinTimeS(state.t !== null);
@@ -882,6 +993,20 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
           trackedStar = { x: 0, y: 0, z: 0 };
         } else {
           trackedStar = currentGalaxy.stars.find((s) => sameAddress(s.address, address)) ?? null;
+          if (!trackedStar && v2KindOf(address) === 'body') {
+            const parentNode = v2NodeOf(address);
+            const poi = resolveNebulaPoi(state.seed, address);
+            const parentStar = parentNode
+              ? currentGalaxy.stars.find((s) => sameAddress(s.address, parentNode))
+              : undefined;
+            if (parentStar && poi) {
+              trackedStar = {
+                x: parentStar.x + poi.offsetM.x,
+                y: parentStar.y + poi.offsetM.y,
+                z: parentStar.z + poi.offsetM.z,
+              };
+            }
+          }
         }
         if (trackedStar) {
           const recipeNow = v2IsGalaxy ? galaxyRecipe(state.seed, currentObj) : null;
@@ -1016,7 +1141,26 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
             y: renderOrigin.y + rotPos.y,
             z: renderOrigin.z + rotPos.z,
           };
-          const cur = activeFlight.state.currentRootPos;
+          const prevTarget = activeFlight.state.targetRootPos;
+          const rawCur = activeFlight.state.currentRootPos;
+          const rawDist = Math.hypot(
+            liveTarget.x - rawCur.x,
+            liveTarget.y - rawCur.y,
+            liveTarget.z - rawCur.z,
+          );
+          // Match galactic orbital drift inside the braking envelope so final approach closes cleanly.
+          const brakeLock =
+            rawDist <= endDistM * 50
+              ? Math.max(0, Math.min(1, 1 - rawDist / (endDistM * 50)))
+              : 0;
+          const cur: RootPosition =
+            brakeLock > 0
+              ? {
+                  x: rawCur.x + (liveTarget.x - prevTarget.x) * brakeLock,
+                  y: rawCur.y + (liveTarget.y - prevTarget.y) * brakeLock,
+                  z: rawCur.z + (liveTarget.z - prevTarget.z) * brakeLock,
+                }
+              : rawCur;
           const distLeft = Math.hypot(
             liveTarget.x - cur.x,
             liveTarget.y - cur.y,
@@ -1081,7 +1225,7 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
         ) {
           const maxAdvanceM =
             prevRemToOrbitM <= brakeZoneM
-              ? Math.max(endDistM * 0.14 * dt, prevRemToOrbitM * Math.min(0.65, 1.55 * dt))
+              ? Math.max(endDistM * 0.25 * dt, prevRemToOrbitM * Math.min(0.65, 2.0 * dt))
               : Math.max(brakeZoneM * 0.4, prevRemToOrbitM - brakeZoneM * 0.85);
           const maxDt = maxAdvanceM / (currentDrive.speedMPerS * activeFlight.simScale);
           if (effDt > maxDt) effDt = maxDt;
@@ -1127,7 +1271,7 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
         if (
           nextFlight.arrived ||
           nextFlight.remainingM <= endDistM ||
-          remToOrbitM <= endDistM * 0.02
+          remToOrbitM <= endDistM * 0.04
         ) {
           cancelActiveFlightLoop();
           hud.setFlight(null);
@@ -1237,7 +1381,7 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
     const system = probe || !systemAllowed ? null : resolveSystem(state.seed, state.address);
     const v2Recipe: GalaxyRecipe | null =
       !probe && v2Obj && v2IsGalaxy ? galaxyRecipe(state.seed, v2Obj) : null;
-    const galaxy = !probe
+    let galaxy = !probe
       ? v2Obj
         ? v2IsGalaxy
           ? generateGalaxyV2(state.seed, v2Obj, GALAXY_TIER)
@@ -1246,6 +1390,91 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
           ? generateGalaxy(state.seed, state.address, GALAXY_TIER)
           : null
       : null;
+
+    // Populate star-forming nebula interiors with nascent protostars, OB clusters, and
+    // addressable Points of Interest so nebulae feel alive and explorable rather than empty gas.
+    if (v2Mode && v2Obj && galaxy) {
+      const activeNebulaAddr =
+        v2KindOf(state.address) === 'node' && classifyNode(state.seed, state.address) === 'nebula'
+          ? state.address
+          : v2KindOf(state.address) === 'body'
+            ? (() => {
+                const parent = v2NodeOf(state.address);
+                return parent && classifyNode(state.seed, parent) === 'nebula' ? parent : null;
+              })()
+            : null;
+
+      let baseOrigin = { x: 0, y: 0, z: 0 };
+      const anchorLookup = activeNebulaAddr ?? state.address;
+      if (!sameAddress(anchorLookup, v2Obj) && !sameAddress(anchorLookup, V2_SOL_ADDRESS)) {
+        const anchorStar = galaxy.stars.find((s) => sameAddress(s.address, anchorLookup));
+        if (anchorStar) baseOrigin = { x: anchorStar.x, y: anchorStar.y, z: anchorStar.z };
+      }
+
+      const targets: GalaxyStar[] = [];
+      if (activeNebulaAddr) {
+        const activeStar = galaxy.stars.find((s) => sameAddress(s.address, activeNebulaAddr));
+        if (activeStar) targets.push(activeStar);
+      }
+
+      const maxAttachDistSq = (350 * LY_M) ** 2;
+      const nearbyNebulae: Array<{ star: GalaxyStar; distSq: number }> = [];
+      for (let i = 1; i < galaxy.stars.length; i += 1) {
+        const star = galaxy.stars[i]!;
+        if (activeNebulaAddr && sameAddress(star.address, activeNebulaAddr)) continue;
+        if (classifyNode(state.seed, star.address) !== 'nebula') continue;
+        const dx = star.x - baseOrigin.x;
+        const dy = star.y - baseOrigin.y;
+        const dz = star.z - baseOrigin.z;
+        const distSq = dx * dx + dy * dy + dz * dz;
+        if (distSq <= maxAttachDistSq) {
+          nearbyNebulae.push({ star, distSq });
+        }
+      }
+      nearbyNebulae.sort((a, b) => a.distSq - b.distSq);
+      for (let i = 0; i < nearbyNebulae.length && targets.length < 3; i += 1) {
+        targets.push(nearbyNebulae[i]!.star);
+      }
+
+      const extraStars: GalaxyStar[] = [];
+      for (const nebStar of targets) {
+        if (extraStars.length >= GALAXY_EXTRA_STAR_HEADROOM) break;
+        const interior = generateNebulaInterior(state.seed, nebStar.address);
+        if (!interior.starForming && !(activeNebulaAddr && sameAddress(nebStar.address, activeNebulaAddr))) {
+          continue;
+        }
+        for (const poi of interior.pois) {
+          if (extraStars.length >= GALAXY_EXTRA_STAR_HEADROOM) break;
+          extraStars.push({
+            address: poi.address,
+            x: nebStar.x + poi.offsetM.x,
+            y: nebStar.y + poi.offsetM.y,
+            z: nebStar.z + poi.offsetM.z,
+            brightness: poi.brightness,
+            color: poi.color,
+            size: poi.size,
+            home: false,
+          });
+        }
+        for (const amb of interior.ambientStars) {
+          if (extraStars.length >= GALAXY_EXTRA_STAR_HEADROOM) break;
+          extraStars.push({
+            address: nebStar.address,
+            x: nebStar.x + amb.offsetM.x,
+            y: nebStar.y + amb.offsetM.y,
+            z: nebStar.z + amb.offsetM.z,
+            brightness: amb.brightness,
+            color: amb.color,
+            size: amb.size,
+            home: false,
+            ambient: true,
+          });
+        }
+      }
+      if (extraStars.length > 0) {
+        galaxy = { ...galaxy, stars: [...galaxy.stars, ...extraStars] };
+      }
+    }
     currentGalaxy = galaxy;
 
     // Resolve the camera's node offset inside the active galaxy so background stars, nearby
@@ -1290,6 +1519,7 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
     if (v2Mode && galaxy) {
       for (let i = 1; i < galaxy.stars.length; i += 1) {
         const star = galaxy.stars[i]!;
+        if (star.ambient || v2KindOf(star.address) === 'body') continue;
         if (sameAddress(star.address, state.address)) continue;
         const kind = classifyNode(state.seed, star.address);
         if (kind === 'star-system') continue;
@@ -1304,6 +1534,7 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
       const activeRenderer = renderer;
       if (!activeRenderer?.setNearbyPhenomena) return;
       if (!v2Mode || !galaxy || galaxyPhenomena.length === 0) {
+        currentPickablePhenomena = [];
         activeRenderer.setNearbyPhenomena(forced ? [forced] : []);
         return;
       }
@@ -1337,6 +1568,7 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
       candidates.sort((a, b) => a.distSq - b.distSq);
 
       const out: ApproachPhenomenon[] = [];
+      const pickable: PickablePhenomenon[] = [];
       if (forced) out.push(forced);
       const maxExtra = 15;
       const minNebulaSepSq = (95 * LY_M) ** 2;
@@ -1365,16 +1597,26 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
         if (c.item.kind === 'nebula') {
           acceptedNebulae.push({ rx: c.rx, ry: c.ry, rz: c.rz });
         }
+        const offsetM = {
+          x: c.rx - nodeOffsetM.x,
+          y: c.ry - nodeOffsetM.y,
+          z: c.rz - nodeOffsetM.z,
+        };
         out.push({
           desc,
-          offsetM: {
-            x: c.rx - nodeOffsetM.x,
-            y: c.ry - nodeOffsetM.y,
-            z: c.rz - nodeOffsetM.z,
-          },
+          offsetM,
           maxVisibleDistM: maxFlybyM,
         });
+        pickable.push({
+          address: desc.address,
+          kind: c.item.kind,
+          name: desc.name,
+          subtitle: desc.subtitle,
+          offsetM,
+          radiusM: desc.radiusM,
+        });
       }
+      currentPickablePhenomena = pickable;
       activeRenderer.setNearbyPhenomena(out);
     };
 
@@ -1638,6 +1880,8 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
               y,
               v2Recipe ? getVisualSpinTimeS(state.t !== null) : 0,
               nodeOffsetM,
+              14,
+              currentPickablePhenomena,
             )
           : null;
       if (nodeHit) {
@@ -1721,6 +1965,8 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
               y,
               v2Recipe ? getVisualSpinTimeS(state.t !== null) : 0,
               nodeOffsetM,
+              14,
+              currentPickablePhenomena,
             )
           : null;
       if (nodeHit) {

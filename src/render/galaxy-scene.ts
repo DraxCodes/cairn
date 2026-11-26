@@ -206,11 +206,14 @@ export const HOME_GAP_PX = 8.0;
  */
 const HOME_GAP_INNER = 0.7;
 
+/** Extra instance budget reserved for dynamically attached nebula interior stars and POIs. */
+export const GALAXY_EXTRA_STAR_HEADROOM = 512;
+
 /** Per instance: camera-relative position (3), world-space quad radius (1), rgb+alpha (4). */
 export const GALAXY_INSTANCE_FLOATS = 8;
-/** The rich tier's local + disc stars; the home star is drawn by the orrery, not this pass. */
+/** The rich tier's local + disc stars plus extra headroom for nebula interior populations. */
 export const GALAXY_MAX_INSTANCES =
-  GALAXY_TIER_STARS.rich.local + GALAXY_TIER_STARS.rich.disc;
+  GALAXY_TIER_STARS.rich.local + GALAXY_TIER_STARS.rich.disc + GALAXY_EXTRA_STAR_HEADROOM;
 
 /** The near plane must match `system-scene`'s, or the two passes disagree about depth. */
 const NEAR_UNITS = 0.002;
@@ -617,6 +620,11 @@ export function writeGalaxyFrame(
     pack(galaxy.stars[index]!, localConvergence);
   }
   for (let index = discStart; index < discEnd && index < galaxy.stars.length; index += 1) {
+    pack(galaxy.stars[index]!, 1, discBootLift);
+  }
+  const extraStart = 1 + layout.local + layout.disc;
+  for (let index = extraStart; index < galaxy.stars.length; index += 1) {
+    if (write >= GALAXY_MAX_INSTANCES) break;
     pack(galaxy.stars[index]!, 1, discBootLift);
   }
 

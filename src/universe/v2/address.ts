@@ -124,3 +124,30 @@ export function isSmbhAddress(address: Address): boolean {
     address.levels[5] === V2_SMBH_NODE_INDEX
   );
 }
+
+/** Deterministic depth-7 address for a body or Point of Interest inside a depth-6 node. */
+export function v2BodyAddress(nodeAddress: Address, bodyIndex: number): Address {
+  if (!isV2Address(nodeAddress) || nodeAddress.levels.length < V2_NODE_DEPTH) {
+    throw new Error('v2BodyAddress requires a v2 address of at least intra-galactic node depth');
+  }
+  return {
+    version: V2_VERSION,
+    levels: [...nodeAddress.levels.slice(0, V2_NODE_DEPTH), bodyIndex | 0],
+  };
+}
+
+/** Parent depth-6 node address for any depth-6+ v2 address, or `null`. */
+export function v2NodeOf(address: Address): Address | null {
+  if (address.version !== V2_VERSION || address.levels.length < V2_NODE_DEPTH) {
+    return null;
+  }
+  return ancestorAddress(address, V2_NODE_DEPTH);
+}
+
+/** Zero-based body/POI index stored at depth 7, or `null`. */
+export function v2BodyIndexOf(address: Address): number | null {
+  if (address.version !== V2_VERSION || address.levels.length < V2_BODY_DEPTH) {
+    return null;
+  }
+  return address.levels[V2_BODY_DEPTH - 1] ?? null;
+}

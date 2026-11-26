@@ -158,6 +158,8 @@ export interface GalaxyStar {
   readonly size: number;
   /** True for the home system's own star, so the crossfade can give it identity. */
   readonly home: boolean;
+  /** True for decorative interior/cluster stars that are drawn visually but excluded from cursor picking. */
+  readonly ambient?: boolean;
 }
 
 export interface Galaxy {

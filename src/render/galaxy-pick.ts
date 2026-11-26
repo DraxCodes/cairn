@@ -14,12 +14,23 @@ import {
   classifyNode,
   galaxyDiscBasis,
   isSmbhAddress,
+  resolveNebulaPoi,
   rotateGalacticPosition,
+  v2KindOf,
   v2NodeName,
   type GalaxyRecipe,
   type NodeKind,
 } from '../universe/v2';
 import { cameraBasis, FOV_Y_RAD, type Vec3 } from './camera';
+
+export interface PickablePhenomenon {
+  readonly address: Address;
+  readonly kind: NodeKind;
+  readonly name: string;
+  readonly subtitle: string;
+  readonly offsetM: Vec3;
+  readonly radiusM: number;
+}
 
 export interface GalaxyNodeHit {
   readonly address: Address;
@@ -60,6 +71,7 @@ export function pickGalaxyNode(
   timeS: number = 0,
   nodeOffsetM: Vec3 = { x: 0, y: 0, z: 0 },
   pickRadiusPx: number = 14,
+  nearbyPhenomena: readonly PickablePhenomenon[] = [],
 ): GalaxyNodeHit | null {
   if (viewportWidthPx <= 0 || viewportHeightPx <= 0 || galaxy.stars.length === 0) {
     return null;
@@ -67,7 +79,7 @@ export function pickGalaxyNode(
 
   const focalPx = viewportHeightPx / (2 * Math.tan(FOV_Y_RAD / 2));
   const halfW = viewportWidthPx * 0.5;
-  const halfH = viewportHeightPx * 0.5;
+  const halfH = viewportWidthPx > 0 ? viewportHeightPx * 0.5 : 0;
   const basis = cameraBasis(camera.yaw, camera.pitch);
 
   const eyeX = nodeOffsetM.x + camera.x;
@@ -77,17 +89,18 @@ export function pickGalaxyNode(
   const discNormal = recipe ? galaxyDiscBasis(recipe.orientation).normal : null;
   const spinActive = Boolean(recipe && discNormal && timeS !== 0);
 
-  // Pick cone tolerance squared in tangent-angle units (`pickRadiusPx / focalPx`).
-  const maxTan = pickRadiusPx / Math.max(1, focalPx);
-
   let bestScore = Infinity;
   let bestIdx = -1;
   let bestDist = 0;
   let bestScreenX = 0;
   let bestScreenY = 0;
+  let bestIsBody = false;
 
   for (let i = 0; i < galaxy.stars.length; i += 1) {
     const raw = galaxy.stars[i]!;
+    if (raw.ambient) continue;
+
+    const isBody = v2KindOf(raw.address) === 'body';
     const pos =
       spinActive && recipe && discNormal
         ? rotateGalacticPosition(raw, galaxy.centre, discNormal, galaxy.radius, timeS)
@@ -108,40 +121,109 @@ export function pickGalaxyNode(
 
     const screenX = halfW + (rightDot / camDot) * focalPx;
     const screenY = halfH - (upDot / camDot) * focalPx;
+    const effectiveRadiusPx = isBody ? pickRadiusPx * 1.35 : pickRadiusPx;
     const dPx = Math.hypot(screenX - pointerXPx, screenY - pointerYPx);
-    if (dPx > pickRadiusPx) continue;
+    if (dPx > effectiveRadiusPx) continue;
 
-    // Slight score advantage for bright/special landmarks while primarily favouring cursor closeness.
-    const angErr = dPx / Math.max(1, pickRadiusPx);
+    // Favour foreground stars/POIs over distant background stars along the same ray.
+    const angErr = dPx / Math.max(1, effectiveRadiusPx);
+    const distLy = Math.max(1e-4, dist / LY_M);
+    const distFactor = Math.min(1, Math.log10(distLy + 1) / 5);
     const brightBias = 1 - Math.min(0.28, raw.brightness * 0.25);
     const specialBias = isSmbhAddress(raw.address) ? 0.72 : 1;
-    const score = (angErr + 0.04 * (maxTan > 0 ? 1 : 0)) * brightBias * specialBias;
+    const poiBias = isBody ? 0.62 : 1;
+    const score =
+      angErr * 0.55 * brightBias * specialBias * poiBias + 0.52 * distFactor * specialBias * poiBias;
     if (score < bestScore) {
       bestScore = score;
       bestIdx = i;
       bestDist = dist;
       bestScreenX = screenX;
       bestScreenY = screenY;
+      bestIsBody = isBody;
     }
   }
 
-  if (bestIdx < 0) return null;
-  const chosen = galaxy.stars[bestIdx]!;
-  // Home anchor star (`v2/0.0.0.0`) resolves cleanly as its `v2/0.0.0.0.0.0` system node.
-  const addr: Address =
-    chosen.home && sameAddress(chosen.address, { version: 2, levels: [0, 0, 0, 0] })
-      ? { version: 2, levels: [0, 0, 0, 0, 0, 0] }
-      : chosen.address;
-  const kind: NodeKind = chosen.home ? 'star-system' : classifyNode(seed, addr);
-  const name = v2NodeName(seed, addr, kind);
+  let phenomHit: GalaxyNodeHit | null = null;
+  let bestPhenomScore = Infinity;
+  const maxCloudHitPx = Math.min(viewportWidthPx, viewportHeightPx) * 0.16;
+  for (const p of nearbyPhenomena) {
+    const dx = p.offsetM.x - camera.x;
+    const dy = p.offsetM.y - camera.y;
+    const dz = p.offsetM.z - camera.z;
+    const camDot = dx * basis.forward.x + dy * basis.forward.y + dz * basis.forward.z;
+    if (camDot <= 0) continue;
 
-  return {
-    address: addr,
-    kind,
-    name,
-    subtitle: `${formatKindLabel(addr, kind)} · ${formatPickDistance(bestDist)}`,
-    distanceM: bestDist,
-    screenX: bestScreenX,
-    screenY: bestScreenY,
-  };
+    const dist = Math.hypot(dx, dy, dz);
+    // Once inside the cloud itself, yield cursor picking to its interior stars and POIs.
+    if (dist < p.radiusM * 1.15) continue;
+
+    const rightDot = dx * basis.right.x + dy * basis.right.y + dz * basis.right.z;
+    const upDot = dx * basis.up.x + dy * basis.up.y + dz * basis.up.z;
+    const screenX = halfW + (rightDot / camDot) * focalPx;
+    const screenY = halfH - (upDot / camDot) * focalPx;
+    const screenRadiusPx = (p.radiusM / camDot) * focalPx;
+    const hitRadiusPx = Math.max(pickRadiusPx, Math.min(screenRadiusPx * 0.58, maxCloudHitPx));
+    const dPx = Math.hypot(screenX - pointerXPx, screenY - pointerYPx);
+    if (dPx > hitRadiusPx) continue;
+
+    const distLy = Math.max(1e-4, dist / LY_M);
+    const distFactor = Math.min(1, Math.log10(distLy + 1) / 5);
+    const score = (dPx / Math.max(1, hitRadiusPx)) * 0.6 + distFactor * 0.4;
+    if (score < bestPhenomScore) {
+      bestPhenomScore = score;
+      phenomHit = {
+        address: p.address,
+        kind: p.kind,
+        name: p.name,
+        subtitle: `${p.subtitle} · ${formatPickDistance(dist)}`,
+        distanceM: dist,
+        screenX,
+        screenY,
+      };
+    }
+  }
+
+  if (bestIdx >= 0 && (!phenomHit || bestIsBody || bestDist <= phenomHit.distanceM * 2.2)) {
+    const chosen = galaxy.stars[bestIdx]!;
+    // Home anchor star (`v2/0.0.0.0`) resolves cleanly as its `v2/0.0.0.0.0.0` system node.
+    const addr: Address =
+      chosen.home && sameAddress(chosen.address, { version: 2, levels: [0, 0, 0, 0] })
+        ? { version: 2, levels: [0, 0, 0, 0, 0, 0] }
+        : chosen.address;
+
+    if (v2KindOf(addr) === 'body') {
+      const poi = resolveNebulaPoi(seed, addr);
+      if (poi) {
+        const hitKind: NodeKind =
+          poi.kind === 'bok-globule' || poi.kind === 'herbig-haro' || poi.kind === 'landmark'
+            ? 'nebula'
+            : 'rogue-star';
+        return {
+          address: addr,
+          kind: hitKind,
+          name: poi.name,
+          subtitle: `${poi.subtitle} · ${formatPickDistance(bestDist)}`,
+          distanceM: bestDist,
+          screenX: bestScreenX,
+          screenY: bestScreenY,
+        };
+      }
+    }
+
+    const kind: NodeKind = chosen.home ? 'star-system' : classifyNode(seed, addr);
+    const name = v2NodeName(seed, addr, kind);
+
+    return {
+      address: addr,
+      kind,
+      name,
+      subtitle: `${formatKindLabel(addr, kind)} · ${formatPickDistance(bestDist)}`,
+      distanceM: bestDist,
+      screenX: bestScreenX,
+      screenY: bestScreenY,
+    };
+  }
+
+  return phenomHit;
 }
