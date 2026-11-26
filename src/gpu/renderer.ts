@@ -195,6 +195,7 @@ export interface RendererHandle {
 export interface ApproachPhenomenon {
   readonly desc: V2PhenomenonDescriptor;
   readonly offsetM: Vec3;
+  readonly maxVisibleDistM?: number;
 }
 
 /** 28 floats: header (12), three probe markers (12), probe meta (4). */
@@ -208,7 +209,7 @@ const SCENE_BYTES = SCENE_FLOATS * 4;
 /** 36 floats: view-projection (16), camera basis (8), meta (4), disc centre+radius (4), disc normal+spin (4). */
 const GALAXY_FLOATS = 36;
 const GALAXY_BYTES = GALAXY_FLOATS * 4;
-const MAX_NEARBY_PHENOMENA = 6;
+const MAX_NEARBY_PHENOMENA = 16;
 
 /** 20 floats: viewport (4), timing (4), envelope (4), focus (4), star_color (4). */
 const MASK_FLOATS = 20;
@@ -950,11 +951,13 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
         const dy = target.offsetM.y - camera.y;
         const dz = target.offsetM.z - camera.z;
         const dist = Math.hypot(dx, dy, dz);
-        const maxDist = target.desc.radiusM * 600;
+        const rawMax = target.desc.radiusM * 600;
+        const maxDist =
+          target.maxVisibleDistM !== undefined ? Math.min(rawMax, target.maxVisibleDistM) : rawMax;
         if (dist >= maxDist) continue;
         const forwardDot = dx * basis.forward.x + dy * basis.forward.y + dz * basis.forward.z;
         if (forwardDot <= -target.desc.radiusM * 3) continue;
-        const distFade = Math.min(1, (maxDist - dist) / (target.desc.radiusM * 120));
+        const distFade = Math.min(1, (maxDist - dist) / Math.max(1, maxDist * 0.25));
         const backFade =
           forwardDot < 0 ? Math.max(0, 1 + forwardDot / (target.desc.radiusM * 3)) : 1;
         const insideFade =

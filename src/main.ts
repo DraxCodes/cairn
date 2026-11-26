@@ -1308,9 +1308,9 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
         return;
       }
 
-      const eyeX = nodeOffsetM.x + state.camera.x;
-      const eyeY = nodeOffsetM.y + state.camera.y;
-      const eyeZ = nodeOffsetM.z + state.camera.z;
+      const anchorX = activeFlight ? nodeOffsetM.x + state.camera.x : nodeOffsetM.x;
+      const anchorY = activeFlight ? nodeOffsetM.y + state.camera.y : nodeOffsetM.y;
+      const anchorZ = activeFlight ? nodeOffsetM.z + state.camera.z : nodeOffsetM.z;
       const spinTimeS = v2Recipe ? getVisualSpinTimeS(state.t !== null) : 0;
       const discNormal = v2Recipe ? galaxyDiscBasis(v2Recipe.orientation).normal : null;
       const maxFlybyM = 800 * LY_M;
@@ -1323,9 +1323,9 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
           v2Recipe && discNormal && spinTimeS !== 0
             ? rotateGalacticPosition(entry, galaxy.centre, discNormal, galaxy.radius, spinTimeS)
             : entry;
-        const dx = pos.x - eyeX;
-        const dy = pos.y - eyeY;
-        const dz = pos.z - eyeZ;
+        const dx = pos.x - anchorX;
+        const dy = pos.y - anchorY;
+        const dz = pos.z - anchorZ;
         if (Math.abs(dx) > maxFlybyM || Math.abs(dy) > maxFlybyM || Math.abs(dz) > maxFlybyM) {
           continue;
         }
@@ -1338,15 +1338,33 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
 
       const out: ApproachPhenomenon[] = [];
       if (forced) out.push(forced);
-      const maxExtra = 5;
+      const maxExtra = 15;
+      const minNebulaSepSq = (35 * LY_M) ** 2;
+      const acceptedNebulae: Array<{ rx: number; ry: number; rz: number }> = [];
       for (let i = 0; i < candidates.length && out.length < maxExtra + (forced ? 1 : 0); i += 1) {
         const c = candidates[i]!;
+        if (c.item.kind === 'nebula') {
+          let tooClose = false;
+          for (const prev of acceptedNebulae) {
+            const nx = c.rx - prev.rx;
+            const ny = c.ry - prev.ry;
+            const nz = c.rz - prev.rz;
+            if (nx * nx + ny * ny + nz * nz < minNebulaSepSq) {
+              tooClose = true;
+              break;
+            }
+          }
+          if (tooClose) continue;
+        }
         if (c.item.desc === undefined) {
           c.item.desc = resolveV2Phenomenon(state.seed, c.item.address);
         }
         const desc = c.item.desc;
         if (!desc) continue;
-        if (Math.sqrt(c.distSq) >= desc.radiusM * 600) continue;
+        if (Math.sqrt(c.distSq) >= Math.min(desc.radiusM * 600, maxFlybyM)) continue;
+        if (c.item.kind === 'nebula') {
+          acceptedNebulae.push({ rx: c.rx, ry: c.ry, rz: c.rz });
+        }
         out.push({
           desc,
           offsetM: {
@@ -1354,6 +1372,7 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
             y: c.ry - nodeOffsetM.y,
             z: c.rz - nodeOffsetM.z,
           },
+          maxVisibleDistM: maxFlybyM,
         });
       }
       activeRenderer.setNearbyPhenomena(out);
