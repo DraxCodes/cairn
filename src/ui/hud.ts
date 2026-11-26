@@ -31,6 +31,14 @@ export interface HudHandlers {
   /** Follow an address line; `depth` is the number of levels the target keeps. */
   zoomOut(depth: number): void;
   travelTo(address: Address): void;
+  selectDrive?(driveId: string): void;
+  stopFlight?(): void;
+}
+
+export interface HudDriveOption {
+  readonly id: string;
+  readonly label: string;
+  readonly title: string;
 }
 
 export interface Hud {
@@ -43,6 +51,8 @@ export interface Hud {
   setScene(text: string): void;
   /** The compass's rows. Called once per navigation; bearings follow `setCamera`. */
   setCompass(entries: readonly CompassEntry[]): void;
+  setDrives(drives: readonly HudDriveOption[], activeId: string): void;
+  setFlight(text: string | null): void;
   setPrecision(report: PrecisionReport | null, mode: PrecisionMode | null): void;
   setPipeline(generation: number, error: string | null): void;
   setFps(fps: number): void;
@@ -80,6 +90,11 @@ export function mountHud(
   const noticeEl = byId('hud-notice');
   const fieldLabelEl = byId('field-label');
   const compassEl = byId('hud-compass');
+  const drivesEl = document.getElementById('hud-drives');
+  const flightEl = document.getElementById('hud-flight');
+  const flightTextEl = document.getElementById('hud-flight-text');
+  const flightStopEl = document.getElementById('hud-flight-stop');
+  flightStopEl?.addEventListener('click', () => handlers.stopFlight?.());
 
   const urlIssues = [...issues];
   let shaderError: string | null = null;
@@ -297,6 +312,30 @@ ${mode === 'fixed' ? 'naive' : 'fixed'} · ${other.spreadPx.toFixed(0)} px · ${
     setCompass(next) {
       entries = next;
       renderCompass();
+    },
+    setDrives(drives, activeId) {
+      if (!drivesEl) return;
+      drivesEl.textContent = '';
+      for (const drive of drives) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = drive.id === activeId ? 'hud__drive hud__drive--active' : 'hud__drive';
+        btn.textContent = drive.label;
+        btn.title = drive.title;
+        btn.dataset.drive = drive.id;
+        btn.addEventListener('click', () => handlers.selectDrive?.(drive.id));
+        drivesEl.append(btn);
+      }
+    },
+    setFlight(text) {
+      if (!flightEl || !flightTextEl) return;
+      if (text === null) {
+        flightEl.hidden = true;
+        flightTextEl.textContent = '';
+        return;
+      }
+      flightTextEl.textContent = text;
+      flightEl.hidden = false;
     },
     setPrecision,
     setPipeline,

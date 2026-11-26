@@ -18,6 +18,7 @@ import { renderPixelRatio } from './lib/device';
 import { GALAXY_DEPTH, galaxySizeFraction, hasSystemScene } from './universe/levels';
 import { GALAXY_RADIUS_MAX_M } from './render/scale';
 import {
+  DEFAULT_DRIVE_REGISTRY,
   V2_HOME_GALAXY_ADDRESS,
   V2_OBJECT_DEPTH,
   V2_SOL_ADDRESS,
@@ -29,13 +30,19 @@ import {
   isV2Address,
   objectPositionV2,
   queryLocalField,
+  startFlight,
+  stepFlight,
+  stopFlight,
   v2KindOf,
   v2NodeName,
   v2ObjectName,
   v2ObjectOf,
+  visualSimTimeScale,
+  type FlightState,
   type GalaxyRecipe,
   type NodeKind,
 } from './universe/v2';
+import type { RootPosition } from './universe/layout';
 import {
   defaultPhenomenonCamera,
   resolveV2Phenomenon,
@@ -43,7 +50,7 @@ import {
 } from './render/v2-phenomenon-scene';
 import { placement } from './universe/placement';
 import { galaxyFraming, nearestAnchors, planZoomOut } from './universe/navigation';
-import { planTravel, type TravelPlan } from './universe/travel';
+import { planTravel, rootPosition, type TravelPlan } from './universe/travel';
 import {
   DEFAULT_CAMERA,
   advanceClock,
@@ -85,6 +92,23 @@ let pendingMask: {
   departureAddress: Address;
   snapshot: FrameSnapshot | null;
 } | null = null;
+/** Currently selected v2 travel drive id. */
+let selectedDriveId = 'slipstream';
+/** Active continuous flight loop, if any. */
+let activeFlight: {
+  state: FlightState;
+  originRootPos: RootPosition;
+  rafId: number;
+  lastAt: number;
+  simScale: number;
+} | null = null;
+
+function cancelActiveFlightLoop(): void {
+  if (activeFlight !== null) {
+    cancelAnimationFrame(activeFlight.rafId);
+    activeFlight = null;
+  }
+}
 
 function clearPendingMask(): void {
   pendingMask?.snapshot?.texture.destroy();
@@ -277,7 +301,11 @@ function persist(): void {
  * round-trip invariant the evidence plan asks for: reloading the link and arriving by travel are
  * the same state, not two code paths that have to agree.
  */
-function commitTravel(toText: string): UniverseTravelResult {
+function commitTravel(
+  toText: string,
+  methodOverride?: string,
+  elapsedOverrideS?: number,
+): UniverseTravelResult {
   if (!app) {
     return {
       ok: false,
@@ -295,14 +323,15 @@ function commitTravel(toText: string): UniverseTravelResult {
     return { ok: false, reason, method: null, distanceM: null, elapsedS: null };
   }
 
-  const plan: TravelPlan = planTravel(state.seed, state.address, parsed.address);
-  if (plan.distanceM === null || plan.elapsedS === null) {
+  const plan: TravelPlan = planTravel(state.seed, state.address, parsed.address, methodOverride);
+  const elapsedS = elapsedOverrideS ?? plan.elapsedS;
+  if (plan.distanceM === null || elapsedS === null) {
     const reason = plan.reason ?? 'no distance is modelled between those places';
     notice(`travel: ${reason}`);
     return { ok: false, reason, method: plan.method, distanceM: null, elapsedS: null };
   }
 
-  const clock = advanceClock(state, plan.elapsedS);
+  const clock = advanceClock(state, elapsedS);
   if (!clock.ok) {
     notice(`travel: ${clock.reason}`);
     return {
@@ -310,7 +339,7 @@ function commitTravel(toText: string): UniverseTravelResult {
       reason: clock.reason,
       method: plan.method,
       distanceM: plan.distanceM,
-      elapsedS: plan.elapsedS,
+      elapsedS,
     };
   }
 
@@ -345,7 +374,7 @@ function commitTravel(toText: string): UniverseTravelResult {
 
   writeUrl(next);
   notice(
-    `${plan.method} · ${describeDistanceM(plan.distanceM)} · ${describeDurationS(plan.elapsedS)}`,
+    `${plan.method} · ${describeDistanceM(plan.distanceM)} · ${describeDurationS(elapsedS)}`,
   );
   // A different address is a different scene: the renderer is built from one address.
   void start();
@@ -355,7 +384,7 @@ function commitTravel(toText: string): UniverseTravelResult {
     reason: null,
     method: plan.method,
     distanceM: plan.distanceM,
-    elapsedS: plan.elapsedS,
+    elapsedS,
   };
 }
 
@@ -670,19 +699,137 @@ async function init(attempt: number): Promise<AppHandle> {
     // what turns "consecutive same-address pushes" into a replace.
     currentEntryAddress = formatAddress(state.address);
 
+    const driveOptions = DEFAULT_DRIVE_REGISTRY.list().map((d) => ({
+      id: d.id,
+      label: d.label,
+      title: d.description,
+    }));
+
+    const interruptActiveFlight = (): boolean => {
+      if (!activeFlight) return false;
+      const running = activeFlight;
+      cancelActiveFlightLoop();
+      hud.setFlight(null);
+
+      const stop = stopFlight(state.seed, running.state);
+      const clock = advanceClock(state, stop.elapsedSimS);
+      const stopName = v2ObjectName(
+        state.seed,
+        stop.nearestObject.address,
+        stop.nearestObject.kind,
+      );
+
+      const next: UrlState = {
+        ...state,
+        address: stop.nearestObject.address,
+        from: state.address,
+        t: clock.ok ? clock.t : state.t,
+        epochMs: clock.ok ? clock.epochMs : state.epochMs,
+        camera: {
+          x: stop.relativeOffsetM.x,
+          y: stop.relativeOffsetM.y,
+          z: stop.relativeOffsetM.z,
+          yaw: state.camera.yaw,
+          pitch: state.camera.pitch,
+          target: { x: 0, y: 0, z: 0 },
+        },
+        cameraExplicit: true,
+      };
+      clearPendingMask();
+      writeUrl(next);
+      notice(`flight stopped · rebased to ${stopName}`);
+      void start();
+      return true;
+    };
+
+    const engageTravel = (address: Address): void => {
+      const drive =
+        DEFAULT_DRIVE_REGISTRY.get(selectedDriveId) ??
+        DEFAULT_DRIVE_REGISTRY.recommendDrive(state.address, address);
+
+      if (!isV2Address(state.address) || !isV2Address(address) || !drive.interruptible) {
+        cancelActiveFlightLoop();
+        commitTravel(formatAddress(address), drive.legacyMethod);
+        return;
+      }
+
+      const initialFlight = startFlight(state.seed, state.address, address, drive);
+      const originRootPos = rootPosition(state.seed, state.address);
+      if (!initialFlight || !originRootPos) {
+        cancelActiveFlightLoop();
+        commitTravel(formatAddress(address), drive.legacyMethod);
+        return;
+      }
+
+      cancelActiveFlightLoop();
+      const simScale = visualSimTimeScale(drive, initialFlight.totalDistanceM);
+
+      // Point the view along the flight vector on launch; user can still drag to look around in flight.
+      const tx = initialFlight.targetRootPos.x - initialFlight.startRootPos.x;
+      const ty = initialFlight.targetRootPos.y - initialFlight.startRootPos.y;
+      const tz = initialFlight.targetRootPos.z - initialFlight.startRootPos.z;
+      const horiz = Math.hypot(tx, tz);
+      state.camera.yaw = Math.atan2(-tx, -tz);
+      state.camera.pitch = Math.max(-1.4, Math.min(1.4, Math.atan2(ty, horiz)));
+
+      const tick = (now: number): void => {
+        if (!activeFlight) return;
+        const dt = Math.min(0.1, Math.max(0, (now - activeFlight.lastAt) / 1000));
+        activeFlight.lastAt = now;
+        const nextFlight = stepFlight(activeFlight.state, dt, activeFlight.simScale);
+        activeFlight.state = nextFlight;
+
+        state.camera.x = nextFlight.currentRootPos.x - activeFlight.originRootPos.x;
+        state.camera.y = nextFlight.currentRootPos.y - activeFlight.originRootPos.y;
+        state.camera.z = nextFlight.currentRootPos.z - activeFlight.originRootPos.z;
+        hud.setCamera(state.camera);
+        hud.setFlight(`${drive.label} · ${describeDistanceM(nextFlight.remainingM)} left`);
+
+        if (nextFlight.arrived) {
+          cancelActiveFlightLoop();
+          hud.setFlight(null);
+          commitTravel(
+            formatAddress(nextFlight.to),
+            drive.legacyMethod,
+            nextFlight.elapsedSimS,
+          );
+          return;
+        }
+        activeFlight.rafId = requestAnimationFrame(tick);
+      };
+
+      activeFlight = {
+        state: initialFlight,
+        originRootPos,
+        rafId: requestAnimationFrame(tick),
+        lastAt: performance.now(),
+        simScale,
+      };
+      hud.setFlight(`${drive.label} · ${describeDistanceM(initialFlight.remainingM)} left`);
+    };
+
     const hud = mountHud(
       state,
       parsed.issues,
       {
         zoomOut: (depth) => {
+          cancelActiveFlightLoop();
           commitZoomOut(depth);
         },
         travelTo: (address) => {
-          commitTravel(formatAddress(address));
+          engageTravel(address);
+        },
+        selectDrive: (driveId) => {
+          selectedDriveId = driveId;
+          hud.setDrives(driveOptions, selectedDriveId);
+        },
+        stopFlight: () => {
+          interruptActiveFlight();
         },
       },
       travelMask?.departureAddress,
     );
+    hud.setDrives(driveOptions, selectedDriveId);
     notice = (text) => hud.notice(text);
     hud.setStatus('acquiring GPU device');
 
@@ -887,7 +1034,12 @@ async function init(attempt: number): Promise<AppHandle> {
     const onKey = (event: KeyboardEvent): void => {
       if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
 
-      if (event.key === 'Escape') {
+      if (event.key === ' ') {
+        if (activeFlight) {
+          event.preventDefault();
+          interruptActiveFlight();
+        }
+      } else if (event.key === 'Escape') {
         if (created.isMaskActive()) created.interruptMask();
       } else if (event.key.toLowerCase() === 'p') {
         state.t = state.t === null ? clockSeconds(state, Date.now()) : null;
@@ -1018,7 +1170,7 @@ async function init(attempt: number): Promise<AppHandle> {
       }
       if (chosen) {
         hud.setFieldLabel(null);
-        commitTravel(formatAddress(chosen));
+        engageTravel(chosen);
       }
     };
 
@@ -1038,6 +1190,7 @@ async function init(attempt: number): Promise<AppHandle> {
 
     return {
       dispose() {
+        cancelActiveFlightLoop();
         window.removeEventListener('keydown', onKey);
         window.removeEventListener('ugb:device-lost', onDeviceLost);
         window.removeEventListener('popstate', onPopState);

@@ -206,6 +206,75 @@ body {
   border-top: 1px solid var(--line);
 }
 
+.hud__drive-block {
+  margin-top: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+}
+
+.hud__drives {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.hud__drive {
+  pointer-events: auto;
+  margin: 0;
+  padding: 2px 7px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: none;
+  color: var(--ink-dim);
+  font: inherit;
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.hud__drive:hover,
+.hud__drive:focus-visible {
+  border-color: var(--accent);
+  color: var(--ink);
+}
+
+.hud__drive--active {
+  border-color: var(--accent);
+  background: rgba(120, 190, 255, 0.16);
+  color: var(--accent);
+}
+
+.hud__flight {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 6px;
+  padding: 4px 6px;
+  border-radius: 4px;
+  background: rgba(120, 190, 255, 0.1);
+}
+
+.hud__flight-text {
+  color: var(--accent);
+  font-size: 10px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hud__flight-stop {
+  pointer-events: auto;
+  margin: 0;
+  padding: 1px 7px;
+  border: 1px solid var(--warn);
+  border-radius: 3px;
+  background: rgba(255, 120, 90, 0.12);
+  color: var(--warn);
+  font: inherit;
+  font-size: 10px;
+  cursor: pointer;
+}
+
 .hud__compass-title {
   margin: 0 0 4px;
   color: var(--ink-faint);

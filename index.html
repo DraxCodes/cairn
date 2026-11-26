@@ -34,6 +34,15 @@
         <div><dt>fps</dt><dd id="hud-fps">—</dd></div>
       </dl>
 
+      <div class="hud__drive-block">
+        <p class="hud__compass-title">drive</p>
+        <div id="hud-drives" class="hud__drives"></div>
+        <div id="hud-flight" class="hud__flight" hidden>
+          <span id="hud-flight-text" class="hud__flight-text"></span>
+          <button id="hud-flight-stop" type="button" class="hud__flight-stop">Stop</button>
+        </div>
+      </div>
+
       <!--
         The compass: nearby drawn stars, and where the last travel started. Rows are buttons, so
         a place you can see is a place you can go (spec §3.2). The HUD is pointer-events: none, so
@@ -45,7 +54,7 @@
       </div>
 
       <p id="hud-issues" class="hud__issues" hidden></p>
-      <p class="hud__hint">drag orbit <span>·</span> wheel zoom <span>·</span> <kbd>P</kbd> pause <span>·</span> <kbd>R</kbd> reset <span>·</span> <kbd>F</kbd> fullscreen</p>
+      <p class="hud__hint">drag orbit <span>·</span> wheel zoom <span>·</span> <kbd>Space</kbd> stop flight <span>·</span> <kbd>P</kbd> pause <span>·</span> <kbd>R</kbd> reset <span>·</span> <kbd>F</kbd> fullscreen</p>
     </section>
 
     <p id="field-label" class="field-label" hidden></p>
