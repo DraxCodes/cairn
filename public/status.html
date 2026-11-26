@@ -90,7 +90,7 @@
   <body>
     <main>
       <h1>Cairn <span>build status</span></h1>
-      <p class="meta">Updated 2026-11-26 · update 12 · branch <code>agent/antigravity-v2-skeleton</code> · 415 tests passing · see also <code>docs/issues/status.md</code></p>
+      <p class="meta">Updated 2026-11-26 · update 13 · branch <code>agent/antigravity-v2-skeleton</code> · 419 tests passing · see also <code>docs/issues/status.md</code></p>
       <p class="lede">
         <strong>The target, in one sentence:</strong> an infinite, seamlessly explorable procedural
         universe where every light in the sky — 60,000 nodes per galaxy, hundreds of neighbouring and
@@ -163,6 +163,11 @@
             <td class="task">Extensible TravelDrive registry &amp; interruptible continuous flight<em><code>src/universe/v2/{drives,flight}.ts</code> + HUD drive selector and live flight stop bar — 5 built-in drives, dynamic <code>register()</code>, smooth 3D flight with <kbd>Space</kbd>/<code>Stop</code> grid rebase (<code>b16471e</code>).</em></td>
             <td class="status s-done">Done · Neon</td>
           </tr>
+          <tr>
+            <td>M4b</td>
+            <td class="task">Drive FX, honest speeds &amp; true 3D perspective approach<em>Camera slew toward destination, per-drive 2D canvas FX (<code>src/render/flight-fx.ts</code>), honest constant time-scale with mid-flight drive shifting, live 3D in-world approach rendering (<code>setApproachTarget</code>), and swapchain hold across arrival rebase (<code>659ef88</code>, <code>115346b</code>, <code>de13830</code>, <code>51a5b79</code>).</em></td>
+            <td class="status s-done">Done · Neon</td>
+          </tr>
         </tbody>
       </table>
 
@@ -172,6 +177,16 @@
           <tr><th>Area</th><th>Task</th><th>Status</th></tr>
         </thead>
         <tbody>
+          <tr>
+            <td>V2-Gal</td>
+            <td class="task">Fleshing out galaxies: visitable nodes, rogue objects &amp; realistic motion<em>Make every point in a galaxy hoverable/clickable to visit, expand intra-galactic taxonomy (<code>star-system</code>, <code>rogue-star</code>, <code>rogue-planet</code>, nebulae, black holes, supernovae, megastructures), and add subtle physically grounded differential rotation (faster near core, slower at outer rim) + proper motion.</em></td>
+            <td class="status s-now">Next up</td>
+          </tr>
+          <tr>
+            <td>V2-Nav2</td>
+            <td class="task">Approach deceleration polish &amp; GPU pipeline caching<em>Smooth final-approach deceleration curve scaled to object size and per-<code>GPUDevice</code> pipeline caching to eliminate the brief arrival compile hitch.</em></td>
+            <td class="status s-next">Planned</td>
+          </tr>
           <tr>
             <td>V2-Vis</td>
             <td class="task">Galaxy visual fidelity pass (celestial-lab parity)<em>Dial in spiral/barred/elliptical/ring shaders: fix the tiny dark eye at the galactic core center, enrich dark dust lanes, H-II knots, and bulge-to-arm color gradients.</em></td>
@@ -203,7 +218,7 @@
       <h2>Resume Notes &amp; Division of Labor</h2>
       <ul>
         <li>
-          <strong>Active branch &amp; preview:</strong> <code>agent/antigravity-v2-skeleton</code> (head above <code>b16471e</code>). Dev server runs on <code>http://127.0.0.1:5173/</code>. Pre-existing local edits in <code>opencode.json</code> and <code>package-lock.json</code> are intentionally uncommitted.
+          <strong>Active branch &amp; preview:</strong> <code>agent/antigravity-v2-skeleton</code> (head <code>51a5b79</code>). Dev server runs on <code>http://127.0.0.1:5173/</code>. Pre-existing local edits in <code>opencode.json</code> and <code>package-lock.json</code> are intentionally uncommitted.
         </li>
         <li>
           <strong>Reference repo:</strong> <code>C:\Users\joelp\code\celestial-lab</code> holds the source schemas and reference visuals used to guide v2 galaxies, nebulae, black holes, and megastructures.
