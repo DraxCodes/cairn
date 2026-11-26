@@ -244,6 +244,7 @@ export function writePhenomenonUniform(
   camera: Camera,
   aspect: number,
   time: number,
+  opacity: number = 1,
 ): void {
   const scaleM = Math.max(desc.radiusM, 1);
   const basis = cameraBasis(camera.yaw, camera.pitch);
@@ -279,7 +280,7 @@ export function writePhenomenonUniform(
   out[32] = desc.param3;
   out[33] = desc.param4;
   out[34] = desc.param5;
-  out[35] = 1.0;
+  out[35] = Math.max(0, Math.min(1, opacity));
 
   // color_a, color_b, color_c
   out[36] = desc.colorA[0];

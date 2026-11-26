@@ -392,18 +392,22 @@ fn fs_phenomenon(in: PhenomOut) -> @location(0) vec4f {
   // `in.world_pos` is already relative to the camera, so it is the ray direction vector.
   let rd = normalize(in.world_pos);
   let kind = i32(round(phenom.camera_right_kind.w));
+  let opacity = clamp(phenom.params_b.w, 0.0, 1.0);
+  if (opacity <= 0.001) {
+    return vec4f(0.0);
+  }
 
+  var out_col = vec4f(0.0);
   if (kind == 0) {
-    return render_nebula(ro, rd);
+    out_col = render_nebula(ro, rd);
+  } else if (kind == 1) {
+    out_col = render_black_hole(ro, rd);
+  } else if (kind == 2) {
+    out_col = render_supernova(ro, rd);
+  } else if (kind == 3) {
+    out_col = render_rogue_star(ro, rd);
+  } else {
+    out_col = render_megastructure(ro, rd);
   }
-  if (kind == 1) {
-    return render_black_hole(ro, rd);
-  }
-  if (kind == 2) {
-    return render_supernova(ro, rd);
-  }
-  if (kind == 3) {
-    return render_rogue_star(ro, rd);
-  }
-  return render_megastructure(ro, rd);
+  return out_col * opacity;
 }

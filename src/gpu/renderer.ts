@@ -126,6 +126,7 @@ export interface RendererOptions {
   v2GalaxyRecipe?: GalaxyRecipe | null;
   /** Optional v2 non-galaxy focal phenomenon scene (nebula, black hole, supernova, rogue star, megastructure). */
   phenomenon?: V2PhenomenonDescriptor | null;
+  phenomenonOpacity?: number;
   /** The initial impostor budget; the watchdog may drop it. */
   galaxyTier: GalaxyTier;
   /** When set, the frame draws the precision probe instead of the starfield. */
@@ -173,6 +174,7 @@ export interface RendererHandle {
   isMaskActive(): boolean;
   /** Debug only: stall the next N frames so the watchdog's tier drop can be observed. */
   forceSlowFrames(frames: number): void;
+  setPhenomenonOpacity?(opacity: number): void;
   dispose(): void;
 }
 
@@ -548,6 +550,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
   let lastV2BodyKey = '';
   let lastV2SkyKey = '';
   let lastV2Sky: V2SkySelection | null = null;
+  let phenomenonOpacity = options.phenomenonOpacity ?? 1;
   /** The selection and its samples, kept across an orbit: only the packing depends on yaw/pitch. */
   let lastFieldSelection: FieldSelection | null = null;
   let lastFieldSamples: readonly FieldInstance[] = [];
@@ -813,7 +816,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     const phenom = options.phenomenon ?? null;
     if (!phenom || options.precision) return;
     const aspect = width / Math.max(1, height);
-    writePhenomenonUniform(phenomenonParams, phenom, camera, aspect, time);
+    writePhenomenonUniform(phenomenonParams, phenom, camera, aspect, time, phenomenonOpacity);
     device.queue.writeBuffer(phenomenonUniform, 0, phenomenonParams);
   }
 
@@ -1692,6 +1695,9 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     },
     forceSlowFrames(frames: number) {
       debugSlowFrames = Math.max(0, Math.floor(frames));
+    },
+    setPhenomenonOpacity(opacity: number) {
+      phenomenonOpacity = Math.max(0, Math.min(1, opacity));
     },
     sampleFrame,
     captureSnapshot,

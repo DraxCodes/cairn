@@ -119,6 +119,8 @@ let pendingApproach: {
   arrivalCam: Camera;
   startDistM: number;
   endDistM: number;
+  startYaw: number;
+  startPitch: number;
   durationS: number;
 } | null = null;
 let activeApproach: {
@@ -130,6 +132,8 @@ let activeApproach: {
   arrivalCam: Camera;
   startDistM: number;
   endDistM: number;
+  startYaw: number;
+  startPitch: number;
 } | null = null;
 
 function cancelActiveFlightLoop(keepFx: boolean = false): void {
@@ -747,6 +751,7 @@ async function init(attempt: number): Promise<AppHandle> {
     const interruptActiveFlight = (): boolean => {
       if (activeApproach) {
         cancelActiveFlightLoop();
+        created.setPhenomenonOpacity?.(1);
         hud.setFlight(null);
         persist();
         notice('approach stopped');
@@ -816,11 +821,24 @@ async function init(attempt: number): Promise<AppHandle> {
         return;
       }
 
-      // Start from the live camera eye coordinate so there is zero frame-1 snap or teleport.
+      // Start from the live camera eye coordinate inside the host galaxy (accounting for the
+      // currently visited node's own offset inside that galaxy) so there is zero frame-1 snap.
+      let currentNodeOffset = { x: 0, y: 0, z: 0 };
+      if (
+        currentObj &&
+        !sameAddress(state.address, currentObj) &&
+        !sameAddress(state.address, V2_SOL_ADDRESS) &&
+        currentGalaxy
+      ) {
+        const curStar = currentGalaxy.stars.find((s) => sameAddress(s.address, state.address));
+        if (curStar) {
+          currentNodeOffset = { x: curStar.x, y: curStar.y, z: curStar.z };
+        }
+      }
       const camStartRoot: RootPosition = {
-        x: renderOrigin.x + state.camera.x,
-        y: renderOrigin.y + state.camera.y,
-        z: renderOrigin.z + state.camera.z,
+        x: renderOrigin.x + currentNodeOffset.x + state.camera.x,
+        y: renderOrigin.y + currentNodeOffset.y + state.camera.y,
+        z: renderOrigin.z + currentNodeOffset.z + state.camera.z,
       };
 
       // Resolve the exact visual target position (matching drawn star positions inside the same galaxy).
@@ -865,7 +883,15 @@ async function init(attempt: number): Promise<AppHandle> {
       const simScale = FLIGHT_SIM_SECONDS_PER_REAL_SECOND;
       const arrivalCam = arrivalCamera(state.seed, address);
       const endDistM = Math.max(1, orbitDistance(arrivalCam));
-      const approachHandoverDistM = Math.min(endDistM * 14, initialFlight.totalDistanceM * 0.45);
+      // Hand over to the destination scene approach only once we're close enough to glide
+      // smoothly to the arrival orbit (`endDistM`) without skipping remaining light-years.
+      const handoverDistM =
+        initialFlight.totalDistanceM <= endDistM * 1.25
+          ? initialFlight.totalDistanceM
+          : Math.min(
+              endDistM * 4,
+              endDistM + (initialFlight.totalDistanceM - endDistM) * 0.35,
+            );
 
       const tx = initialFlight.targetRootPos.x - initialFlight.startRootPos.x;
       const ty = initialFlight.targetRootPos.y - initialFlight.startRootPos.y;
@@ -895,7 +921,8 @@ async function init(attempt: number): Promise<AppHandle> {
           state.camera.yaw = slew.yaw;
           state.camera.pitch = slew.pitch;
           hud.setCamera(state.camera);
-          hud.setFlight(`${currentDrive.label} · aligning · ${describeDistanceM(activeFlight.state.remainingM)}`);
+          const remStart = Math.max(0, activeFlight.state.remainingM - endDistM);
+          hud.setFlight(`${currentDrive.label} · aligning · ${describeDistanceM(remStart)}`);
           activeFlight.rafId = requestAnimationFrame(tick);
           return;
         }
@@ -915,27 +942,39 @@ async function init(attempt: number): Promise<AppHandle> {
         state.camera.y = nextFlight.currentRootPos.y - activeFlight.originRootPos.y;
         state.camera.z = nextFlight.currentRootPos.z - activeFlight.originRootPos.z;
         hud.setCamera(state.camera);
-        hud.setFlight(`${currentDrive.label} · ${describeDistanceM(nextFlight.remainingM)} left`);
+        const remToOrbitM = Math.max(0, nextFlight.remainingM - endDistM);
+        hud.setFlight(`${currentDrive.label} · ${describeDistanceM(remToOrbitM)} left`);
 
         flightFx.render(currentDrive.id, accel, now / 1000);
 
-        // Hand over to destination approach ONLY once we physically reach the approach boundary.
-        if (nextFlight.arrived || nextFlight.remainingM <= approachHandoverDistM) {
-          const startDistM = Math.max(endDistM * 1.15, Math.min(endDistM * 14, nextFlight.remainingM));
+        // Hand over to destination approach ONLY once physically within handoverDistM.
+        if (nextFlight.arrived || nextFlight.remainingM <= handoverDistM) {
+          const startDistM = Math.max(endDistM * 1.02, nextFlight.remainingM);
           const approachStartCam = orbitTo(
-            arrivalCam.yaw,
-            arrivalCam.pitch,
+            state.camera.yaw,
+            state.camera.pitch,
             startDistM,
             arrivalCam.target,
           );
           const clock = advanceClock(state, nextFlight.elapsedSimS);
+
+          const rawApproachS =
+            currentDrive.speedMPerS !== null && currentDrive.speedMPerS > 0
+              ? (startDistM - endDistM) / (currentDrive.speedMPerS * simScale)
+              : 2.4;
+          const durationS =
+            currentDrive.id === 'sublight'
+              ? Math.max(3.5, Math.min(18, rawApproachS))
+              : Math.max(1.8, Math.min(10, rawApproachS));
 
           pendingApproach = {
             drive: currentDrive,
             arrivalCam,
             startDistM,
             endDistM,
-            durationS: currentDrive.id === 'sublight' ? 5.0 : 2.2,
+            startYaw: state.camera.yaw,
+            startPitch: state.camera.pitch,
+            durationS,
           };
           cancelActiveFlightLoop(true);
           clearPendingMask();
@@ -958,7 +997,11 @@ async function init(attempt: number): Promise<AppHandle> {
 
       activeFlight = {
         state: initialFlight,
-        originRootPos: renderOrigin,
+        originRootPos: {
+          x: renderOrigin.x + currentNodeOffset.x,
+          y: renderOrigin.y + currentNodeOffset.y,
+          z: renderOrigin.z + currentNodeOffset.z,
+        },
         rafId: requestAnimationFrame(tick),
         lastAt: performance.now(),
         elapsedWallS: 0,
@@ -968,7 +1011,8 @@ async function init(attempt: number): Promise<AppHandle> {
         targetPitch,
         simScale,
       };
-      hud.setFlight(`${drive.label} · aligning · ${describeDistanceM(initialFlight.remainingM)}`);
+      const remStart = Math.max(0, initialFlight.remainingM - endDistM);
+      hud.setFlight(`${drive.label} · aligning · ${describeDistanceM(remStart)}`);
     };
 
     const hud = mountHud(
@@ -1092,6 +1136,7 @@ async function init(attempt: number): Promise<AppHandle> {
       v2GalaxyAddress: v2Obj,
       v2GalaxyRecipe: v2Recipe,
       phenomenon,
+      phenomenonOpacity: pendingApproach ? 0 : 1,
       galaxyTier: GALAXY_TIER,
       precision: probe,
       precisionMode: state.precision ?? 'fixed',
@@ -1206,7 +1251,7 @@ async function init(attempt: number): Promise<AppHandle> {
         })
       : null;
 
-    // If arriving from a v2 continuous flight, smoothly decelerate from 14x into arrival framing.
+    // If arriving from a v2 continuous flight, smoothly decelerate and fade the destination in.
     const stagedApproach = pendingApproach;
     pendingApproach = null;
     if (stagedApproach) {
@@ -1221,13 +1266,21 @@ async function init(attempt: number): Promise<AppHandle> {
           activeApproach.endDistM,
           u,
         );
-        const cam = orbitTo(
+        const angles = slewAngles(
+          activeApproach.startYaw,
+          activeApproach.startPitch,
           activeApproach.arrivalCam.yaw,
           activeApproach.arrivalCam.pitch,
+          u,
+        );
+        const cam = orbitTo(
+          angles.yaw,
+          angles.pitch,
           dist,
           activeApproach.arrivalCam.target,
         );
         Object.assign(state.camera, cam);
+        created.setPhenomenonOpacity?.(Math.min(1, u / 0.45));
         hud.setCamera(state.camera);
         const remM = Math.max(0, dist - activeApproach.endDistM);
         hud.setFlight(`${activeApproach.drive.label} · approaching · ${describeDistanceM(remM)}`);
@@ -1235,6 +1288,7 @@ async function init(attempt: number): Promise<AppHandle> {
 
         if (u >= 1) {
           Object.assign(state.camera, activeApproach.arrivalCam);
+          created.setPhenomenonOpacity?.(1);
           cancelActiveFlightLoop();
           hud.setFlight(null);
           hud.setCamera(state.camera);
@@ -1253,8 +1307,12 @@ async function init(attempt: number): Promise<AppHandle> {
         arrivalCam: stagedApproach.arrivalCam,
         startDistM: stagedApproach.startDistM,
         endDistM: stagedApproach.endDistM,
+        startYaw: stagedApproach.startYaw,
+        startPitch: stagedApproach.startPitch,
       };
-      hud.setFlight(`${stagedApproach.drive.label} · approaching`);
+      created.setPhenomenonOpacity?.(0);
+      const remM = Math.max(0, stagedApproach.startDistM - stagedApproach.endDistM);
+      hud.setFlight(`${stagedApproach.drive.label} · approaching · ${describeDistanceM(remM)}`);
       flightFx.render(stagedApproach.drive.id, 1, performance.now() / 1000);
     }
 
