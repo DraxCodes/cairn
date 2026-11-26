@@ -4,6 +4,7 @@ import {
   DEFAULT_DRIVE_REGISTRY,
   V2_HOME_GALAXY_ADDRESS,
   V2_SOL_ADDRESS,
+  approachDistance,
   createDriveRegistry,
   slewAngles,
   startFlight,
@@ -136,5 +137,19 @@ describe('v2 interruptible continuous flight', () => {
     const mid = slewAngles(Math.PI - 0.2, 0, -Math.PI + 0.2, 0.4, 0.5);
     expect(mid.yaw).toBeCloseTo(Math.PI, 4);
     expect(mid.pitch).toBeCloseTo(0.2, 4);
+  });
+
+  it('interpolates approachDistance monotonically along a geometric log-ease curve', () => {
+    const start = 1400;
+    const end = 100;
+    expect(approachDistance(start, end, 0)).toBeCloseTo(start, 6);
+    expect(approachDistance(start, end, 1)).toBeCloseTo(end, 6);
+    const d25 = approachDistance(start, end, 0.25);
+    const d50 = approachDistance(start, end, 0.5);
+    const d75 = approachDistance(start, end, 0.75);
+    expect(d25).toBeLessThan(start);
+    expect(d50).toBeLessThan(d25);
+    expect(d75).toBeLessThan(d50);
+    expect(d75).toBeGreaterThan(end);
   });
 });

@@ -88,6 +88,18 @@ export function slewAngles(
 }
 
 /**
+ * Log-distance deceleration curve from `startDistM` down to `endDistM` over normalized `t ∈ [0, 1]`.
+ * Because apparent size scales as `1 / distance`, geometric interpolation produces a steady,
+ * natural visual approach as the destination comes into focus.
+ */
+export function approachDistance(startDistM: number, endDistM: number, t: number): number {
+  if (!(startDistM > 0) || !(endDistM > 0)) return endDistM;
+  const clamped = Math.max(0, Math.min(1, t));
+  const easeOut = 1 - Math.pow(1 - clamped, 3);
+  return startDistM * Math.pow(endDistM / startDistM, easeOut);
+}
+
+/**
  * Pick a comfortable simulation time-compression rate so visual flight across a trip
  * takes several seconds while still reflecting the selected drive's speed hierarchy
  * (sublight drifts gently, warp/transwarp cruise, slipstream crosses Mpc briskly).

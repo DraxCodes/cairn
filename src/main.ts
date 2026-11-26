@@ -22,6 +22,7 @@ import {
   V2_HOME_GALAXY_ADDRESS,
   V2_OBJECT_DEPTH,
   V2_SOL_ADDRESS,
+  approachDistance,
   classifyIntergalactic,
   classifyNode,
   galaxyCentreOffsetV2,
@@ -42,6 +43,7 @@ import {
   type FlightState,
   type GalaxyRecipe,
   type NodeKind,
+  type TravelDrive,
 } from './universe/v2';
 import { createFlightFx, type FlightFxHandle } from './render/flight-fx';
 import type { RootPosition } from './universe/layout';
@@ -110,13 +112,37 @@ let activeFlight: {
   simScale: number;
 } | null = null;
 let activeFlightFx: FlightFxHandle | null = null;
+/** Staged destination approach deceleration after the midpoint scene rebase. */
+let pendingApproach: {
+  drive: TravelDrive;
+  arrivalCam: Camera;
+  startDistM: number;
+  endDistM: number;
+  durationS: number;
+} | null = null;
+let activeApproach: {
+  rafId: number;
+  lastAt: number;
+  elapsedS: number;
+  durationS: number;
+  drive: TravelDrive;
+  arrivalCam: Camera;
+  startDistM: number;
+  endDistM: number;
+} | null = null;
 
-function cancelActiveFlightLoop(): void {
+function cancelActiveFlightLoop(keepFx: boolean = false): void {
   if (activeFlight !== null) {
     cancelAnimationFrame(activeFlight.rafId);
     activeFlight = null;
   }
-  activeFlightFx?.clear();
+  if (activeApproach !== null) {
+    cancelAnimationFrame(activeApproach.rafId);
+    activeApproach = null;
+  }
+  if (!keepFx) {
+    activeFlightFx?.clear();
+  }
 }
 
 function clearPendingMask(): void {
@@ -716,8 +742,16 @@ async function init(attempt: number): Promise<AppHandle> {
     }));
 
     const interruptActiveFlight = (): boolean => {
+      if (activeApproach) {
+        cancelActiveFlightLoop();
+        hud.setFlight(null);
+        persist();
+        notice('approach stopped');
+        return true;
+      }
       if (!activeFlight) return false;
       const running = activeFlight;
+      pendingApproach = null;
       cancelActiveFlightLoop();
       hud.setFlight(null);
 
@@ -878,21 +912,47 @@ async function init(attempt: number): Promise<AppHandle> {
         hud.setCamera(state.camera);
         hud.setFlight(`${drive.label} · ${describeDistanceM(nextFlight.remainingM)} left`);
 
-        const fxIntensity = accel * (p > 0.84 ? Math.max(0, (1 - p) / 0.16) : 1);
+        const fxIntensity = accel;
         flightFx.render(drive.id, fxIntensity, now / 1000);
 
-        if (nextFlight.arrived) {
-          cancelActiveFlightLoop();
-          hud.setFlight(null);
-          // Phase 3: hand off smoothly into the renderer's departure->destination crossfade mask.
-          const arrivalMask: MaskMethod =
-            drive.id === 'slipstream' || drive.id === 'transwarp' ? 'transwarp' : 'warp';
-          commitTravel(
-            formatAddress(nextFlight.to),
-            drive.legacyMethod,
-            nextFlight.elapsedSimS,
-            arrivalMask,
+        // Silent midpoint handoff: swap into destination scene far out (14x arrival distance)
+        // with NO second warp mask, then glide smoothly in so the object comes into focus.
+        const cruiseLimitS = drive.id === 'sublight' ? 3.2 : 2.1;
+        if (nextFlight.arrived || nextFlight.progress >= 0.5 || cruiseTime >= cruiseLimitS) {
+          const arrivalCam = arrivalCamera(state.seed, nextFlight.to);
+          const endDistM = Math.max(1, orbitDistance(arrivalCam));
+          const startDistM = endDistM * 14;
+          const approachStartCam = orbitTo(
+            arrivalCam.yaw,
+            arrivalCam.pitch,
+            startDistM,
+            arrivalCam.target,
           );
+          const plan = planTravel(state.seed, state.address, nextFlight.to, drive.legacyMethod);
+          const totalElapsed = plan.elapsedS ?? nextFlight.elapsedSimS;
+          const clock = advanceClock(state, totalElapsed);
+
+          pendingApproach = {
+            drive,
+            arrivalCam,
+            startDistM,
+            endDistM,
+            durationS: drive.id === 'sublight' ? 3.4 : 2.4,
+          };
+          cancelActiveFlightLoop(true);
+          clearPendingMask();
+
+          const next: UrlState = {
+            ...state,
+            address: nextFlight.to,
+            from: state.address,
+            t: clock.ok ? clock.t : state.t,
+            epochMs: clock.ok ? clock.epochMs : state.epochMs,
+            camera: approachStartCam,
+            cameraExplicit: true,
+          };
+          writeUrl(next);
+          void start();
           return;
         }
         activeFlight.rafId = requestAnimationFrame(tick);
@@ -1136,11 +1196,62 @@ async function init(attempt: number): Promise<AppHandle> {
         })
       : null;
 
+    // If arriving from a v2 continuous flight, smoothly decelerate from 14x into arrival framing.
+    const stagedApproach = pendingApproach;
+    pendingApproach = null;
+    if (stagedApproach) {
+      const tickApproach = (now: number): void => {
+        if (!activeApproach) return;
+        const dt = Math.min(0.05, Math.max(0, (now - activeApproach.lastAt) / 1000));
+        activeApproach.lastAt = now;
+        activeApproach.elapsedS += dt;
+        const u = Math.min(1, activeApproach.elapsedS / activeApproach.durationS);
+        const dist = approachDistance(
+          activeApproach.startDistM,
+          activeApproach.endDistM,
+          u,
+        );
+        const cam = orbitTo(
+          activeApproach.arrivalCam.yaw,
+          activeApproach.arrivalCam.pitch,
+          dist,
+          activeApproach.arrivalCam.target,
+        );
+        Object.assign(state.camera, cam);
+        hud.setCamera(state.camera);
+        hud.setFlight(`${activeApproach.drive.label} · approaching`);
+        flightFx.render(activeApproach.drive.id, Math.pow(1 - u, 1.8), now / 1000);
+
+        if (u >= 1) {
+          Object.assign(state.camera, activeApproach.arrivalCam);
+          cancelActiveFlightLoop();
+          hud.setFlight(null);
+          hud.setCamera(state.camera);
+          persist();
+          return;
+        }
+        activeApproach.rafId = requestAnimationFrame(tickApproach);
+      };
+
+      activeApproach = {
+        rafId: requestAnimationFrame(tickApproach),
+        lastAt: performance.now(),
+        elapsedS: 0,
+        durationS: stagedApproach.durationS,
+        drive: stagedApproach.drive,
+        arrivalCam: stagedApproach.arrivalCam,
+        startDistM: stagedApproach.startDistM,
+        endDistM: stagedApproach.endDistM,
+      };
+      hud.setFlight(`${stagedApproach.drive.label} · approaching`);
+      flightFx.render(stagedApproach.drive.id, 1, performance.now() / 1000);
+    }
+
     const onKey = (event: KeyboardEvent): void => {
       if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
 
       if (event.key === ' ') {
-        if (activeFlight) {
+        if (activeFlight || activeApproach) {
           event.preventDefault();
           interruptActiveFlight();
         }
@@ -1295,7 +1406,7 @@ async function init(attempt: number): Promise<AppHandle> {
 
     return {
       dispose() {
-        cancelActiveFlightLoop();
+        cancelActiveFlightLoop(pendingApproach !== null);
         window.removeEventListener('keydown', onKey);
         window.removeEventListener('ugb:device-lost', onDeviceLost);
         window.removeEventListener('popstate', onPopState);
