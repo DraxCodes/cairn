@@ -1,9 +1,11 @@
 // Unified procedural 3D phenomenon shader for v2 non-galaxy scenes:
-//   0 = nebula, 1 = black-hole, 2 = supernova, 3 = rogue-star, 4 = megastructure.
+//   0 = nebula (12 morphologies via 3D compute LUT + single-scattering ionized rim lighting)
+//   1 = black-hole (Schwarzschild curved-ray geodesic lensing + relativistic Doppler beaming + jets)
+//   2 = supernova remnant (tangled 3D LUT shock filaments + pulsar wind core)
+//   3 = rogue-star, 4 = megastructure, 5 = rogue-planet.
 //
-// Expects `noise.wgsl` (`fbm`, `fbm3`, `value_noise3`) to be prepended at compile time.
-// Scale-invariant: the phenomenon sits at world origin `(0, 0, 0)` with characteristic radius `1.0`
-// display units, and `camera_pos_radius.xyz` arrives in units of that radius.
+// Expects `noise.wgsl` (`fbm`, `fbm3`, `value_noise3`) to be prepended at compile time and
+// `noise3d-lut.wgsl` 128³ 3D volume texture bound at group(1) binding(0..1).
 
 struct PhenomenonParams {
   view_proj: mat4x4f,
@@ -18,6 +20,8 @@ struct PhenomenonParams {
 };
 
 @group(0) @binding(0) var<uniform> phenom: PhenomenonParams;
+@group(1) @binding(0) var noise_lut: texture_3d<f32>;
+@group(1) @binding(1) var noise_sampler: sampler;
 
 struct PhenomOut {
   @builtin(position) position: vec4f,
@@ -31,14 +35,24 @@ fn vs_phenomenon(@builtin(vertex_index) vertex_index: u32) -> PhenomOut {
     vec2f(-1.0, -1.0), vec2f(1.0, -1.0), vec2f(-1.0, 1.0),
     vec2f(-1.0, 1.0), vec2f(1.0, -1.0), vec2f(1.0, 1.0),
   );
-  let uv = corners[vertex_index] * 2.4;
+  let kind = i32(round(phenom.camera_right_kind.w));
+  let uv_span = select(2.4, 2.85, kind == 1);
+  let uv = corners[vertex_index] * uv_span;
   let r = phenom.camera_pos_radius.w;
-  // `view_proj` expects camera-relative coordinates (camera sits at origin of view space).
-  let center_rel = -phenom.camera_pos_radius.xyz;
-  let world_pos =
-    center_rel +
-    phenom.camera_right_kind.xyz * (uv.x * r) +
-    phenom.camera_up_subkind.xyz * (uv.y * r);
+  let right = phenom.camera_right_kind.xyz;
+  let up = phenom.camera_up_subkind.xyz;
+  let cam_dist_units = length(phenom.camera_pos_radius.xyz) / max(r, 1e-6);
+
+  var world_pos = vec3f(0.0);
+  if ((kind == 0 || kind == 2) && cam_dist_units < 1.85) {
+    // When immersed inside a nebula or supernova remnant, project onto a close camera-aligned
+    // screen plane so the camera can orbit 360° through volumetric clouds without clipping.
+    let fwd = normalize(cross(up, right));
+    world_pos = fwd * (0.25 * r) + right * (uv.x * r * 0.58) + up * (uv.y * r * 0.58);
+  } else {
+    let center_rel = -phenom.camera_pos_radius.xyz;
+    world_pos = center_rel + right * (uv.x * r) + up * (uv.y * r);
+  }
 
   var out: PhenomOut;
   out.position = phenom.view_proj * vec4f(world_pos, 1.0);
@@ -68,18 +82,150 @@ fn ign(frag_xy: vec2f) -> f32 {
   return fract(52.9829189 * fract(dot(frag_xy, vec2f(0.06711056, 0.00583715))));
 }
 
+// Filmic highlight roll-off so intense ionized rims & Doppler accretion beams stay photographic.
+fn tonemap_phenom(c: vec3f) -> vec3f {
+  let mapped = (c * (2.51 * c + vec3f(0.03))) / (c * (2.43 * c + vec3f(0.59)) + vec3f(0.14));
+  let peak = max(c.r, max(c.g, c.b));
+  return mix(c, clamp(mapped, vec3f(0.0), vec3f(1.0)), smoothstep(0.55, 1.85, peak));
+}
+
+fn sample_lut(p: vec3f, salt: f32) -> vec4f {
+  let s_off = vec3f(salt * 0.173, salt * 0.317, salt * 0.491);
+  return textureSampleLevel(noise_lut, noise_sampler, p * 0.44 + s_off, 0.0);
+}
+
+struct NebulaSample {
+  emit: f32,
+  dust: f32,
+  fil: f32,
+  wall: f32,
+};
+
+fn eval_nebula_sample(
+  p: vec3f,
+  r: f32,
+  subkind: i32,
+  cavity: f32,
+  gas_density: f32,
+  dust_density: f32,
+  noise_scale: f32,
+  warp_strength: f32,
+  time: f32,
+  salt: f32,
+  high_detail: bool,
+) -> NebulaSample {
+  let warp_t = sample_lut(p * 0.55 + vec3f(time * 0.015, 0.0, -time * 0.012), salt);
+  let warp = (warp_t.rgb - vec3f(0.5)) * (warp_strength * 0.72);
+  let q = p * (noise_scale * 0.28) + warp;
+  let lut = sample_lut(q, salt + 11.7);
+  var lut_hi = lut;
+  if (high_detail) {
+    lut_hi = sample_lut(q * 2.15 + vec3f(0.37, 0.19, 0.53), salt + 29.3);
+  }
+
+  // Packed LUT channels: r=cloud_fbm, g=worley_billow, b=ridged_fil, a=detail_turb
+  let cloud = lut.r * 0.60 + lut_hi.a * 0.40;
+  let billow = lut.g * 0.62 + lut_hi.g * 0.38;
+  let fil = lut.b * 0.55 + lut_hi.b * 0.45;
+
+  var emit = 0.0;
+  var dust = 0.0;
+  var wall = smoothstep(0.40, 0.80, billow);
+
+  if (subkind == 1) {
+    // Eagle-style Pillars of Creation: 3 tilted towering dust columns rising from a base cloud
+    let base_cloud = smoothstep(0.10, -0.55, p.y) * smoothstep(1.35, 0.45, r) * billow;
+    let tip_warp = vec2f(lut.r - 0.5, lut.a - 0.5) * 0.18;
+
+    let py0 = clamp((p.y + 0.55) / 1.28, 0.0, 1.0);
+    let d0 = length(p.xz + tip_warp - vec2f(-0.34 + py0 * 0.10, 0.10));
+    let pil0 = smoothstep(0.24 - py0 * 0.13, 0.04, d0) * smoothstep(-0.62, -0.35, p.y) * smoothstep(0.76, 0.46, p.y);
+
+    let py1 = clamp((p.y + 0.55) / 1.12, 0.0, 1.0);
+    let d1 = length(p.xz + tip_warp - vec2f(0.06 + py1 * 0.06, -0.18));
+    let pil1 = smoothstep(0.21 - py1 * 0.11, 0.03, d1) * smoothstep(-0.62, -0.35, p.y) * smoothstep(0.60, 0.34, p.y);
+
+    let py2 = clamp((p.y + 0.55) / 0.96, 0.0, 1.0);
+    let d2 = length(p.xz + tip_warp - vec2f(0.36 - py2 * 0.05, 0.16));
+    let pil2 = smoothstep(0.18 - py2 * 0.09, 0.03, d2) * smoothstep(-0.62, -0.35, p.y) * smoothstep(0.45, 0.22, p.y);
+
+    let pillars = max(pil0, max(pil1, pil2));
+    let sculpt = pillars * (0.45 + 0.85 * billow);
+    let bg_haze = smoothstep(1.62, 0.35, r) * smoothstep(0.25, 0.85, cloud) * 0.28;
+    emit = (sculpt * 1.15 + base_cloud * 0.72 + bg_haze) * gas_density;
+    dust = (sculpt * 1.45 + base_cloud * 0.55) * dust_density;
+    wall = max(wall, smoothstep(0.25, 0.72, sculpt));
+  } else if (subkind == 2 || subkind == 10) {
+    // Planetary / Cat's Eye: crisp glowing ionized shell with rim knots & subtle inner rings
+    let shell_r = clamp(cavity + 0.52, 0.55, 0.98);
+    let shell = exp(-pow((r - shell_r) / 0.16, 2.0));
+    let inner = exp(-pow((r - shell_r * 0.58) / 0.11, 2.0)) * select(0.25, 0.75, subkind == 10);
+    let knots = 0.45 + 0.85 * fil;
+    emit = (shell + inner) * knots * gas_density * 1.55;
+    dust = shell * smoothstep(0.45, 0.82, cloud) * dust_density * 0.35;
+  } else if (subkind == 3) {
+    // Bipolar Butterfly / Hourglass: pinched dark equatorial torus + twin expanding lobes
+    let rho = length(p.xz);
+    let waist_r = 0.16 + abs(p.y) * 0.62;
+    let lobe = exp(-pow(rho / waist_r - 0.52, 2.0) * 2.8) * smoothstep(0.06, 0.28, abs(p.y)) * smoothstep(1.58, 0.55, r);
+    let striation = 0.42 + 0.88 * fil;
+    let eq_torus = exp(-pow(p.y / 0.14, 2.0)) * exp(-pow((rho - 0.34) / 0.16, 2.0));
+    emit = lobe * striation * gas_density * 1.55;
+    dust = (eq_torus * 1.35 + lobe * 0.25 * lut_hi.a) * dust_density;
+  } else if (subkind == 4 || subkind == 6) {
+    // Filament (Veil) & Crab: sweeping shocked gossamer webs + turbulent synchrotron core
+    let outer_mask = smoothstep(1.64, 0.35, r) * smoothstep(cavity * 0.35, cavity + 0.32, r);
+    let web = pow(fil, 1.35) * 1.35 + smoothstep(0.48, 0.82, billow) * 0.32;
+    let core_synch = select(0.0, exp(-r * 2.4) * (0.4 + 0.6 * cloud) * 0.75, subkind == 6);
+    emit = (outer_mask * web + core_synch) * gas_density * 1.25;
+    dust = outer_mask * smoothstep(0.55, 0.88, lut_hi.a) * dust_density * 0.42;
+  } else if (subkind == 7 || subkind == 8) {
+    // Horsehead / Hand of God: sculpted dark dust silhouette carving through bright emission wall
+    let outer = smoothstep(1.62, 0.42, r);
+    let backdrop = exp(-pow((p.z + 0.15) / 0.55, 2.0)) * outer * (0.45 + 0.70 * cloud);
+    let col_r = length(p.xz - vec2f(0.05 * sin(p.y * 2.5), 0.18));
+    let trunk = smoothstep(0.32 - p.y * 0.08, 0.04, col_r) * smoothstep(-0.75, -0.25, p.y) * smoothstep(0.62, 0.18, p.y) * (0.55 + 0.65 * billow);
+    emit = (backdrop + trunk * 0.32) * gas_density * 1.35;
+    dust = (trunk * 1.65 + outer * smoothstep(0.58, 0.85, cloud) * 0.35) * dust_density;
+  } else if (subkind == 9) {
+    // Rosette: wind-blown wide inner hollow cavity encircled by sculpted Worley gas petals
+    let bowl = smoothstep(cavity + 0.12, cavity + 0.46, r) * smoothstep(1.62, 0.58, r);
+    let petals = smoothstep(0.28, 0.76, billow * 0.62 + fil * 0.38);
+    emit = bowl * petals * gas_density * 1.55;
+    dust = bowl * smoothstep(0.46, 0.82, lut.r) * dust_density * 0.85;
+  } else if (subkind == 5 || subkind == 11) {
+    // Reflection (Pleiades) & Witch Head: swept laminar striated dust veils scattering starlight
+    let outer = smoothstep(1.62, 0.32, r);
+    let veil = smoothstep(0.26, 0.74, cloud * 0.58 + fil * 0.42);
+    let drift_band = 0.55 + 0.45 * sin(p.x * 3.8 + p.y * 2.2 + lut.r * 5.0);
+    emit = outer * veil * drift_band * gas_density * 1.25;
+    dust = outer * smoothstep(0.50, 0.86, lut_hi.r) * dust_density * 0.48;
+  } else {
+    // 0 = Diffuse (Orion M42, Carina, Lagoon): crisp translucent ionized cavity + shocked walls + dark dust ribbons
+    let radial = smoothstep(1.66, 0.42, r) * smoothstep(cavity * 0.52, cavity + 0.34, r);
+    let carved = smoothstep(0.42, 0.80, billow * 0.60 + cloud * 0.40);
+    let shock_ridge = pow(fil, 1.85) * 0.68;
+    emit = (carved * 0.92 + shock_ridge) * radial * gas_density * 1.15;
+    dust = smoothstep(0.46, 0.78, cloud * 0.50 + lut_hi.a * 0.50) * radial * dust_density * 1.45;
+  }
+
+  return NebulaSample(emit, dust, fil, wall);
+}
+
 fn render_nebula(ro: vec3f, rd: vec3f, frag_xy: vec2f, opacity: f32) -> vec4f {
-  let hit = intersect_sphere(ro, rd, 1.55);
+  let hit = intersect_sphere(ro, rd, 1.70);
   if (hit.y < 0.0 || hit.x > hit.y) {
     return vec4f(0.0);
   }
   let t_start = max(0.0, hit.x);
   let t_end = hit.y;
   let cam_dist = length(ro);
-  let steps = select(select(12, 9, cam_dist > 3.5), 6, cam_dist > 10.0 || opacity < 0.25);
+  let steps = select(select(32, 22, cam_dist > 3.5), 12, cam_dist > 10.0 || opacity < 0.25);
+  let high_detail = cam_dist <= 8.0 && opacity >= 0.35;
   let dt = (t_end - t_start) / f32(steps);
   let jitter = ign(frag_xy);
 
+  let subkind = i32(round(phenom.camera_up_subkind.w));
   let time = phenom.params_a.x;
   let salt = phenom.params_a.y;
   let cavity = clamp(phenom.params_a.z, 0.05, 0.65);
@@ -88,161 +234,323 @@ fn render_nebula(ro: vec3f, rd: vec3f, frag_xy: vec2f, opacity: f32) -> vec4f {
   let noise_scale = max(1.0, phenom.params_b.y);
   let warp_strength = phenom.params_b.z;
 
+  // Gradually thin nebular emission & dust when entering deep inside (`cam_dist < 2.35 R`) so
+  // flying through the interior reveals translucent glowing curtains & Trapezium stars instead
+  // of an opaque white/pastel washout wall.
+  let exterior_t = smoothstep(0.20, 2.35, cam_dist);
+  let interior_density = mix(0.20, 1.0, exterior_t);
+  let interior_dust = mix(0.32, 1.0, exterior_t);
+
   var accum = vec3f(0.0);
   var transmit = 1.0;
 
   for (var i = 0; i < steps; i = i + 1) {
     let t = t_start + (f32(i) + jitter) * dt;
-    let p = ro + rd * t;
-    let r = length(p);
-    let radial = smoothstep(1.52, 0.35, r) * smoothstep(cavity * 0.45, cavity + 0.35, r);
-    if (radial <= 0.002) {
+    let near_fade = smoothstep(0.08, 0.72, t);
+    if (near_fade <= 0.002) {
       continue;
     }
-    let wp = p * 1.4 + vec3f(salt, salt * 0.61, salt * 0.37);
-    let warp_vec = vec3f(
-      value_noise3(wp + vec3f(time * 0.015, 0.0, 0.0)),
-      value_noise3(wp + vec3f(0.0, 3.1, 0.0) + vec3f(5.7)),
-      value_noise3(wp + vec3f(0.0, 0.0, 7.3) + vec3f(11.3)),
-    ) - vec3f(0.5);
-    let q = p * noise_scale + warp_vec * warp_strength;
-    let d_raw = fbm3(q, salt + 1.9);
-    let density = max(0.0, d_raw - 0.24) * radial * gas_density * 1.8;
+    let p = ro + rd * t;
+    let r = length(p);
 
-    if (density > 0.002) {
-      let col_t = clamp((r - cavity) / max(0.25, 1.3 - cavity), 0.0, 1.0);
-      let emit_col = select(
+    let s = eval_nebula_sample(
+      p, r, subkind, cavity, gas_density, dust_density,
+      noise_scale, warp_strength, time, salt, high_detail,
+    );
+
+    if (s.emit > 0.004 || s.dust > 0.004) {
+      let col_t = clamp((r - cavity) / max(0.28, 1.32 - cavity), 0.0, 1.0);
+      let base_col = select(
         mix(phenom.color_b.rgb, phenom.color_c.rgb, (col_t - 0.5) * 2.0),
         mix(phenom.color_a.rgb, phenom.color_b.rgb, col_t * 2.0),
         col_t < 0.5,
       );
-      var dust = 0.0;
-      if (dust_density > 0.01) {
-        dust = clamp(fbm3_2(q * 1.9, salt + 21.0) * dust_density * 0.35, 0.0, 0.65);
+
+      // Single directional ionizing-light scatter + photoevaporative rim edge highlight
+      var shadow_t = 0.72;
+      var rim_boost = 0.0;
+      if (high_detail && (s.emit > 0.025 || s.dust > 0.04)) {
+        let light_dir = select(
+          select(vec3f(0.0, 1.0, 0.0), -p / max(r, 1e-4), r > 0.05),
+          normalize(vec3f(0.14, 0.96, 0.22)),
+          subkind == 1,
+        );
+        let lp = p + light_dir * 0.16;
+        let sl = eval_nebula_sample(
+          lp, length(lp), subkind, cavity, gas_density, dust_density,
+          noise_scale, warp_strength, time, salt, false,
+        );
+        shadow_t = exp(-(sl.emit * 0.50 + sl.dust * 1.55));
+        rim_boost = clamp((s.emit + s.dust * 0.5 - sl.emit - sl.dust * 0.5) * 1.55, 0.0, 0.95);
       }
-      let step_alpha = 1.0 - exp(-density * dt * 2.1);
-      accum = accum + transmit * emit_col * step_alpha * (1.0 - dust * 0.5);
-      transmit = transmit * exp(-(density + dust * density) * dt * 1.15);
-      if (transmit < 0.02) {
+
+      // Dust absorbs emitted gas strongly (`exp(-s.dust)`), carving crisp dark structural lanes.
+      let dust_screen = exp(-s.dust * 0.85 * interior_dust);
+      let ionized_rim = mix(phenom.color_a.rgb, vec3f(0.95, 0.98, 1.0), 0.28) * (rim_boost + pow(s.fil, 1.6) * 0.28) * shadow_t;
+      let scatter_col = (base_col * (0.28 + 0.95 * shadow_t) + ionized_rim * 0.90) * dust_screen;
+
+      let sigma_e = s.emit * 1.15 * interior_density * near_fade;
+      let sigma_d = s.dust * 1.95 * interior_dust * near_fade;
+      let step_ext = sigma_e * 0.65 + sigma_d;
+      let step_a = 1.0 - exp(-sigma_e * dt);
+      accum = accum + transmit * scatter_col * step_a;
+      transmit = transmit * exp(-step_ext * dt);
+      if (transmit < 0.015) {
         break;
       }
     }
   }
 
-  let core_glow = exp(-dot(ro - rd * dot(ro, rd), ro - rd * dot(ro, rd)) * 5.0) * 0.45;
-  accum = accum + phenom.color_a.rgb * core_glow * transmit;
-  let alpha = clamp(1.0 - transmit + core_glow * 0.6, 0.0, 1.0);
-  return vec4f(accum, alpha);
+  // Forward-only cavity glow: fades out cleanly once inside so the center never blows out white.
+  let t_core = max(0.0, -dot(ro, rd));
+  let core_dist = length(ro + rd * t_core);
+  let is_planetary = subkind == 2 || subkind == 10;
+  let core_sharpness = select(7.5, 22.0, is_planetary);
+  let core_fade = smoothstep(0.45, 2.0, cam_dist);
+  let core_glow = exp(-core_dist * core_dist * core_sharpness) * select(0.16, 0.70, is_planetary) * core_fade;
+  accum = (accum + phenom.color_a.rgb * core_glow * transmit) * mix(0.68, 1.0, exterior_t);
+
+  let alpha = min(clamp(1.0 - transmit + core_glow * 0.35, 0.0, 1.0), mix(0.62, 1.0, exterior_t));
+  return vec4f(tonemap_phenom(accum), alpha);
+}
+
+// Evaluate one equatorial crossing of the black-hole accretion disc at `hit_p`.
+fn sample_accretion_crossing(
+  hit_p: vec3f,
+  ray_dir: vec3f,
+  r_s: f32,
+  r_in: f32,
+  r_out: f32,
+  subkind: i32,
+  spin: f32,
+  accretion_opacity: f32,
+  time: f32,
+  salt: f32,
+) -> vec4f {
+  let rad = length(hit_p.xz);
+  if (rad < r_in || rad > r_out) {
+    return vec4f(0.0);
+  }
+
+  let theta = atan2(hit_p.z, hit_p.x);
+  // Differentially sheared Keplerian plasma streamlines
+  let omega_shear = 4.2 / sqrt(max(rad, r_in));
+  let spin_rate = 0.45 + 0.50 * spin;
+  let ang = theta + omega_shear - time * spin_rate * 0.52;
+  let swirl_p = vec3f(
+    cos(ang) * (rad * 0.44),
+    rad * 0.58 - time * 0.04,
+    sin(ang) * (rad * 0.44),
+  );
+  let lut = sample_lut(swirl_p * 1.45, salt + 3.1);
+  let lut_fine = sample_lut(swirl_p * 3.1 + vec3f(0.23, 0.41, 0.17), salt + 17.9);
+
+  let concentric = 0.42 + 0.58 * sin(rad * 28.0 + lut.r * 5.2 - time * 1.15);
+  var spiral_fil = smoothstep(0.24, 0.82, mix(lut.b, lut.r, 0.38) * 0.65 + lut_fine.b * 0.35);
+  spiral_fil = pow(spiral_fil, 1.25);
+  var radial_env = smoothstep(r_in, r_in + 0.11, rad) * smoothstep(r_out, r_out * 0.42, rad);
+
+  if (subkind == 2) {
+    // Sgr A*: dimmer, more turbulent patchy magnetized plasma torus
+    spiral_fil = smoothstep(0.30, 0.84, lut.g * 0.55 + lut_fine.b * 0.45);
+  } else if (subkind == 3) {
+    // Tidal disruption: asymmetric eccentric spiral tail
+    let ecc = 0.65 + 0.45 * cos(theta - 0.9 - rad * 1.6);
+    radial_env = radial_env * ecc;
+  }
+
+  // Relativistic Doppler beaming (approaching plasma beams brighter & shifts hotter blue-white;
+  // receding side dims and shifts deeper red-amber) + inner gravitational redshift near ISCO.
+  let tangent = normalize(vec3f(-hit_p.z, 0.0, hit_p.x));
+  let beta = clamp(0.48 / sqrt(max(rad / r_in, 1.0)), 0.0, 0.62);
+  let doppler = clamp(1.0 + beta * dot(-ray_dir, tangent), 0.38, 2.25);
+  let beaming = pow(doppler, 2.35);
+  let grav_red = sqrt(clamp(1.0 - r_s / max(rad, r_s * 1.05), 0.06, 1.0));
+
+  let rad_t = clamp((rad - r_in) / max(0.2, r_out - r_in), 0.0, 1.0);
+  var tint = mix(phenom.color_a.rgb, phenom.color_b.rgb, pow(rad_t, 0.72));
+  // Approaching side blue/white hot shift; receding side amber-red shift
+  let approach_t = clamp((doppler - 1.0) * 1.1, 0.0, 1.0);
+  let recede_t = clamp((1.0 - doppler) * 1.4, 0.0, 1.0);
+  tint = mix(tint, vec3f(0.88, 0.95, 1.0), approach_t * 0.42);
+  tint = mix(tint, vec3f(0.82, 0.22, 0.06), recede_t * 0.48);
+
+  let style_boost = select(1.15, 1.45, subkind == 1);
+  let intensity = radial_env * (0.28 + 1.05 * spiral_fil * concentric) * beaming * grav_red * accretion_opacity * style_boost;
+  let alpha = clamp(radial_env * (0.22 + 0.78 * spiral_fil) * accretion_opacity, 0.0, 0.90);
+  return vec4f(tint * intensity, alpha);
 }
 
 fn render_black_hole(ro: vec3f, rd: vec3f) -> vec4f {
+  let subkind = i32(round(phenom.camera_up_subkind.w));
   let time = phenom.params_a.x;
   let salt = phenom.params_a.y;
+  let spin = clamp(phenom.params_a.z, 0.0, 0.999);
   let accretion_opacity = phenom.params_a.w;
   let jet_strength = phenom.params_b.x;
   let inc = phenom.params_b.y;
-  let disk_r = max(1.1, phenom.params_b.z * 0.28);
+  let disk_r = clamp(phenom.params_b.z * 0.28, 1.35, 2.25);
 
   let ro_t = rotate_tilt_x(ro, -inc);
   let rd_t = normalize(rotate_tilt_x(rd, -inc));
 
-  let bh_hit = intersect_sphere(ro_t, rd_t, 0.30);
-  let has_horizon = bh_hit.x > 0.0 && bh_hit.x <= bh_hit.y;
+  let r_s = 0.24;
+  let r_ph = 0.36;
+  let r_in = 0.42;
 
-  // Impact parameter for gravitational lensing photon ring & halo
-  let closest_p = ro_t - rd_t * dot(ro_t, rd_t);
-  let impact = length(closest_p);
-  let photon_ring = exp(-pow((impact - 0.335) / 0.032, 2.0)) * 1.45;
-  let lensing_halo = exp(-max(0.0, impact - 0.30) * 4.5) * 0.35;
+  // Advance ray onto the strong-gravity bounding sphere if camera is far out
+  var p = ro_t;
+  let r0 = length(p);
+  if (r0 > 4.2) {
+    let outer = intersect_sphere(ro_t, rd_t, 4.18);
+    if (outer.x > outer.y || outer.y < 0.0) {
+      return vec4f(0.0);
+    }
+    p = ro_t + rd_t * max(0.0, outer.x);
+  }
+  var v = rd_t;
 
-  // Accretion disc in local XZ plane (y = 0)
-  var disk_col = vec3f(0.0);
-  var disk_alpha = 0.0;
-  if (abs(rd_t.y) > 1e-4) {
-    let t_plane = -ro_t.y / rd_t.y;
-    if (t_plane > 0.0 && (!has_horizon || t_plane < bh_hit.x)) {
-      let p = ro_t + rd_t * t_plane;
-      let r = length(p.xz);
-      if (r > 0.36 && r < disk_r) {
-        let theta = atan2(p.z, p.x);
-        let swirl = theta + 3.2 / max(r, 0.38) - time * 0.55;
-        let bands = 0.45 + 0.55 * sin(r * 22.0 - time * 1.4 + fbm(vec2f(cos(swirl), sin(swirl)) * 3.0, salt) * 4.0);
-        let radial_env = smoothstep(0.36, 0.48, r) * smoothstep(disk_r, disk_r * 0.42, r);
-        let tangent = normalize(vec3f(-p.z, 0.0, p.x));
-        let doppler = 1.0 + 0.42 * dot(-rd_t, tangent);
-        let radial_mix = clamp((r - 0.38) / max(0.2, disk_r - 0.38), 0.0, 1.0);
-        let tint = mix(phenom.color_a.rgb, phenom.color_b.rgb, radial_mix);
-        let intensity = radial_env * bands * doppler * accretion_opacity;
-        disk_col = tint * intensity;
-        disk_alpha = clamp(intensity * 0.9, 0.0, 0.96);
+  var accum = vec3f(0.0);
+  var transmit = 1.0;
+  var captured = false;
+  var min_r = length(p);
+  var min_v = v;
+  var jet_accum = vec3f(0.0);
+
+  // Curved-ray Schwarzschild geodesic integration: deflects null rays around mass -> creates
+  // upper/lower warped lensed images of the back of the accretion disc + Einstein photon ring.
+  for (var step = 0; step < 56; step = step + 1) {
+    let r = length(p);
+    if (r < r_s) {
+      captured = true;
+      break;
+    }
+    if (r > 4.35 && dot(p, v) > 0.0) {
+      break;
+    }
+    if (r < min_r) {
+      min_r = r;
+      min_v = v;
+    }
+
+    let ds = clamp(r * 0.082, 0.014, 0.26);
+    let h = cross(p, v);
+    let h2 = dot(h, h);
+    let accel = -1.5 * r_s * h2 / pow(max(r, 0.1), 5.0);
+    let next_v = normalize(v + p * (accel * ds));
+    let next_p = p + (v + next_v) * (0.5 * ds);
+
+    // Crossed equatorial plane y = 0 -> primary front disc OR gravitationally lensed rear arch!
+    if ((p.y * next_p.y <= 0.0) && (abs(next_p.y - p.y) > 1e-6)) {
+      let t_cross = abs(p.y) / (abs(p.y) + abs(next_p.y));
+      let hit_p = mix(p, next_p, t_cross);
+      let d_sample = sample_accretion_crossing(
+        hit_p, next_v, r_s, r_in, disk_r, subkind, spin, accretion_opacity, time, salt,
+      );
+      if (d_sample.a > 0.001) {
+        accum = accum + transmit * d_sample.rgb * d_sample.a;
+        transmit = transmit * (1.0 - d_sample.a);
+        if (transmit < 0.015) {
+          break;
+        }
       }
     }
+
+    // Relativistic collimated polar jets along local ±Y
+    if (jet_strength > 0.02 && abs(p.y) > 0.24 && abs(p.y) < 3.4) {
+      let jet_axis = abs(p.y);
+      let cone_w = 0.045 + jet_axis * 0.065;
+      let j_rho = length(p.xz);
+      if (j_rho < cone_w * 3.5) {
+        let env = exp(-(j_rho * j_rho) / (cone_w * cone_w)) * smoothstep(0.24, 0.55, jet_axis) * exp(-jet_axis * 0.68);
+        let j_lut = sample_lut(vec3f(p.xz * 2.4, p.y * 0.7 - sign(p.y) * time * 1.4), salt + 41.2);
+        let hel = 0.45 + 0.85 * j_lut.b;
+        let j_col = mix(phenom.color_a.rgb, vec3f(0.45, 0.78, 1.0), 0.72) * env * hel * jet_strength * 1.65;
+        jet_accum = jet_accum + transmit * j_col * ds;
+      }
+    }
+
+    p = next_p;
+    v = next_v;
   }
 
-  // Relativistic polar jets along local Y axis
-  let jet_r = length(closest_p.xz);
-  let jet_z = abs(closest_p.y);
-  let jet = jet_strength * exp(-jet_r * jet_r * 160.0) * smoothstep(0.25, 0.55, jet_z) * exp(-jet_z * 1.1);
-  let jet_col = mix(phenom.color_a.rgb, vec3f(0.55, 0.78, 1.0), 0.6) * jet;
-
-  if (has_horizon) {
-    // Horizon blocks background unless the front accretion disc lies in front of it
-    let rgb = disk_col + jet_col * 0.45 + phenom.color_a.rgb * photon_ring * 0.4;
-    return vec4f(rgb, 1.0);
+  // Relativistic photon ring (Einstein sphere grazing `r_ph`) + soft gravitational lensing halo
+  if (!captured) {
+    let photon_ring = exp(-pow((min_r - r_ph) / 0.028, 2.0)) * 1.65;
+    let secondary_halo = exp(-max(0.0, min_r - r_ph) * 4.8) * 0.24;
+    let ring_col = mix(phenom.color_a.rgb, vec3f(1.0, 0.96, 0.90), 0.45);
+    accum = accum + transmit * (ring_col * photon_ring + mix(phenom.color_a.rgb, phenom.color_b.rgb, 0.4) * secondary_halo) * clamp(accretion_opacity, 0.2, 1.5);
   }
+  accum = accum + jet_accum;
 
-  let halo_col = mix(phenom.color_a.rgb, phenom.color_b.rgb, 0.35) * (photon_ring + lensing_halo);
-  let total = disk_col + halo_col + jet_col;
-  let alpha = clamp(max(disk_alpha, clamp(photon_ring + lensing_halo + jet, 0.0, 1.0)), 0.0, 1.0);
-  return vec4f(total, alpha);
+  let final_rgb = tonemap_phenom(accum);
+  if (captured) {
+    // Event horizon silhouette occludes background stars behind it while preserving front plasma
+    return vec4f(final_rgb, 1.0);
+  }
+  let alpha = clamp(max(1.0 - transmit, clamp(length(final_rgb) * 1.15, 0.0, 1.0)), 0.0, 1.0);
+  return vec4f(final_rgb, alpha);
 }
 
 fn render_supernova(ro: vec3f, rd: vec3f, frag_xy: vec2f, opacity: f32) -> vec4f {
-  let hit = intersect_sphere(ro, rd, 1.55);
+  let hit = intersect_sphere(ro, rd, 1.65);
   if (hit.y < 0.0 || hit.x > hit.y) {
     return vec4f(0.0);
   }
   let t_start = max(0.0, hit.x);
   let t_end = hit.y;
   let cam_dist = length(ro);
-  let steps = select(18, 12, cam_dist > 5.0 || opacity < 0.25);
+  let steps = select(32, 16, cam_dist > 5.0 || opacity < 0.25);
   let dt = (t_end - t_start) / f32(steps);
   let jitter = ign(frag_xy);
   let time = phenom.params_a.x;
   let salt = phenom.params_a.y;
   let phase = clamp(phenom.params_a.z, 0.1, 0.95);
-  let shell_r = 0.55 + phase * 0.65;
+  let shell_r = 0.56 + phase * 0.62;
+  let exterior_t = smoothstep(0.25, 2.35, cam_dist);
+  let interior_density = mix(0.24, 1.0, exterior_t);
 
   var accum = vec3f(0.0);
   var transmit = 1.0;
 
   for (var i = 0; i < steps; i = i + 1) {
     let t = t_start + (f32(i) + jitter) * dt;
+    let near_fade = smoothstep(0.08, 0.72, t);
+    if (near_fade <= 0.002) {
+      continue;
+    }
     let p = ro + rd * t;
     let r = length(p);
     let shell_dist = abs(r - shell_r);
-    let shell_env = exp(-(shell_dist * shell_dist) / 0.09);
+    let inner_shock = abs(r - shell_r * 0.62);
+    let shell_env = exp(-(shell_dist * shell_dist) / 0.08) + exp(-(inner_shock * inner_shock) / 0.05) * 0.55;
     if (shell_env < 0.008) {
       continue;
     }
-    let fil = fbm3(p * 3.2 + vec3f(time * 0.03), salt);
-    let density = shell_env * smoothstep(0.26, 0.76, fil) * 1.65;
+
+    let lut = sample_lut(p * 0.95 + vec3f(time * 0.025), salt);
+    let lut_hi = sample_lut(p * 2.1 - vec3f(time * 0.015), salt + 19.4);
+    let tendril = pow(smoothstep(0.24, 0.86, lut.b * 0.58 + lut_hi.b * 0.42), 1.65);
+    let billow = smoothstep(0.42, 0.82, lut.g);
+    let density = shell_env * (tendril * 0.92 + billow * 0.16) * interior_density * near_fade;
+
     if (density > 0.005) {
-      let col = mix(phenom.color_a.rgb, phenom.color_b.rgb, clamp(r / 1.3, 0.0, 1.0));
-      let a = 1.0 - exp(-density * dt * 2.2);
-      accum = accum + transmit * col * a;
-      transmit = transmit * exp(-density * dt * 1.2);
+      let col = mix(phenom.color_a.rgb, phenom.color_b.rgb, clamp(r / 1.28, 0.0, 1.0));
+      let a = 1.0 - exp(-density * dt * 1.45);
+      accum = accum + transmit * col * a * (0.65 + 0.85 * tendril);
+      transmit = transmit * exp(-density * dt * 0.95);
       if (transmit < 0.02) {
         break;
       }
     }
   }
 
-  let impact = length(ro - rd * dot(ro, rd));
-  let pulsar = exp(-impact * impact * 45.0) * 1.6 + exp(-impact * 6.0) * 0.45;
+  let t_core = max(0.0, -dot(ro, rd));
+  let impact = length(ro + rd * t_core);
+  let pulsar = exp(-impact * impact * 45.0) * 1.65 + exp(-impact * 6.0) * 0.45 * smoothstep(0.40, 1.8, cam_dist);
   accum = accum + phenom.color_a.rgb * pulsar * transmit;
-  let alpha = clamp(1.0 - transmit + pulsar * 0.7, 0.0, 1.0);
-  return vec4f(accum, alpha);
+  let alpha = min(clamp(1.0 - transmit + pulsar * 0.7, 0.0, 1.0), mix(0.65, 1.0, exterior_t));
+  return vec4f(tonemap_phenom(accum), alpha);
 }
 
 fn render_rogue_star(ro: vec3f, rd: vec3f) -> vec4f {
@@ -355,7 +663,6 @@ fn render_megastructure(ro: vec3f, rd: vec3f) -> vec4f {
     // Dyson Sphere with cutaway revealing the central star
     let shell_hit = intersect_sphere(ro, rd, 0.88);
     var col = vec3f(0.0);
-    var alpha = 0.0;
     if (shell_hit.x > 0.0 && shell_hit.x <= shell_hit.y) {
       let p = ro + rd * shell_hit.x;
       let cutaway = p.z > 0.32 && p.y > -0.25;

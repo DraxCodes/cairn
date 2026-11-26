@@ -160,6 +160,8 @@ export interface GalaxyStar {
   readonly home: boolean;
   /** True for decorative interior/cluster stars that are drawn visually but excluded from cursor picking. */
   readonly ambient?: boolean;
+  /** True for Layer 1 catalog / Layer 2 authored landmarks (prioritized in picking). */
+  readonly landmark?: boolean;
 }
 
 export interface Galaxy {

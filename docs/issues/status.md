@@ -1,3 +1,45 @@
+# Status — Cairn v2 (Infinite Hybrid Universe) & Historical Layer 3/4 Log
+
+Updated: 2026-11-26 (Update 15)
+Name: **Cairn** (ADR-0016). Licence: MIT (ADR-0017). GitHub: `DraxCodes/cairn`.
+Branch: `agent/antigravity-v2-skeleton` (branched from `0cd4121` on `main`, HEAD `bb157e4` + uncommitted Phase 1 & Phase 2 work).
+Working tree note: pre-existing local modifications in `opencode.json` and `package-lock.json` are intentionally left untouched.
+
+**The owner's dashboard is `public/status.html`, linked from the HUD ("status ↗").** It is a
+one-screen summary; its structure is checked by `src/status-page.test.ts`.
+
+## Current v2 Status (2026-11-26, `agent/antigravity-v2-skeleton`)
+
+### Completed v2 Foundations (M1–M8) & Phase 1–2 Passes (uncommitted on `bb157e4`)
+- **v2 spatial grid & taxonomy (`M1`–`T1`):** Infinite `O(1)` 3D cell grid (`v2/cx.cy.cz.slot.sector.node`, `4 Mpc` local cells + `32 Mpc` super-cell heroes), linear-RGB `GalaxyRecipe`s, and `v2/0.0.0.0` (Milky Way) + `v2/0.0.0.0.0.0` (Sol) boot target.
+- **Hybrid galaxy body & dense multi-galaxy sky (`M2`–`T2`):** Continuous procedural WGSL galaxy body (`src/gpu/galaxy-body.wgsl`) behind 60k morphology-matched discrete nodes (`src/universe/v2/galaxy-population.ts`), plus hundreds of addressable sky galaxies (`src/render/v2-field-scene.ts`).
+- **3D phenomena, click-to-visit & extensible drives (`M3`–`M4b`):** Volumetric nebulae, black holes, supernovae, rogue stars/planets, and 5 megastructure subkinds (`src/gpu/phenomenon.wgsl`, `src/render/v2-phenomenon-scene.ts`), extensible `TravelDrive` registry (`src/universe/v2/drives.ts`), and interruptible 3D flight (`src/universe/v2/flight.ts`) with `<Space>`/`Stop` mid-flight grid rebase.
+- **Visitable galaxy nodes, differential rotation & nebula interiors (`M5`–`M6`):** Screen-space picking over all 60k nodes (`src/render/galaxy-pick.ts`), differential galactic rotation synced across GPU/CPU (`src/universe/v2/galaxy-motion.ts`), and star-forming nebula interiors with depth-7 addressable POIs (`src/universe/v2/nebula-interior.ts`).
+- **Phase 1 perf optimization & diagnostics (`M7`, `bb157e4`):** 64×36 picking grid (`0.012 ms` warm pick), cell-cached v2 sky (`~165 FPS` flight, `0.193 ms` galaxy HDR pass on RDNA 3), GPU timestamp queries, and extensible Diagnostics Panel backed by IndexedDB (`cairn-diagnostics-v1`) + disk archive (`.diagnostics/reports/`).
+- **ADR-0025 & repo cleanup (`M8`):** Locked in the three-layer architecture (`Layer 2 → Layer 1 → Layer 0`), authored `docs/adr/0025-hybrid-catalog-regions-and-portable-world-store.md`, `docs/authoring-regions-and-canons.md`, `docs/README.md`, and cleaned `.scratch/` clutter (preserving `.scratch/runs/` and `.scratch/user-references/`).
+- **Phase 1 — Catalogs, Persistence, Cosmic Regions, Territories & Time Speed (Done, uncommitted):** Pure `(l, b, d)` / `(RA, Dec, d)` coordinate transform + `public/catalog/` manifest & chunks; zero-regret `WorldRepository` (`node:sqlite` default, Postgres-portable DDL, `server/world-api.mjs`, `vite-plugin-world.mjs`, `server/serve.mjs`, `IndexedDbWorldStore` fallback); `CosmicRegion`, `templateId` inheritance, `Civilization` `sphere` + `disc-wedge` territories, `ArchetypeRegistry`, `connections`/`networks`, dynamic star buffer headroom, and HUD Time Speed (`Pause`, `1×`, `1h/s`, `1d/s`, `1wk/s`, `1mo/s`, `1yr/s`).
+- **Phase 2A & 2B + UX/3D Polish (Done, uncommitted):**
+  - Startup compute-baked `128³` periodic 3D Perlin/Worley/ridged noise LUT (`src/gpu/noise3d-lut.wgsl`), all 12 `subkind` nebula morphologies wired in `src/gpu/phenomenon.wgsl`, and gravitationally lensed black holes with Doppler beaming.
+  - Star/nebula macro differential rotation & local-cluster stabilization (`galaxy-motion.ts`, `v2-phenomenon-scene.ts`), nebula frustum/budget anti-flicker, live `ApproachSystem` on Slipstream arrival into Sol, Local Bubble (`550 ly`) Sol-neighborhood clearance without a macro blank hole, sharp Sol-orbit 3D stars, feathered external galaxy silhouettes & far dust lanes (`galaxy-body.wgsl`), and a **true 3D volumetric Milky Way gas/star-cloud + bimodal dark Great Rift raymarch** (`src/gpu/sky-dust.wgsl`, `stage0.wgsl`, `galaxy.wgsl`) locked in 3D parallax with stars.
+  - Collapsible HUD (`#hud-toggle` / `H`) and **`Ctrl+click` canvas travel gating** (`src/main.ts`, `index.html`).
+
+### Active Roadmap (Next Focus → Long-Term)
+1. **Solar System Richness & Orbital Mechanics (Next up — `P2C-Sol`):**
+   - Replace circular coplanar orbits (`src/universe/authored/sol.ts`, `src/universe/system.ts`, `src/render/system-scene.ts`, `src/gpu/scene.wgsl`) with 3D inclined & eccentric Keplerian orbits (real J2000 elements for Sol + procedural variation).
+   - Add planetary moons (Moon, Phobos/Deimos, Galilean moons, Saturnian/Uranian/Neptunian moons, Charon + procedural moons), **planet/moon selection & dedicated zoom-in focus framing**, **Main Asteroid Belt + Kuiper Belt**, **planetary ring systems** (Saturn prominent + subtle outer-giant rings), **dwarf planets** (Ceres, Pluto-Charon, Haumea, Makemake, Eris), and comets / Trojans.
+   - Ask owner whether to checkpoint-commit the completed Phase 1 + Phase 2 work before editing Solar System code.
+2. **Deferred Polish:** Smooth remaining UI & flight-mode transition/arrival ergonomics.
+3. **Phase 3 — Long-Term Expansion:**
+   - Larger HYG/Gaia/OpenNGC catalog chunks, multi-canon `CosmicRegion`s (`sphere`/`disc-wedge` territory rendering + conduits/gate networks), `renderAsset` support (planets/rings/atmospheres, instanced `.glb`, SDFs, spline corridors), optional `PostgresWorldRepository` (`DATABASE_URL`), and GPU compute star culling / Web Worker generation.
+
+See `docs/authoring-regions-and-canons.md` and `docs/notes/persistence-catalogs-and-authored-worlds.md` for full specifications.
+
+---
+
+## Historical V1 Baseline (main, pre-v2)
+
+> Retained verbatim below as the historical record for Layer 0–4 work on `main` (`0cd4121`).
+
 # Status — Layer 3: star field and galaxy
 
 Updated: 2026-11-25

@@ -25,7 +25,10 @@ struct Galaxy {
 };
 
 @group(0) @binding(0) var<uniform> galaxy: Galaxy;
-@group(1) @binding(0) var galaxy_hdr: texture_2d<f32>;
+@group(1) @binding(0) var<uniform> sky_params: SkyParams;
+@group(2) @binding(0) var noise_lut: texture_3d<f32>;
+@group(2) @binding(1) var noise_sampler: sampler;
+@group(3) @binding(0) var galaxy_hdr: texture_2d<f32>;
 
 struct StarOut {
   @builtin(position) position: vec4f,
@@ -88,9 +91,35 @@ fn vs_star(
     + galaxy.camera_up.xyz * corner.y * scaled_radius;
 
   var out: StarOut;
-  out.position = galaxy.view_proj * vec4f(world, 1.0);
-  out.color = color;
+  let clip_pos = galaxy.view_proj * vec4f(world, 1.0);
+  out.position = clip_pos;
   out.uv = corner;
+
+  // Attenuate distant Milky Way stars behind the in-galaxy molecular dust band (`sky-dust.wgsl`),
+  // while leaving nearby foreground stars (`< ~400 ly`) unextinguished in front of the Great Rift.
+  var star_color = color;
+  let center_len = length(rotated_center);
+  if (
+    sky_params.cam_forward.w > 0.001 &&
+    center_len > 1e-9 &&
+    clip_pos.w > 0.0 &&
+    abs(clip_pos.x) <= clip_pos.w * 1.25 &&
+    abs(clip_pos.y) <= clip_pos.w * 1.25
+  ) {
+    let max_dist_gal = select(10.0, center_len / disc_r, disc_r > 0.0);
+    let local_bubble = smoothstep(0.005, 0.025, max_dist_gal);
+    if (local_bubble > 0.001) {
+      let trans = eval_milky_way_dust_trans(
+        rotated_center / center_len,
+        max_dist_gal,
+        sky_params,
+        noise_lut,
+        noise_sampler,
+      );
+      star_color = vec4f(color.rgb * mix(vec3f(1.0), trans, local_bubble), color.a);
+    }
+  }
+  out.color = star_color;
   return out;
 }
 
@@ -148,12 +177,13 @@ fn fs_composite(@builtin(position) frag: vec4f) -> @location(0) vec4f {
     return vec4f(0.0, 0.0, 0.0, 0.0);
   }
 
+  let sprite = clamp(galaxy.frame_info.x, 0.0, 1.0);
   // Galaxy-only soft-shoulder HDR tone curve:
   // - Exact linear identity below `knee` (lanes, faint stars, and boot dust band untouched).
-  // - C¹-continuous rational roll-off above `knee` toward `ceil_lum`, grading the nucleus without
-  //   a flat white plateau while leaving headroom for the home star above the field.
+  // - At `resolve == 0`, matches the pinned Layer 2 baseline bit-for-bit (`ceil_lum = 0.79`, `peak = 0.93`).
+  // - At resolved scales, lifts photographic headroom slightly while rolling bulge highlights to warm ivory.
   let knee = 0.38;
-  let ceil_lum = 0.79;
+  let ceil_lum = mix(0.79, 0.86, sprite);
   var mapped_lum = lum;
   if (lum > knee) {
     let excess = lum - knee;
@@ -165,20 +195,24 @@ fn fs_composite(@builtin(position) frag: vec4f) -> @location(0) vec4f {
 
   // Photographic warm-ivory highlight roll-off in the core only: avoids harsh per-channel
   // orange-to-yellow clipping while preserving arm/lane hue separation in mid-tones.
-  let desat = smoothstep(0.75, 4.5, lum) * 0.55;
-  let warm_core = vec3f(1.0, 0.94, 0.82) * mapped_lum;
+  let desat_lo = mix(0.75, 0.45, sprite);
+  let desat_hi = mix(4.5, 2.8, sprite);
+  let desat_max = mix(0.55, 0.72, sprite);
+  let desat = smoothstep(desat_lo, desat_hi, lum) * desat_max;
+  let warm_core = mix(vec3f(1.0, 0.94, 0.82), vec3f(1.0, 0.96, 0.90), sprite) * mapped_lum;
   color = mix(color, warm_core, desat);
 
   // Keep every RGB channel below 8-bit saturation so no bright star/core pixel clips flat.
+  let peak_cap = mix(0.93, 0.96, sprite);
   let peak = max(color.r, max(color.g, color.b));
-  if (peak > 0.93) {
-    color = color * (0.93 / peak);
+  if (peak > peak_cap) {
+    color = color * (peak_cap / peak);
   }
 
   // Premultiplied-alpha optical depth gated by the sprite's resolve: at resolve 0 or in dark
   // lanes, alpha is 0 (pure additive over sky); in the dense luminous core once the field is
   // resolved, background infinity stars are occluded behind the bulge so they never poke clipped
   // 1 px pinpricks through it.
-  let core_alpha = smoothstep(0.08, 0.48, mapped_lum) * galaxy.frame_info.x;
+  let core_alpha = smoothstep(0.08, 0.48, mapped_lum) * sprite;
   return vec4f(color, core_alpha);
 }

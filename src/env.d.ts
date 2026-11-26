@@ -125,6 +125,23 @@ interface UniverseDebug {
   readonly compass: readonly UniverseCompassRow[];
   /** Browser history depth, so a capture can prove a framing write did not grow it. */
   readonly historyLength: number;
+  readonly timeScale: number;
+  setTimeScale(scale: number): void;
+  readonly catalog: {
+    readonly intergalacticCount: number;
+    readonly galaxyCount: number;
+    readonly nodeCount: number;
+    readonly loadedGalaxies: readonly string[];
+    readonly intergalactic: ReadonlyArray<{ readonly address: string; readonly name: string }>;
+    readonly milkyWayLandmarks: ReadonlyArray<{ readonly address: string; readonly name: string; readonly kind: string }>;
+  };
+  readonly world: {
+    readonly status: import('./universe/persistence').WorldStoreStatus | null;
+    readonly regions: readonly import('./universe/persistence').CosmicRegion[];
+    readonly civilizations: readonly import('./universe/persistence').CivilizationRecord[];
+    readonly connections: readonly import('./universe/persistence').ConnectionRecord[];
+    readonly networks: readonly import('./universe/persistence').NetworkWithMembers[];
+  };
 }
 
 interface Window {

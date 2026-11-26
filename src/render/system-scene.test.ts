@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { parseAddressOrThrow } from '../frame/address';
 import {
+  APPROACH_SYSTEM_MAX_DIST_M,
   NEAR_UNITS,
   STAR_CORE_RADIUS,
   STAR_DISPLAY_RADIUS,
   STAR_MIN_PX,
   buildSceneFrame,
+  computeApproachSystemLod,
   defaultSystemCamera,
   displayScaleM,
   hueToRgb,
@@ -278,5 +280,22 @@ describe('presentation constants', () => {
           expect(b, `${planet.class} ${planet.name}`).toBeLessThanOrEqual(g + 0.06);
       }
     }
+  });
+
+  it('computes monotonic smooth approach LOD across the system reveal band', () => {
+    const scaleM = 30.07 * AU_M;
+    expect(APPROACH_SYSTEM_MAX_DIST_M).toBeGreaterThan(scaleM * 400);
+    expect(computeApproachSystemLod(0, scaleM)).toBe(0);
+    expect(computeApproachSystemLod(scaleM * 15, scaleM)).toBe(0);
+    expect(computeApproachSystemLod(scaleM * 400, scaleM)).toBe(1);
+    expect(computeApproachSystemLod(scaleM * 5000, scaleM)).toBe(1);
+
+    const low = computeApproachSystemLod(scaleM * 25, scaleM);
+    const mid = computeApproachSystemLod(scaleM * 80, scaleM);
+    const high = computeApproachSystemLod(scaleM * 220, scaleM);
+    expect(low).toBeGreaterThan(0);
+    expect(mid).toBeGreaterThan(low);
+    expect(high).toBeGreaterThan(mid);
+    expect(high).toBeLessThan(1);
   });
 });

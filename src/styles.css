@@ -135,6 +135,47 @@ body {
   text-decoration: underline;
 }
 
+.hud__toggle {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 18px;
+  padding: 0 5px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: rgba(15, 22, 38, 0.55);
+  color: var(--ink-dim);
+  font: inherit;
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.hud__toggle:hover,
+.hud__toggle:focus-visible {
+  border-color: var(--accent);
+  color: var(--ink);
+  outline: none;
+}
+
+.hud.is-collapsed {
+  width: auto;
+  padding: 8px 12px;
+}
+
+.hud.is-collapsed .hud__header {
+  margin-bottom: 0;
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+
+.hud.is-collapsed .hud__layer,
+.hud.is-collapsed .hud__body {
+  display: none;
+}
+
 .hud__rows {
   display: grid;
   gap: 2px;
@@ -218,6 +259,12 @@ body {
 }
 
 .hud__drive-block {
+  margin-top: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+}
+
+.hud__time-block {
   margin-top: 8px;
   padding-top: 6px;
   border-top: 1px solid var(--line);

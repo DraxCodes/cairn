@@ -14,6 +14,7 @@
 
 import { cameraBasis, FOV_Y_RAD, multiply, reverseZProjection, viewFromBasis, type Vec3 } from './camera';
 import type { Camera } from '../state/url-state';
+import { LY_M } from '../universe/disc';
 import {
   PLANET_CLASS_ID,
   displayBodyRadius,
@@ -23,6 +24,21 @@ import {
   type Planet,
   type StarSystem,
 } from '../universe/system';
+
+/** Maximum distance at which an approached star system renders live before unresolved impostors take over. */
+export const APPROACH_SYSTEM_MAX_DIST_M = 50 * LY_M;
+
+/**
+ * Shared orrery crossfade `lod` for a star system being approached in continuous flight:
+ * 0 inside `15 * scaleM` (full planets + orbits + photosphere) smoothly rising to 1 at `400 * scaleM`.
+ */
+export function computeApproachSystemLod(distanceM: number, scaleM: number): number {
+  const distUnits = distanceM / Math.max(scaleM, 1);
+  if (distUnits <= 15) return 0;
+  if (distUnits >= 400) return 1;
+  const t = (Math.log(distUnits) - Math.log(15)) / (Math.log(400) - Math.log(15));
+  return t * t * (3 - 2 * t);
+}
 
 /** Near plane in display units (1 unit = outermost orbit). 0.2% of the frame. */
 export const NEAR_UNITS = 0.002;

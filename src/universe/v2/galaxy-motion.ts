@@ -8,6 +8,56 @@
 
 import type { Vec3 } from '../disc';
 
+export interface GalaxyOrientationAngles {
+  readonly tiltRad: number;
+  readonly yawRad: number;
+  readonly rollRad: number;
+}
+
+export interface GalaxyDiscBasis {
+  readonly u: Vec3;
+  readonly v: Vec3;
+  readonly normal: Vec3;
+}
+
+/**
+ * Transform a disc-local vector `(x, y, z)` (with `x, z` in the galactic plane and `y` normal
+ * to it) into root/world orientation using `yaw` (around Y), `roll` (around Z), then `tilt` (around X).
+ */
+export function rotateGalaxyPoint(p: Vec3, orientation: GalaxyOrientationAngles): Vec3 {
+  const cy = Math.cos(orientation.yawRad);
+  const sy = Math.sin(orientation.yawRad);
+  const x1 = p.x * cy + p.z * sy;
+  const y1 = p.y;
+  const z1 = -p.x * sy + p.z * cy;
+
+  const cz = Math.cos(orientation.rollRad);
+  const sz = Math.sin(orientation.rollRad);
+  const x2 = x1 * cz - y1 * sz;
+  const y2 = x1 * sz + y1 * cz;
+  const z2 = z1;
+
+  const cx = Math.cos(orientation.tiltRad);
+  const sx = Math.sin(orientation.tiltRad);
+  return {
+    x: x2,
+    y: y2 * cx - z2 * sx,
+    z: y2 * sx + z2 * cx,
+  };
+}
+
+/**
+ * Orthonormal basis `(u, v, normal)` for a galaxy's disc plane in world space.
+ * `u` maps to `uv.x` (`theta = 0`) and `v` maps to `uv.y` (`theta = pi/2`) in `galaxy-body.wgsl`.
+ */
+export function galaxyDiscBasis(orientation: GalaxyOrientationAngles): GalaxyDiscBasis {
+  return {
+    u: rotateGalaxyPoint({ x: 1, y: 0, z: 0 }, orientation),
+    v: rotateGalaxyPoint({ x: 0, y: 0, z: 1 }, orientation),
+    normal: rotateGalaxyPoint({ x: 0, y: 1, z: 0 }, orientation),
+  };
+}
+
 export const GALAXY_MOTION_CONFIG = {
   /** Tunable base angular drift at core radius (radians per rendered second). */
   angularSpeedRadPerS: 0.0022,

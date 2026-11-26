@@ -10,7 +10,9 @@
 import { formatAddress, type Address } from '../../frame/address';
 import { fnv1a32 } from '../../lib/hash';
 import { createRng } from '../../lib/random';
+import { DEFAULT_CATALOG_REGISTRY } from '../catalog';
 import { MPC_M, type RootPosition } from '../layout';
+import { ACTIVE_WORLD_CACHE } from '../persistence';
 import {
   SUPER_CELL_STRIDE,
   V2_OBJECT_DEPTH,
@@ -120,16 +122,17 @@ export function cellObjects(
   const iy = cy | 0;
   const iz = cz | 0;
   const count = cellObjectCount(seed, ix, iy, iz);
-  const out: SpatialObject[] = [];
+  const byAddress = new Map<string, SpatialObject>();
   const isHeroCell =
     ix % SUPER_CELL_STRIDE === 0 &&
     iy % SUPER_CELL_STRIDE === 0 &&
     iz % SUPER_CELL_STRIDE === 0;
 
+  // Layer 0: deterministic procedural objects
   for (let slot = 0; slot < count; slot += 1) {
     const address = v2ObjectAddress(ix, iy, iz, slot);
     const kind = classifyIntergalactic(seed, address);
-    out.push({
+    byAddress.set(formatAddress(address), {
       address,
       kind,
       position: slotPositionInCell(seed, ix, iy, iz, slot),
@@ -137,17 +140,58 @@ export function cellObjects(
       isSuperCellHero: isHeroCell && slot === 0,
     });
   }
-  return out;
+
+  // Layer 1: real-world astronomical catalog entries in this cell
+  for (const cat of DEFAULT_CATALOG_REGISTRY.intergalacticObjectsInCell(ix, iy, iz)) {
+    byAddress.set(cat.addressStr, {
+      address: cat.address,
+      kind: cat.entry.kind,
+      position: cat.position,
+      radiusM: cat.radiusM,
+      isSuperCellHero: false,
+    });
+  }
+
+  // Layer 2: persistent authored objects / sparse overrides in this cell
+  for (const auth of ACTIVE_WORLD_CACHE.intergalacticInCell(ix, iy, iz)) {
+    const pos = ACTIVE_WORLD_CACHE.rootPositionForObject({
+      version: V2_VERSION,
+      levels: auth.address
+        .replace(/^v\d+\//, '')
+        .split('.')
+        .map(Number),
+    });
+    if (!pos) continue;
+    const parts = auth.address.replace(/^v\d+\//, '').split('.').map(Number);
+    if (parts.length < V2_OBJECT_DEPTH || parts.some((n) => !Number.isFinite(n))) continue;
+    const addr: Address = { version: V2_VERSION, levels: parts.slice(0, V2_OBJECT_DEPTH) };
+    const existing = byAddress.get(auth.address);
+    byAddress.set(auth.address, {
+      address: addr,
+      kind: auth.kind as IntergalacticKind,
+      position: pos,
+      radiusM: ACTIVE_WORLD_CACHE.radiusForEntity(auth),
+      isSuperCellHero: existing?.isSuperCellHero ?? false,
+    });
+  }
+
+  return [...byAddress.values()];
 }
 
 /**
  * O(1) root-frame position of any v2 intergalactic object (`v2/cx.cy.cz.slot`).
- * Returns `null` if the address is not a valid v2 object or `slot >= cellObjectCount`.
+ * Checks Layer 2 (Authored) -> Layer 1 (Catalog) -> Layer 0 (Procedural).
  */
 export function objectPositionV2(seed: string, objectAddress: Address): RootPosition | null {
   if (objectAddress.version !== V2_VERSION || objectAddress.levels.length < V2_OBJECT_DEPTH) {
     return null;
   }
+  const authoredPos = ACTIVE_WORLD_CACHE.rootPositionForObject(objectAddress);
+  if (authoredPos) return authoredPos;
+
+  const catalogObj = DEFAULT_CATALOG_REGISTRY.intergalacticByAddress(objectAddress);
+  if (catalogObj) return catalogObj.position;
+
   const cell = v2CellOf(objectAddress);
   const slot = objectAddress.levels[3];
   if (!cell || slot === undefined || slot < 0) return null;

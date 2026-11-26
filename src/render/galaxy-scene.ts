@@ -205,8 +205,8 @@ export const HOME_GAP_PX = 8.0;
  */
 const HOME_GAP_INNER = 0.7;
 
-/** Extra instance budget reserved for dynamically attached nebula interior stars and POIs. */
-export const GALAXY_EXTRA_STAR_HEADROOM = 512;
+/** Extra instance budget reserved for dynamically attached nebula interior stars, catalog landmarks, and authored nodes. */
+export const GALAXY_EXTRA_STAR_HEADROOM = 4096;
 
 /** Per instance: camera-relative position (3), world-space quad radius (1), rgb+alpha (4). */
 export const GALAXY_INSTANCE_FLOATS = 8;
@@ -468,8 +468,9 @@ export function writeGalaxyFrame(
   // is 1 everywhere the galaxy is the subject. Everything about drawing a *star* keys on this, so
   // flying into the disc resolves the field instead of reverting it to the boot dust band. See
   // `galaxyResolve` for why the threshold has seven decades of margin.
+  const isV2 = galaxy.version === 2;
   const cameraToHomeM = Math.hypot(camera.x, camera.y, camera.z);
-  const resolve = galaxyResolve(galaxy.radius, cameraToHomeM);
+  const resolve = isV2 ? 1 : galaxyResolve(galaxy.radius, cameraToHomeM);
 
   // The faint population fills in behind the bright arm tracers as the field resolves. The
   // threshold moves smoothly with `resolve`, so there is no brightness class that appears at once —
@@ -519,7 +520,7 @@ export function writeGalaxyFrame(
   // follows `resolve` rather than `lod` so the home star stays findable in the deep field, where
   // `lod` has fallen but the field is at its most resolved.
   const homeGapPx = HOME_GAP_PX * resolve;
-  const doHomeGap = homeGapPx > 0 && homeDistance > 0;
+  const doHomeGap = !isV2 && homeGapPx > 0 && homeDistance > 0;
   const homeGapInnerPx = homeGapPx * HOME_GAP_INNER;
   const invHomeGapSpan = homeGapPx > homeGapInnerPx ? 1 / (homeGapPx - homeGapInnerPx) : 0;
   const homeGapScale = focalPx / Math.max(homeDistance, 1e-12);
@@ -542,7 +543,12 @@ export function writeGalaxyFrame(
   // over-brighten every star by 50% for no viewer-legible reason, so `lod`'s 0 there (exposure 1)
   // is the correct answer and this is the one term that must not follow `resolve`.
   const exposure = 1 + (rawExposure - 1) * legibility.lod;
-  const sizeBias = 0.15 * resolve;
+  const sizeBias = isV2 ? 0 : 0.15 * resolve;
+  const outsideBlend = isV2 ? smoothstep(0.95 * galaxy.radius, 2.2 * galaxy.radius, centreDistance) * resolve : 0;
+  const apparentDiscFrac = (2 * galaxy.radius * focalPx) / Math.max(centreDistance * viewportHeightPx, 1e-9);
+  const compactSizeScale = Math.max(0.50, Math.min(0.92, 0.40 + apparentDiscFrac * 0.62));
+  const v2SizeScale = 1 + (compactSizeScale - 1) * outsideBlend;
+  const v2MacroDamp = 1 - 0.45 * outsideBlend;
 
   // At resolve 0 (boot/orrery view), the disc forms the faint sky dust band behind the isotropic
   // local field. Compensate for the denser 55k disc and wider impostor PSF there so the dust band
@@ -551,11 +557,12 @@ export function writeGalaxyFrame(
   // for: once the sprite is tight the extra dimming would be unmotivated.
   const discBootLift = 1 - 0.12 * (1 - resolve);
 
-  const minPx = galaxyFootprintMinPx(resolve);
-  const spanPx = galaxyFootprintMaxPx(resolve) - minPx;
+  const minPx = isV2 ? 0.72 : galaxyFootprintMinPx(resolve);
+  const spanPx = isV2 ? 2.35 - 0.72 : galaxyFootprintMaxPx(resolve) - minPx;
   const invRevealWidth = revealWidth > 0 ? 1 / revealWidth : 0;
   const stars = galaxy.stars;
   const starLen = stars.length;
+  const maxInstances = Math.floor(out.length / GALAXY_INSTANCE_FLOATS);
 
   const packRange = (
     start: number,
@@ -566,7 +573,7 @@ export function writeGalaxyFrame(
   ): void => {
     const limit = end < starLen ? end : starLen;
     for (let index = start; index < limit; index += 1) {
-      if (checkMax && write >= GALAXY_MAX_INSTANCES) break;
+      if (checkMax && write >= maxInstances) break;
       const star = stars[index]!;
       if (star.home) continue;
 
@@ -581,7 +588,7 @@ export function writeGalaxyFrame(
       adjustedSize += sizeBias;
       if (adjustedSize > 1) adjustedSize = 1;
 
-      const footprintPx = (minPx + spanPx * adjustedSize) * heightScale;
+      const footprintPx = (minPx + spanPx * adjustedSize) * heightScale * v2SizeScale;
       const rad = footprintPx * distance * invFocalPx;
       const radius = rad > 1e-12 ? rad : 1e-12;
 
@@ -636,10 +643,10 @@ export function writeGalaxyFrame(
   const localEnd = 1 + Math.min(counts.local, layout.local);
   const discStart = 1 + layout.local;
   const discEnd = discStart + Math.min(counts.disc, layout.disc);
-  packRange(1, localEnd, localConvergence, 1, false);
-  packRange(discStart, discEnd, 1, discBootLift, false);
+  packRange(1, localEnd, localConvergence, v2MacroDamp, false);
+  packRange(discStart, discEnd, 1, discBootLift * v2MacroDamp, false);
   const extraStart = 1 + layout.local + layout.disc;
-  packRange(extraStart, starLen, 1, discBootLift, true);
+  packRange(extraStart, starLen, 1, discBootLift * v2MacroDamp, true);
 
   return {
     instances: out,

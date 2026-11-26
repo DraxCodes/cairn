@@ -54,6 +54,7 @@ const GRID_MARGIN_PX = 64;
 const FLAG_AMBIENT = 1;
 const FLAG_BODY = 2;
 const FLAG_SMBH = 4;
+const FLAG_LANDMARK = 8;
 const MIN_PICK_DIST_SQ = 1e20;
 const TAN_HALF_FOV_Y = Math.tan(FOV_Y_RAD / 2);
 
@@ -112,6 +113,7 @@ function getOrBuildPickIndex(galaxy: Galaxy): GalaxyPickIndex {
     if (s.ambient) f |= FLAG_AMBIENT;
     if (v2KindOf(s.address) === 'body') f |= FLAG_BODY;
     if (isSmbhAddress(s.address)) f |= FLAG_SMBH;
+    if (s.landmark) f |= FLAG_LANDMARK;
     flags[i] = f;
   }
 
@@ -440,7 +442,12 @@ export function pickGalaxyNode(
         const dyPx = sy - pointerYPx;
         const f = flags[i]!;
         const isBody = (f & FLAG_BODY) !== 0;
-        const effectiveRadiusPx = isBody ? pickRadiusPx * 1.35 : pickRadiusPx;
+        const isLandmark = (f & FLAG_LANDMARK) !== 0;
+        const effectiveRadiusPx = isBody
+          ? pickRadiusPx * 1.35
+          : isLandmark
+            ? pickRadiusPx * 1.2
+            : pickRadiusPx;
         const dPxSq = dxPx * dxPx + dyPx * dyPx;
 
         if (dPxSq <= effectiveRadiusPx * effectiveRadiusPx) {
@@ -450,7 +457,7 @@ export function pickGalaxyNode(
           const distLy = Math.max(1e-4, dist * invLyM);
           const distFactor = Math.min(1, Math.log10(distLy + 1) / 5);
           const brightBias = 1 - Math.min(0.28, brightness[i]! * 0.25);
-          const specialBias = (f & FLAG_SMBH) !== 0 ? 0.72 : 1;
+          const specialBias = (f & FLAG_SMBH) !== 0 ? 0.72 : isLandmark ? 0.7 : 1;
           const poiBias = isBody ? 0.62 : 1;
           const score =
             angErr * 0.55 * brightBias * specialBias * poiBias +

@@ -119,6 +119,44 @@ export function changeFlightDrive(flight: FlightState, nextDrive: TravelDrive): 
   };
 }
 
+/**
+ * Re-aim an in-flight state at a moving target (e.g. a star orbiting the galactic centre).
+ * When `coMoveCurrent` is true (active cruise / braking), carry the ship's current position by
+ * 100% of the target's per-frame orbital delta so closing velocity equals the drive's honest
+ * speed and the braking envelope never fights cosmetic galactic rotation.
+ */
+export function trackMovingTarget(
+  flight: FlightState,
+  liveTarget: RootPosition,
+  coMoveCurrent: boolean,
+): FlightState {
+  const prevTarget = flight.targetRootPos;
+  const rawCur = flight.currentRootPos;
+  const cur: RootPosition = coMoveCurrent
+    ? {
+        x: rawCur.x + (liveTarget.x - prevTarget.x),
+        y: rawCur.y + (liveTarget.y - prevTarget.y),
+        z: rawCur.z + (liveTarget.z - prevTarget.z),
+      }
+    : { ...rawCur };
+  const distLeft = Math.hypot(
+    liveTarget.x - cur.x,
+    liveTarget.y - cur.y,
+    liveTarget.z - cur.z,
+  );
+  return {
+    ...flight,
+    startRootPos: cur,
+    currentRootPos: cur,
+    targetRootPos: { ...liveTarget },
+    totalDistanceM: distLeft > 0 ? distLeft : flight.totalDistanceM,
+    traveledM: 0,
+    remainingM: distLeft,
+    progress: distLeft > 0 ? 0 : 1,
+    arrived: distLeft <= 0,
+  };
+}
+
 export function stepFlight(
   flight: FlightState,
   dtRealS: number,

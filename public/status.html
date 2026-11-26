@@ -7,7 +7,7 @@
     - new task: add a row in the right section
     - bump the "updated" line below, and keep it in the same commit as docs/issues/status.md
 
-  This page is a dashboard. The record is docs/issues/status.md, spec.md and council-layer-4.md.
+  This page is a dashboard. The record is docs/issues/status.md, docs/adr/0025-hybrid-catalog-regions-and-portable-world-store.md, and docs/issues/spec.md.
 -->
 <html lang="en">
   <head>
@@ -49,7 +49,7 @@
         font: 15px/1.6 ui-monospace, "Cascadia Mono", "SFMono-Regular", Consolas, monospace;
         -webkit-font-smoothing: antialiased;
       }
-      main { max-width: 880px; margin: 0 auto; }
+      main { max-width: 920px; margin: 0 auto; }
       h1 { font-size: 20px; margin: 0 0 4px; letter-spacing: 0.06em; text-transform: uppercase; }
       h1 span { color: var(--faint); text-transform: none; letter-spacing: 0; font-weight: 400; }
       h2 {
@@ -63,16 +63,16 @@
       }
       p { margin: 0 0 14px; }
       .meta { color: var(--faint); font-size: 12px; margin-bottom: 18px; }
-      .lede { color: var(--dim); max-width: 66ch; }
+      .lede { color: var(--dim); max-width: 72ch; }
       .lede strong { color: var(--ink); }
       code { color: var(--dim); background: var(--panel); padding: 1px 5px; border-radius: 3px; }
       table { width: 100%; border-collapse: collapse; }
       th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
       th { font-size: 11px; text-transform: uppercase; letter-spacing: 0.1em; color: var(--faint); font-weight: 400; }
-      td:first-child { width: 44px; color: var(--faint); white-space: nowrap; }
+      td:first-child { width: 76px; color: var(--faint); white-space: nowrap; }
       td.task { color: var(--ink); }
       td.task em { display: block; color: var(--faint); font-style: normal; font-size: 13px; }
-      .status { white-space: nowrap; font-size: 12px; width: 150px; }
+      .status { white-space: nowrap; font-size: 12px; width: 165px; }
       .s-done { color: var(--done); }
       .s-now { color: var(--now); }
       .s-next { color: var(--next); }
@@ -84,45 +84,44 @@
       li strong { color: var(--ink); }
       .note { color: var(--faint); font-size: 13px; border-left: 2px solid var(--line); padding-left: 14px; }
       footer { margin-top: 44px; padding-top: 16px; border-top: 1px solid var(--line); color: var(--faint); font-size: 12px; }
-      a { color: var(--next); }
     </style>
   </head>
   <body>
     <main>
       <h1>Cairn <span>build status</span></h1>
-      <p class="meta">Updated 2026-11-26 · update 13 · branch <code>agent/antigravity-v2-skeleton</code> · 419 tests passing · see also <code>docs/issues/status.md</code></p>
+      <p class="meta">Updated 2026-11-26 · update 14 · branch <code>agent/antigravity-v2-skeleton</code> · 448 tests passing · see also <code>docs/issues/status.md</code></p>
       <p class="lede">
-        <strong>The target, in one sentence:</strong> an infinite, seamlessly explorable procedural
-        universe where every light in the sky — 60,000 nodes per galaxy, hundreds of neighbouring and
-        deep-field galaxies, rogue stars, nebulae, supernovae, black holes, and sci-fi megastructures
-        — is real, addressable, and visitable using the drive tier of your choice.
+        <strong>The target, in one sentence:</strong> one seamless, infinite WebGPU universe where
+        accurate real-world astronomy around Sol and the Local Group coexists alongside hand-authored
+        sci-fi canons, alien civilizations, wormholes, and 60,000-node procedural galaxies — all
+        directly addressable, persistent, and visitable under honest scales and drive physics.
       </p>
       <p class="lede">
-        <strong>V2 skeleton status (2026-11-26):</strong> All 4 structural milestones are complete and
-        verified on <code>agent/antigravity-v2-skeleton</code> (branched from <code>0cd4121</code>).
-        The architectural seams are now proven end-to-end; next up is dialing in
-        <code>celestial-lab</code>-grade visual fidelity and cleaning up the remaining UX edges.
+        <strong>Current state (2026-11-26):</strong> The v2 spatial grid, hybrid galaxy body +
+        60k-star pipeline, star-forming nebula interiors, Phase 1 render/picking optimizations, and
+        diagnostics bundle system are live and verified. <strong>ADR-0025</strong> locks in the
+        framework-first architecture for real-world catalogs, unified multi-canon
+        <code>CosmicRegion</code>s, and zero-regret self-hosted persistence before the Phase 2
+        visual passes begin.
       </p>
 
       <h2>Right now</h2>
       <p class="lede">
-        Booting the app now lands in <strong><code>v2/0.0.0.0</code> (Milky Way)</strong> on an
-        infinite <code>O(1)</code> 3D spatial cell grid (4 Mpc local cells + 32 Mpc super-cell heroes).
-        The home galaxy renders via a <strong>two-layer hybrid pipeline</strong>: a continuous procedural
-        gas/dust/bulge WGSL body pass behind 60,000 discrete addressable nodes sampled from the same
-        <code>GalaxyRecipe</code> law, surrounded by hundreds of addressable distant galaxies and
-        intergalactic anomalies.
+        Booting Cairn lands in <strong><code>v2/0.0.0.0</code> (Milky Way)</strong> on an infinite
+        <code>O(1)</code> 3D spatial cell grid (4 Mpc local cells + 32 Mpc super-cell heroes). Every
+        node inside a galaxy (star systems, rogue stars, rogue planets, nebulae with depth-7 interior
+        POIs, black holes, supernovae, megastructures, and Sgr A*) is hoverable and visitable via
+        screen-space grid picking or the compass, with differential galactic rotation and
+        interruptible 3D flight (<kbd>Space</kbd> or <code>Stop</code> rebases cleanly mid-flight).
       </p>
       <p class="lede">
-        Every cosmic and hard-sci-fi object type has a live 3D procedural scene you can visit via the
-        compass or by clicking directly on the sky, driven by an extensible
-        <strong><code>TravelDrive</code> registry</strong> (<code>Sublight</code>, <code>Warp</code>,
-        <code>Transwarp</code>, <code>Slipstream</code>, <code>Wormhole</code>) with smooth
-        interruptible 3D flight (<kbd>Space</kbd> or <code>Stop</code> rebases you to the nearest
-        object at your exact stopped coordinate).
+        Measured Phase 1 baseline (AMD RDNA 3, <code>1245×1274</code>, <code>rich</code> tier):
+        <code>~165 FPS</code> in flight, <code>0.012 ms</code> warm node pick, <code>0.193 ms</code>
+        galaxy HDR pass, and persistent bug/perf capture bundles saved to both browser IndexedDB
+        (<code>cairn-diagnostics-v1</code>) and <code>.diagnostics/reports/</code> on disk.
       </p>
 
-      <h2>v2 Skeleton Milestones</h2>
+      <h2>v2 Milestones Completed</h2>
       <table>
         <thead>
           <tr><th>Step</th><th>Milestone</th><th>Status</th></tr>
@@ -130,7 +129,7 @@
         <tbody>
           <tr>
             <td>M1</td>
-            <td class="task">v2 address ladder, 3D infinite spatial grid &amp; taxonomy<em><code>src/universe/v2/{address,taxonomy,recipes,spatial-grid}.ts</code> — <code>v2/cx.cy.cz.slot.sector.node</code> grid, super-cell deep field, <code>celestial-lab</code>-compatible linear-RGB recipes, and <code>v2/0.0.0.0.0.0</code> Sol anchor (<code>c154be3</code>).</em></td>
+            <td class="task">v2 address ladder, 3D infinite spatial grid &amp; taxonomy<em><code>src/universe/v2/{address,taxonomy,recipes,spatial-grid}.ts</code> — <code>v2/cx.cy.cz.slot.sector.node</code> grid, super-cell deep field, linear-RGB recipes, and <code>v2/0.0.0.0.0.0</code> Sol anchor (<code>c154be3</code>).</em></td>
             <td class="status s-done">Done · Neon</td>
           </tr>
           <tr>
@@ -140,7 +139,7 @@
           </tr>
           <tr>
             <td>M2</td>
-            <td class="task">Hybrid procedural galaxy-body WGSL &amp; dense multi-galaxy sky<em><code>src/gpu/galaxy-body.wgsl</code>, <code>galaxy-population.ts</code>, and <code>v2-field-scene.ts</code> — replaces cinnamon-roll spirals with 6 morphologies, dust lanes, H-II knots, and hundreds of addressable sky galaxies (<code>bd1b411</code>).</em></td>
+            <td class="task">Hybrid procedural galaxy-body WGSL &amp; dense multi-galaxy sky<em><code>src/gpu/galaxy-body.wgsl</code>, <code>galaxy-population.ts</code>, and <code>v2-field-scene.ts</code> — 6 morphologies, dust/H-II cues, and hundreds of addressable sky galaxies (<code>bd1b411</code>).</em></td>
             <td class="status s-done">Done · Neon</td>
           </tr>
           <tr>
@@ -150,7 +149,7 @@
           </tr>
           <tr>
             <td>M3</td>
-            <td class="task">3D phenomenon scenes, click-to-visit &amp; v2 travel routing<em><code>src/gpu/phenomenon.wgsl</code> + <code>v2-phenomenon-scene.ts</code> — volumetric nebulae, lensed black holes, supernovae, rogue stars, and 5 megastructure types; canvas click-to-visit and rich compass (<code>af325fe</code>).</em></td>
+            <td class="task">3D phenomenon scenes, click-to-visit &amp; v2 travel routing<em><code>src/gpu/phenomenon.wgsl</code> + <code>v2-phenomenon-scene.ts</code> — nebulae, black holes, supernovae, rogue stars, and 5 megastructure types; canvas click-to-visit and rich compass (<code>af325fe</code>).</em></td>
             <td class="status s-done">Done · Neon</td>
           </tr>
           <tr>
@@ -160,216 +159,203 @@
           </tr>
           <tr>
             <td>M4</td>
-            <td class="task">Extensible TravelDrive registry &amp; interruptible continuous flight<em><code>src/universe/v2/{drives,flight}.ts</code> + HUD drive selector and live flight stop bar — 5 built-in drives, dynamic <code>register()</code>, smooth 3D flight with <kbd>Space</kbd>/<code>Stop</code> grid rebase (<code>b16471e</code>).</em></td>
+            <td class="task">Extensible TravelDrive registry &amp; interruptible continuous flight<em><code>src/universe/v2/{drives,flight}.ts</code> + HUD drive selector and live flight stop bar — 5 built-in drives, dynamic <code>register()</code>, smooth 3D flight with <kbd>Space</kbd>/<code>Stop</code> rebase (<code>b16471e</code>, <code>51a5b79</code>).</em></td>
             <td class="status s-done">Done · Neon</td>
           </tr>
           <tr>
-            <td>M4b</td>
-            <td class="task">Drive FX, honest speeds &amp; true 3D perspective approach<em>Camera slew toward destination, per-drive 2D canvas FX (<code>src/render/flight-fx.ts</code>), honest constant time-scale with mid-flight drive shifting, live 3D in-world approach rendering (<code>setApproachTarget</code>), and swapchain hold across arrival rebase (<code>659ef88</code>, <code>115346b</code>, <code>de13830</code>, <code>51a5b79</code>).</em></td>
+            <td>M5</td>
+            <td class="task">Visitable galaxy nodes, rogue planets &amp; differential rotation<em>Every node inside a galaxy is hoverable/clickable; <code>galaxy-motion.ts</code> syncs core-to-rim differential spin across GPU shaders, picking, and pursuit flight.</em></td>
+            <td class="status s-done">Done · Neon</td>
+          </tr>
+          <tr>
+            <td>M6</td>
+            <td class="task">Star-forming nebula interiors &amp; addressable depth-7 POIs<em><code>src/universe/v2/nebula-interior.ts</code> — protostars, OB stars, Bok globules, and Herbig-Haro knots inside nebulae, depth-sorted phenomena, and foreground-aware picking (<code>a45317a</code>).</em></td>
+            <td class="status s-done">Done · Neon</td>
+          </tr>
+          <tr>
+            <td>M7</td>
+            <td class="task">Phase 1 perf optimization &amp; extensible diagnostics panel<em>64×36 screen-space picking grid, cell-cached v2 sky, GPU timestamps, IndexedDB + disk diagnostics archive (<code>bb157e4</code>).</em></td>
+            <td class="status s-done">Done · Neon</td>
+          </tr>
+          <tr>
+            <td>M8</td>
+            <td class="task">ADR-0025 architecture &amp; repository cleanup<em>Locked in <code>Layer 2 → Layer 1 → Layer 0</code> seams, unified <code>CosmicRegion</code>s, portable <code>WorldRepository</code>, multi-canon authoring guide, and <code>.scratch</code> cleanup.</em></td>
             <td class="status s-done">Done · Neon</td>
           </tr>
         </tbody>
       </table>
 
-      <h2>Next Steps &amp; Open Work</h2>
+      <h2>Active Roadmap (Framework-First → Visuals → Living Universe)</h2>
       <table>
         <thead>
-          <tr><th>Area</th><th>Task</th><th>Status</th></tr>
+          <tr><th>Phase</th><th>Task</th><th>Status</th></tr>
         </thead>
         <tbody>
           <tr>
-            <td>V2-Gal</td>
-            <td class="task">Fleshing out galaxies: visitable nodes, rogue objects &amp; realistic motion<em>Make every point in a galaxy hoverable/clickable to visit, expand intra-galactic taxonomy (<code>star-system</code>, <code>rogue-star</code>, <code>rogue-planet</code>, nebulae, black holes, supernovae, megastructures), and add subtle physically grounded differential rotation (faster near core, slower at outer rim) + proper motion.</em></td>
+            <td>P1-Cat</td>
+            <td class="task">Real-world astronomical catalog layer (<code>public/catalog/</code>)<em>Pure <code>(l, b, d)</code> and <code>(RA, Dec, d)</code> coordinate transform + multi-chunk manifest + curated Local Group, Milky Way, and Andromeda datasets in slots <code>1_000..99_999</code> / <code>100_000..499_999</code>.</em></td>
+            <td class="status s-done">Done · Neon</td>
+          </tr>
+          <tr>
+            <td>P1-Store</td>
+            <td class="task">Zero-regret self-hostable <code>WorldRepository</code> &amp; API<em>Shared <code>server/world-api.mjs</code> in Vite dev (<code>vite-plugin-world.mjs</code>) and standalone Node 22 server (<code>server/serve.mjs</code>), async <code>SqliteWorldRepository</code> (<code>node:sqlite</code>, Postgres-portable DDL + NDJSON snapshots), <code>CAIRN_WRITE_TOKEN</code> auth, and <code>IndexedDbWorldStore</code> fallback.</em></td>
+            <td class="status s-done">Done · Neon</td>
+          </tr>
+          <tr>
+            <td>P1-World</td>
+            <td class="task">Regions, templates, territories, networks &amp; Time Speed<em><code>CosmicRegion</code> anchor placement, entity <code>templateId</code> inheritance, <code>Civilization</code> <code>sphere</code> + <code>disc-wedge</code> territories, <code>ArchetypeRegistry</code>, point-to-point <code>connections</code> + <code>O(N)</code> <code>networks</code>, dynamic star buffer headroom, and HUD Time Speed control.</em></td>
+            <td class="status s-done">Done · Neon</td>
+          </tr>
+          <tr>
+            <td>P2A-Gal</td>
+            <td class="task">Milky Way &amp; galaxy photorealism pass<em>True 3D volumetric Milky Way disc raymarch &amp; bimodal Great Rift dark dust (<code>sky-dust.wgsl</code>, <code>stage0.wgsl</code>, <code>galaxy.wgsl</code>) locked in 3D parallax, <code>galaxy-body.wgsl</code> SBbc anatomy &amp; feathered edges, and O–M blackbody star palette.</em></td>
+            <td class="status s-done">Done · Neon</td>
+          </tr>
+          <tr>
+            <td>P2B-Fx</td>
+            <td class="task">Compute 3D noise LUT, 12 sculpted nebulae, lensed BH &amp; HUD UX<em>Startup compute-baked <code>128³</code> periodic 3D noise LUT (<code>noise3d-lut.wgsl</code>), all 12 nebula morphologies + interior star-lock, gravitationally lensed black holes, collapsible HUD, and <code>Ctrl+click</code> canvas travel gating.</em></td>
+            <td class="status s-done">Done · Neon</td>
+          </tr>
+          <tr>
+            <td>P2C-Sol</td>
+            <td class="task">Solar System depth: 3D orbits, moons, focus zoom &amp; belts<em>Non-coplanar inclined/eccentric Keplerian orbits, planetary moons, selecting &amp; zooming into individual planets/moons, Main Asteroid Belt, Kuiper Belt, planetary rings, dwarf planets, and comets/Trojans.</em></td>
             <td class="status s-now">Next up</td>
           </tr>
           <tr>
-            <td>V2-Nav2</td>
-            <td class="task">Approach deceleration polish &amp; GPU pipeline caching<em>Smooth final-approach deceleration curve scaled to object size and per-<code>GPUDevice</code> pipeline caching to eliminate the brief arrival compile hitch.</em></td>
-            <td class="status s-next">Planned</td>
+            <td>P3-Data</td>
+            <td class="task">Large-scale IRL catalog expansion<em>Pour thousands of HYG/Gaia bright stars, OpenNGC nebulae/clusters, and exoplanet hosts into additive <code>public/catalog/</code> chunks with zero engine changes.</em></td>
+            <td class="status s-later">Long-term</td>
           </tr>
           <tr>
-            <td>V2-Vis</td>
-            <td class="task">Galaxy visual fidelity pass (celestial-lab parity)<em>Dial in spiral/barred/elliptical/ring shaders: fix the tiny dark eye at the galactic core center, enrich dark dust lanes, H-II knots, and bulge-to-arm color gradients.</em></td>
-            <td class="status s-now">Next up</td>
+            <td>P3-Lore</td>
+            <td class="task">Multi-canon <code>CosmicRegion</code>s &amp; collaborative worldbuilding<em>Author Star Trek (quadrants, empires, Bajoran Wormhole), Stargate (Milky Way, Pegasus, Ida, Ori + gate networks), Andromeda TV (Tri-Galaxy Commonwealth + Slipstream), and sci-fi additions to empty regions of the real Milky Way.</em></td>
+            <td class="status s-later">Long-term</td>
           </tr>
           <tr>
-            <td>V2-Sky</td>
-            <td class="task">Dense deep-field sky legibility &amp; dynamic scale curve<em>Boost distant galaxy brightness/angular floor and populate background cosmic variety so empty viewport space feels richly inhabited under the HDR ceiling.</em></td>
-            <td class="status s-now">Next up</td>
+            <td>P3-Render</td>
+            <td class="task">Photorealistic hybrid WebGPU asset &amp; planet tech (<code>renderAsset</code>)<em>Five native WebGPU techniques sharing reverse-Z depth &amp; HDR bloom: (1) instanced PBR <code>.glb</code> + modular kitbashing (ships, satellites, Stargates, Supergates, 50k Dyson swarms in 1 draw), (2) SDF domain repetition + <code>frag_depth</code> (Dyson spheres, Ringworlds), (3) real planet PBR maps + compute-baked <code>1024×1024×6</code> cubemaps + Rayleigh/Mie atmospheres &amp; shadowed rings, (4) spline volumetric Transwarp/Wormhole/Slipstream corridors &amp; gate puddles, (5) GPU compute particles &amp; optional 3D Gaussian Splatting.</em></td>
+            <td class="status s-later">Long-term</td>
           </tr>
           <tr>
-            <td>V2-Fx</td>
-            <td class="task">Phenomenon shader polish (noise &amp; detail)<em>Replace axis-aligned <code>value_noise3</code> with smooth 3D simplex/gradient noise + raymarch jitter to eliminate banding on supernovae/nebulae; upgrade black-hole lensing &amp; megastructure detail.</em></td>
-            <td class="status s-next">Planned</td>
-          </tr>
-          <tr>
-            <td>V2-Nav</td>
-            <td class="task">Universe root view (<code>v2/</code>), travel FX &amp; seamless zoom<em>Support zooming out above a galaxy to the <code>v2/</code> universe view, drive-specific flight streaks/tunnels during continuous flight, and entering any galaxy's 60k star nodes directly from space.</em></td>
-            <td class="status s-later">Later</td>
-          </tr>
-          <tr>
-            <td>V2-Ship</td>
-            <td class="task">Merge to <code>main</code> &amp; update docs/capture baselines<em>Sync <code>docs/issues/status.md</code>, update capture seeds/shots for v2, and merge <code>agent/antigravity-v2-skeleton</code> back into <code>main</code> once visual pass lands.</em></td>
-            <td class="status s-later">Later</td>
+            <td>P3-Scale</td>
+            <td class="task">PostgreSQL backend &amp; GPU compute galaxy culling<em>Swap in <code>PostgresWorldRepository</code> via <code>DATABASE_URL</code> if multi-server/high-write scale arrives; add GPU compute galaxy star culling/indirect draw &amp; Web Worker galaxy generation.</em></td>
+            <td class="status s-later">Long-term</td>
           </tr>
         </tbody>
       </table>
 
-      <h2>Resume Notes &amp; Division of Labor</h2>
+      <h2>Long-Term Vision &amp; How to Author New Canons</h2>
+      <p class="lede">
+        Every canon lives in <strong>one shared infinite universe</strong> rather than behind toggles.
+        Full step-by-step instructions and schemas live in
+        <code>docs/authoring-regions-and-canons.md</code> and
+        <code>docs/adr/0025-hybrid-catalog-regions-and-portable-world-store.md</code>:
+      </p>
       <ul>
         <li>
-          <strong>Active branch &amp; preview:</strong> <code>agent/antigravity-v2-skeleton</code> (head <code>51a5b79</code>). Dev server runs on <code>http://127.0.0.1:5173/</code>. Pre-existing local edits in <code>opencode.json</code> and <code>package-lock.json</code> are intentionally uncommitted.
+          <strong>Three-layer precedence:</strong> <code>Layer 2 (Authored / WorldStore)</code> →
+          <code>Layer 1 (Real-World Catalog)</code> → <code>Layer 0 (Procedural)</code>. Layer 2 can
+          reserve authored slots (<code>100_000+</code> intergalactic, <code>500_000..899_999</code>
+          intra-galactic) or sparsely pin and override any discovered procedural star.
         </li>
         <li>
-          <strong>Reference repo:</strong> <code>C:\Users\joelp\code\celestial-lab</code> holds the source schemas and reference visuals used to guide v2 galaxies, nebulae, black holes, and megastructures.
+          <strong>Origin stays real; canons get anchor-relative <code>CosmicRegion</code>s:</strong>
+          Real-World Local Group sits at cell <code>(0, 0, 0)</code> with IRL <code>(l, b, d)</code> /
+          <code>(RA, Dec, d)</code> coordinates. Star Trek, Stargate, Andromeda, and original lore
+          each anchor at distinct cells (<code>|cx, cy, cz| ≤ 10_000</code>), with child galaxies
+          placed via <strong>anchor-relative Mpc offsets</strong> so whole regions relocate cleanly.
+          <code>packId</code> acts as a portable import/export namespace while all packs coexist live.
         </li>
         <li>
-          <strong>Neon vs DeepSeek split:</strong> Neon owns v2 architecture, spatial grid, WGSL shaders, and renderer/navigation seams. DeepSeek handles strictly scoped grunt-work tickets (unit tests, naming/data tables, HUD wiring) with explicit instructions not to run <code>/council</code> or enforce old v1 freezes.
+          <strong>Templates &amp; richer territories:</strong> Canon variants like Star Trek Sol or
+          Stargate Sol inherit from <code>templateId: 'sol'</code> with sparse local overrides.
+          <code>Civilization.territories</code> supports both <code>disc-wedge</code> quadrants/sectors
+          and <code>sphere</code> empire zones — usable both inside sci-fi canons and to populate
+          empty stretches of the real-world Milky Way.
+        </li>
+        <li>
+          <strong>Two connection topologies:</strong> Point-to-point <code>connections</code> model
+          unique passages (Bajoran Wormhole, Ori Supergate, Real Sol ↔ Star Trek Sol conduits), while
+          linear <code>O(N)</code> <code>networks</code> + <code>network_members</code> handle
+          Stargate glyph grids, Mass Relays, and Slipstream hubs without quadratic edge blowup.
+        </li>
+        <li>
+          <strong>Zero-regret scaling &amp; editorial auth:</strong> <code>CAIRN_WRITE_TOKEN</code>
+          separates public read-only exploration from authorized editing. PostgreSQL-portable SQLite
+          DDL + streaming NDJSON snapshot export/import make migrating from <code>node:sqlite</code>
+          to PostgreSQL a single adapter swap whenever needed.
+        </li>
+        <li>
+          <strong>Photorealistic asset &amp; world hooks (<code>renderAsset</code>):</strong> Authored
+          entities reserve an optional <code>renderAsset</code> reference
+          (<code>procedural | gltf-mesh | modular-kitbash | sdf-megastructure | planet-maps</code>)
+          so future instanced <code>.glb</code> spacecraft, Stargates/Supergates, Dyson spheres,
+          NASA/compute-baked planet cubemaps, and flyable Transwarp/Wormhole spline corridors attach
+          with zero schema changes.
         </li>
       </ul>
 
-      <h2>Previous V1 Baseline (pre-v2)</h2>
+      <h2>Resume Notes &amp; Visual Verification</h2>
+      <ul>
+        <li>
+          <strong>Active branch &amp; preview:</strong> <code>agent/antigravity-v2-skeleton</code>.
+          Vite dev server runs on <code>http://127.0.0.1:5173/</code>. Pre-existing local edits in
+          <code>opencode.json</code> and <code>package-lock.json</code> stay untouched.
+        </li>
+        <li>
+          <strong>Visual references:</strong> <code>C:\Users\joelp\code\celestial-lab</code> plus
+          curated 2K reference images preserved in <code>.scratch/user-references/</code>.
+        </li>
+        <li>
+          <strong>Why Phase 2 verifies visuals live (not via the generic SaaS rubric):</strong>
+          <code>.opencode/skills/hillclimb/references/rubrics/perception.md</code> only probes web-UI
+          usability (button states, contrast, tab order, overflow) and <code>.opencode/workflow.json</code>
+          has no art-direction addendum, which caused automated OpenCode passes to score flat visuals
+          <code>8/10</code>. Phase 2 visual passes iterate live in the built-in browser against real
+          Milky Way, Andromeda, nebula, and Sgr A* viewpoints; an optional
+          <code>docs/art-direction-rubric.md</code> can later gate OpenCode runs properly.
+        </li>
+      </ul>
+
+      <h2>Previous V1 Baseline (pre-v2, archived on <code>main</code>)</h2>
       <p class="lede">
-        <strong>V1 baseline on <code>main</code> (<code>0cd4121</code>):</strong> original single-galaxy + 20-neighbour field loop, preserved for <code>?addr=v1/...</code> links and regression tests.
+        <strong>V1 baseline on <code>main</code> (<code>0cd4121</code>):</strong> original
+        single-galaxy + 20-neighbour field loop, preserved for <code>?addr=v1/...</code> links and
+        regression tests.
       </p>
       <table>
         <thead>
-          <tr><th>Layer</th><th>Task</th><th>Status</th></tr>
+          <tr><th>Layer</th><th>Summary</th><th>Status</th></tr>
         </thead>
         <tbody>
           <tr>
-            <td>L4</td>
-            <td class="task">Tier masks<em>Warp streaks and a transwarp tunnel that hide the frame swap. Mechanics merged on <code>main</code>; visual finish deferred to v2 flight FX. <code>tickets/07-tier-mask-finish.md</code></em></td>
-            <td class="status s-done">Merged (v1)</td>
-          </tr>
-          <tr>
-            <td>L4b</td>
-            <td class="task">Universe scale: many galaxies<em>v1 20-galaxy field &amp; hover identity shipped on <code>main</code> (<code>0cd4121</code>); superseded for default boot by the v2 3D grid. <code>tickets/06-universe-scale.md</code></em></td>
-            <td class="status s-done">Superseded by v2</td>
-          </tr>
-          <tr>
-            <td>V1</td>
-            <td class="task">Name and licence<em>Cairn, MIT-licensed (ADR-0016, ADR-0017).</em></td>
-            <td class="status s-done">Done</td>
-          </tr>
-          <tr>
-            <td>V1</td>
-            <td class="task">Performance on a mid-range GPU<em>No 1650-class hardware to measure on yet; profile pass planned after v2 visual tuning.</em></td>
-            <td class="status s-later">Later</td>
-          </tr>
-        </tbody>
-      </table>
-
-      <h2>Built so far</h2>
-      <table>
-        <tbody>
-          <tr>
-            <td>L0</td>
-            <td class="task">Dev loop and capture harness</td>
-            <td class="status s-done">Done</td>
-          </tr>
-          <tr>
-            <td>L1</td>
-            <td class="task">Camera-relative precision, versioned address</td>
-            <td class="status s-done">Done</td>
-          </tr>
-          <tr>
-            <td>L2</td>
-            <td class="task">One procedural star system — star, orbits, lit planets</td>
-            <td class="status s-done">Done</td>
+            <td>L0–L2</td>
+            <td class="task">Dev loop, capture harness, camera-relative precision &amp; planetary orrery<em>Reverse-Z projection, double-precision subtraction (ADR-0008), Keplerian orbits, Sol anchor (<code>v1/0.0.0</code>, ADR-0009), and 5 planet surface shaders.</em></td>
+            <td class="status s-done">Done · v1</td>
           </tr>
           <tr>
             <td>L3</td>
-            <td class="task">Star field and one galaxy, and Sol as the first real node</td>
-            <td class="status s-done">Done · 8/10</td>
-          </tr>
-          <tr>
-            <td>L3</td>
-            <td class="task">Visual pass: HDR galaxy, tone curve, arm density<em>Own HDR buffer, one soft-shoulder curve with a 0.79 ceiling below the home star, 60k stars at an 0.80 exposure floor. Arm coverage 38% → 55%.</em></td>
-            <td class="status s-done">Done · 8/10</td>
+            <td class="task">HDR impostor galaxy &amp; soft-shoulder tone curve<em>60k stars in <code>rgba16float</code> HDR buffer with <code>0.79</code> ceiling below home star (ADR-0015).</em></td>
+            <td class="status s-done">Done · v1</td>
           </tr>
           <tr>
             <td>L4</td>
-            <td class="task">Approach probe<em>Worst body displacement 5×10⁻⁵ px. No focus rebase needed.</em></td>
-            <td class="status s-done">Done</td>
+            <td class="task">Travel state, compass, panning, sectors &amp; 20-galaxy field<em>Atomic URL travel (ADR-0012), free zoom-out (ADR-0013), target panning (ADR-0014), sectors (ADR-0018/0023), and tier-mask mechanics.</em></td>
+            <td class="status s-done">Merged · v1</td>
           </tr>
           <tr>
-            <td>L4</td>
-            <td class="task">Rebase module<em>Translation only, shift never absolute. Picture moves &lt; 0.001 px across 10 ly.</em></td>
-            <td class="status s-done">Done</td>
-          </tr>
-          <tr>
-            <td>L4</td>
-            <td class="task">Galaxy identity<em>One sky per galaxy. Walking to a neighbouring star no longer redraws the stars.</em></td>
-            <td class="status s-done">Done</td>
-          </tr>
-          <tr>
-            <td>L4</td>
-            <td class="task">Placement<em>Address → position in its galaxy, on the same arms the picture draws. Never the inverse.</em></td>
-            <td class="status s-done">Done</td>
-          </tr>
-          <tr>
-            <td>L4</td>
-            <td class="task">Picture draws by address<em>Every visible light carries the address that made it, so “that star” is a place you can link to and travel to.</em></td>
-            <td class="status s-done">Done</td>
-          </tr>
-        <tr>
-            <td>L4</td>
-            <td class="task">Travel state and URL history<em>A jump is one state change: destination view, clock by distance over speed, one history entry. Back walks places, not mouse moves.</em></td>
-            <td class="status s-done">Done</td>
-          </tr>
-          <tr>
-            <td>L4</td>
-            <td class="task">Compass and address HUD<em>Bearing and distance to the nearest drawn stars; address lines are clickable and zoom out to the galaxy. Each compass row is a jump.</em></td>
-            <td class="status s-done">Done</td>
-          </tr>
-<tr>
-            <td>L4</td>
-            <td class="task">Panning<em>The camera looks at a target, so right-drag slides the view and the next orbit turns around the point you grabbed. The link carries the target only when it is panned.</em></td>
-            <td class="status s-done">Done</td>
+            <td>V1</td>
+            <td class="task">Product identity, MIT licence &amp; mid-range GPU profile<em>Cairn, MIT-licensed (ADR-0016, ADR-0017); 1650-class proxy profiling remains deferred until after Phase 2 visual passes.</em></td>
+            <td class="status s-later">Deferred</td>
           </tr>
         </tbody>
       </table>
-
-      <h2>What to send to Neon</h2>
-      <ul>
-        <li>
-          <strong>Layer 4 tier masks.</strong> Warp streaks for a local warp and the transwarp tunnel are
-          WGSL effect work — the next handoff, and the branch to cut when you say go.
-        </li>
-        <li>
-          <strong>Layer 5 nebulae.</strong> Volumetric light transport and procedural noise kernels are
-          squarely Neon's domain. Worth asking once Layer 4 lands.
-        </li>
-      </ul>
-      <p class="note">
-        Every handoff is a branch plus a written return brief, and you approve each one. Gate scoring
-        and seat configuration stay here. The Layer 3 pass is the precedent: it went out, came back,
-        scored 8/10 here, and shipped.
-      </p>
-
-      <h2>Waiting on you</h2>
-      <ul>
-        <li><strong>Nothing.</strong> The name and the licence are decided.</li>
-      </ul>
-      <p class="note">
-        Your call on the arrival view is in: a jump lands on the destination's opening view, and a
-        live clock keeps running instead of freezing. Panning is in too — right-drag slides the view.
-        Placement is complete, so a light you can see is one you can link to and travel to. Layer 3
-        landed at the ship bar. The product is <strong>Cairn</strong> and the repo is MIT-licensed
-        (ADR-0016, ADR-0017); the next piece is the tier masks.
-      </p>
-
-      <h2>After V1</h2>
-      <p class="lede">
-        Trail ribbons, gravitational lensing, procedural audio, tours, your own constellation, and going
-        from two galaxy arms to eight. All captured in spec §9; none of it forces a rewrite.
-      </p>
 
       <footer>
         One-screen view, not the record. Authoritative:
-        <code>docs/issues/status.md</code>, <code>spec.md</code>, <code>council-layer-4.md</code>.
-        Update this page in the same commit as the status change.
+        <code>docs/issues/status.md</code>, <code>docs/adr/0025-hybrid-catalog-regions-and-portable-world-store.md</code>,
+        <code>docs/authoring-regions-and-canons.md</code>, <code>docs/issues/spec.md</code>.
+        Update this page alongside architectural or milestone changes.
       </footer>
     </main>
   </body>

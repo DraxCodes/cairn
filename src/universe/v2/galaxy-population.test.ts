@@ -1,14 +1,18 @@
 import { describe, expect, it } from 'vitest';
 import { formatAddress } from '../../frame/address';
 import { DEFAULT_CAMERA } from '../../state/url-state';
+import { DEFAULT_CATALOG_REGISTRY, type CatalogNodeEntry } from '../catalog';
 import { GALAXY_TIER_STARS } from '../galaxy';
 import {
+  LOCAL_BUBBLE_RADIUS_M,
   V2_HOME_GALAXY_ADDRESS,
   classifyNode,
   galaxyCentreOffsetV2,
+  galaxyDiscBasis,
   galaxyRecipe,
   generateGalaxyV2,
   isSmbhAddress,
+  mergeGalaxyExternalNodes,
   v2ObjectAddress,
   type GalaxyMorphology,
   type NodeKind,
@@ -129,5 +133,82 @@ describe('generateGalaxyV2', () => {
     expect(smbh!.x).toBe(galaxy.centre.x);
     expect(smbh!.y).toBe(galaxy.centre.y);
     expect(smbh!.z).toBe(galaxy.centre.z);
+  });
+
+  it('clears procedural nebulae and supernovae from the 550 ly Local Bubble while preserving catalog landmarks', () => {
+    const galaxy = generateGalaxyV2('ugb-0', V2_HOME_GALAXY_ADDRESS, 'rich');
+    for (const star of galaxy.stars) {
+      if (star.home || star.address.levels.length !== 6) continue;
+      const kind = classifyNode('ugb-0', star.address);
+      if (kind !== 'nebula' && kind !== 'supernova') continue;
+      const dist = Math.hypot(star.x, star.y, star.z);
+      expect(dist).toBeGreaterThanOrEqual(LOCAL_BUBBLE_RADIUS_M * 0.999999);
+    }
+
+    const catalogNebula: CatalogNodeEntry = {
+      id: 'rho-ophiuchi-test',
+      nodeIndex: 100016,
+      kind: 'nebula',
+      name: 'Rho Ophiuchi Test',
+      subtitle: 'reflection nursery',
+      coord: { galactic: { lDeg: 353.2, bDeg: 16.53, distanceLy: 460 } },
+      radiusLy: 14,
+    };
+    const recipe = galaxyRecipe('ugb-0', V2_HOME_GALAXY_ADDRESS);
+    try {
+      DEFAULT_CATALOG_REGISTRY.registerGalaxyNodes(V2_HOME_GALAXY_ADDRESS, [catalogNebula], {
+        radiusM: recipe.radiusM,
+        orientation: recipe.orientation,
+      });
+      const merged = mergeGalaxyExternalNodes(galaxy, V2_HOME_GALAXY_ADDRESS, 'ugb-0');
+      const nearbyCatalogNebulae = merged.stars.filter(
+        (s) =>
+          s.landmark &&
+          classifyNode('ugb-0', s.address) === 'nebula' &&
+          Math.hypot(s.x, s.y, s.z) < LOCAL_BUBBLE_RADIUS_M,
+      );
+      expect(nearbyCatalogNebulae.length).toBe(1);
+    } finally {
+      DEFAULT_CATALOG_REGISTRY.clear();
+    }
+  });
+
+  it('feathers the outer Milky Way organically with no r=1.0 circular pile-up rim', () => {
+    const galaxy = generateGalaxyV2('ugb-0', V2_HOME_GALAXY_ADDRESS, 'rich');
+    const recipe = galaxyRecipe('ugb-0', V2_HOME_GALAXY_ADDRESS);
+    const basis = galaxyDiscBasis(recipe.orientation);
+    const discStart = 1 + GALAXY_TIER_STARS.rich.local;
+
+    let discCount = 0;
+    let rimPileup = 0;
+    let outerExtended = 0;
+    let innerSum = 0;
+    let innerCount = 0;
+    let outerSum = 0;
+    let outerCount = 0;
+
+    for (let i = discStart; i < galaxy.stars.length; i += 1) {
+      const s = galaxy.stars[i]!;
+      const rx = s.x - galaxy.centre.x;
+      const ry = s.y - galaxy.centre.y;
+      const rz = s.z - galaxy.centre.z;
+      const u = rx * basis.u.x + ry * basis.u.y + rz * basis.u.z;
+      const v = rx * basis.v.x + ry * basis.v.y + rz * basis.v.z;
+      const rNorm = Math.hypot(u, v) / galaxy.radius;
+      discCount += 1;
+      if (rNorm >= 0.995 && rNorm <= 1.005) rimPileup += 1;
+      if (rNorm > 1.02) outerExtended += 1;
+      if (rNorm >= 0.15 && rNorm <= 0.45) {
+        innerSum += s.brightness;
+        innerCount += 1;
+      } else if (rNorm >= 1.02) {
+        outerSum += s.brightness;
+        outerCount += 1;
+      }
+    }
+
+    expect(rimPileup / discCount).toBeLessThan(0.005);
+    expect(outerExtended).toBeGreaterThan(200);
+    expect(outerSum / Math.max(1, outerCount)).toBeLessThan((innerSum / Math.max(1, innerCount)) * 0.65);
   });
 });

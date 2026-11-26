@@ -381,8 +381,9 @@ export function writePhenomenonUniform(
   out[26] = basis.up.z;
   out[27] = desc.subkindCode;
 
-  // params_a
-  out[28] = time;
+  // params_a: wrap `time` in double precision into [0, 4096) so f32 shaders never lose precision at epoch offsets.
+  const wrappedTime = Number.isFinite(time) ? time - Math.floor(time / 4096) * 4096 : 0;
+  out[28] = wrappedTime;
   out[29] = desc.seedSalt;
   out[30] = desc.param1;
   out[31] = desc.param2;
@@ -408,4 +409,145 @@ export function writePhenomenonUniform(
   out[45] = desc.colorC[1];
   out[46] = desc.colorC[2];
   out[47] = 1;
+}
+
+/**
+ * Deduplicate overlapping procedural nebulae once statically in galaxy coordinates using an O(N)
+ * 3D spatial hash grid, so nearby procedural nebulae never swap suppression order as the camera
+ * moves. Non-nebula phenomena and `landmark` catalog nebulae are always preserved.
+ */
+export function deduplicateStaticNebulae<
+  T extends {
+    readonly kind: string;
+    readonly x: number;
+    readonly y: number;
+    readonly z: number;
+    readonly landmark?: boolean;
+  },
+>(items: readonly T[], minSepM: number): T[] {
+  if (minSepM <= 0 || items.length === 0) return [...items];
+
+  const invCell = 1 / minSepM;
+  const minSepSq = minSepM * minSepM;
+  const grid = new Map<string, T[]>();
+  const kept = new Uint8Array(items.length);
+
+  const cellKey = (cx: number, cy: number, cz: number): string => `${cx},${cy},${cz}`;
+  const insert = (item: T): void => {
+    const cx = Math.floor(item.x * invCell);
+    const cy = Math.floor(item.y * invCell);
+    const cz = Math.floor(item.z * invCell);
+    const key = cellKey(cx, cy, cz);
+    const bucket = grid.get(key);
+    if (bucket) bucket.push(item);
+    else grid.set(key, [item]);
+  };
+
+  for (let i = 0; i < items.length; i += 1) {
+    const item = items[i]!;
+    if (item.kind !== 'nebula') {
+      kept[i] = 1;
+    } else if (item.landmark) {
+      kept[i] = 1;
+      insert(item);
+    }
+  }
+
+  for (let i = 0; i < items.length; i += 1) {
+    const item = items[i]!;
+    if (item.kind !== 'nebula' || item.landmark) continue;
+    const cx = Math.floor(item.x * invCell);
+    const cy = Math.floor(item.y * invCell);
+    const cz = Math.floor(item.z * invCell);
+
+    let tooClose = false;
+    for (let dx = -1; dx <= 1 && !tooClose; dx += 1) {
+      for (let dy = -1; dy <= 1 && !tooClose; dy += 1) {
+        for (let dz = -1; dz <= 1; dz += 1) {
+          const bucket = grid.get(cellKey(cx + dx, cy + dy, cz + dz));
+          if (!bucket) continue;
+          for (let k = 0; k < bucket.length; k += 1) {
+            const other = bucket[k]!;
+            const ox = item.x - other.x;
+            const oy = item.y - other.y;
+            const oz = item.z - other.z;
+            if (ox * ox + oy * oy + oz * oz < minSepSq) {
+              tooClose = true;
+              break;
+            }
+          }
+          if (tooClose) break;
+        }
+      }
+    }
+
+    if (!tooClose) {
+      kept[i] = 1;
+      insert(item);
+    }
+  }
+
+  const result: T[] = [];
+  for (let i = 0; i < items.length; i += 1) {
+    if (kept[i]) result.push(items[i]!);
+  }
+  return result;
+}
+
+/**
+ * Conservative bounding-sphere frustum test in camera basis coordinates so off-screen nebulae do
+ * not consume GPU draw slots. Immersed/near spheres (`dist < boundRadiusM * 1.85`) never cull.
+ */
+export function isPhenomenonInFrustum(
+  rightDot: number,
+  upDot: number,
+  forwardDot: number,
+  dist: number,
+  boundRadiusM: number,
+  tanHalfFovY: number,
+  aspect: number,
+): boolean {
+  if (dist < boundRadiusM * 1.85) return true;
+  if (forwardDot < -boundRadiusM) return false;
+  const fwdPos = Math.max(0, forwardDot);
+  const tanX = tanHalfFovY * aspect;
+  const secY = Math.hypot(1, tanHalfFovY);
+  const secX = Math.hypot(1, tanX);
+  if (Math.abs(rightDot) > fwdPos * tanX + boundRadiusM * secX) return false;
+  if (Math.abs(upDot) > fwdPos * tanHalfFovY + boundRadiusM * secY) return false;
+  return true;
+}
+
+/**
+ * Select the closest `maxSlots` phenomena (preserving `alwaysVisible` flight targets first) and
+ * apply a smooth horizon fade approaching the distance of the first excluded phenomenon so scrolling
+ * across the slot budget never pops objects into existence at full brightness.
+ */
+export function selectBudgetedPhenomena<
+  T extends { readonly dist: number; opacity: number; readonly alwaysVisible?: boolean },
+>(visible: T[], maxSlots: number, fadeRatio: number = 0.65): T[] {
+  if (maxSlots <= 0) {
+    visible.length = 0;
+    return visible;
+  }
+  visible.sort((a, b) => {
+    if (Boolean(a.alwaysVisible) !== Boolean(b.alwaysVisible)) {
+      return a.alwaysVisible ? -1 : 1;
+    }
+    return a.dist - b.dist;
+  });
+  if (visible.length <= maxSlots) return visible;
+
+  const budgetCutoffDist = visible[maxSlots]!.dist;
+  const fadeStart = budgetCutoffDist * fadeRatio;
+  const denom = Math.max(1, budgetCutoffDist - fadeStart);
+  for (let i = 0; i < maxSlots; i += 1) {
+    const entry = visible[i]!;
+    if (!entry.alwaysVisible && entry.dist > fadeStart) {
+      const u = Math.max(0, Math.min(1, (budgetCutoffDist - entry.dist) / denom));
+      entry.opacity *= u * u * (3 - 2 * u);
+    }
+  }
+  visible.length = maxSlots;
+  return visible;
 }

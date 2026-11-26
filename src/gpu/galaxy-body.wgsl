@@ -1,11 +1,12 @@
-// Procedural continuous galaxy-body & intergalactic object shader.
+// Procedural continuous galaxy-body, extinction dust-lane & intergalactic object shader.
 //
-// Accumulated additively into the shared `rgba16float` HDR target before `galaxy.wgsl`'s
-// soft-shoulder tone-mapping composite, so both the continuous gas/dust/bulge structure of the
-// home galaxy and hundreds of distant addressable galaxies & intergalactic anomalies share one
-// luminance ceiling (`ceil_lum = 0.79`).
+// Accumulated into the shared `rgba16float` HDR target before `galaxy.wgsl`'s soft-shoulder
+// tone-mapping composite:
+//   - `fs_body`: additive luminous continuum (bulge, bar, arms, star-forming knots, background field)
+//   - `fs_dust`: premultiplied optical extinction filaments drawn *after* the 60k disc stars on
+//     instance 0 so dark dust lanes naturally absorb both gas glow and starlight behind them.
 //
-// Expects `noise.wgsl` to be prepended at compile time (`fbm`, `value_noise`, `hash21`).
+// Expects `noise.wgsl` (`fbm`, `fbm2`, `fbm_rot`, `fbm_ridged`, `fbm_ridged2`, `value_noise`).
 
 struct Galaxy {
   view_proj: mat4x4f,
@@ -17,6 +18,9 @@ struct Galaxy {
 };
 
 @group(0) @binding(0) var<uniform> galaxy: Galaxy;
+@group(1) @binding(0) var<uniform> sky_params: SkyParams;
+@group(2) @binding(0) var noise_lut: texture_3d<f32>;
+@group(2) @binding(1) var noise_sampler: sampler;
 
 struct BodyOut {
   @builtin(position) position: vec4f,
@@ -27,8 +31,11 @@ struct BodyOut {
   @location(2) shape_a: vec4f,
   // x: dustOpacity, y: emissionOpacity, z: hiiDensity, w: seedSalt
   @location(3) shape_b: vec4f,
+  // rgb: core color, a: edge_on view weight (0 = face-on, 1 = edge-on)
   @location(4) core_col: vec4f,
+  // rgb: arm color, a: 1.0 if outside home galaxy (subject to Milky Way dust extinction)
   @location(5) arm_col: vec4f,
+  @location(6) world_pos: vec3f,
 };
 
 @vertex
@@ -46,28 +53,31 @@ fn vs_body(
     vec2f(-1.0, -1.0), vec2f(1.0, -1.0), vec2f(-1.0, 1.0),
     vec2f(-1.0, 1.0), vec2f(1.0, -1.0), vec2f(1.0, 1.0),
   );
-  // Span [-1.35, 1.35] so outer exponential haloes fade smoothly to 0 before the quad border.
-  let uv = corners[vertex_index] * 1.35;
+  // Span [-1.60, 1.60] so extended feathered spiral arms and outer haloes fade smoothly to 0 well inside the quad.
+  let uv = corners[vertex_index] * 1.60;
   let kind = i32(round(center_kind.w));
   let radius_units = arm_col.a;
 
   var offset = axis_u_arms.xyz * uv.x + axis_v_pitch.xyz * uv.y;
+  var edge_on = 0.0;
   if (kind == 2 || kind >= 6) {
     // Ellipticals and intergalactic point/compact anomalies face the camera directly.
     offset = (galaxy.camera_right.xyz * uv.x + galaxy.camera_up.xyz * uv.y) * radius_units;
   } else {
-    // Give inclined/edge-on discs subtle vertical thickness so edge-on views glow as soft bands
+    // Give inclined/edge-on discs subtle vertical thickness so edge-on views glow as 3D discs
     // instead of vanishing to zero-pixel slivers.
     let c_len = length(center_kind.xyz);
     let view_dir = select(vec3f(0.0, 0.0, 1.0), -center_kind.xyz / max(c_len, 1e-6), c_len > 1e-6);
     let raw_normal = cross(axis_u_arms.xyz, axis_v_pitch.xyz);
     let n_len = length(raw_normal);
     let normal = select(vec3f(0.0, 1.0, 0.0), raw_normal / max(n_len, 1e-6), n_len > 1e-6);
-    let edge_on = 1.0 - abs(dot(view_dir, normal));
+    edge_on = 1.0 - abs(dot(view_dir, normal));
     offset = offset + galaxy.camera_up.xyz * (uv.y * radius_units * 0.16 * edge_on);
   }
 
   let world = center_kind.xyz + offset;
+  let disc_r = galaxy.disc_centre_radius.w;
+  let outside_home = select(1.0, select(0.0, 1.0, length(center_kind.xyz) > disc_r * 1.5), disc_r > 0.0);
 
   var out: BodyOut;
   out.position = galaxy.view_proj * vec4f(world, 1.0);
@@ -75,9 +85,73 @@ fn vs_body(
   out.meta_a = vec4f(center_kind.w, axis_u_arms.w, axis_v_pitch.w, shape_b.z);
   out.shape_a = shape_a;
   out.shape_b = vec4f(shape_b.x, shape_b.y, core_col.a, shape_b.w);
-  out.core_col = vec4f(core_col.rgb, 1.0);
-  out.arm_col = vec4f(arm_col.rgb, 1.0);
+  out.core_col = vec4f(core_col.rgb, edge_on);
+  out.arm_col = vec4f(arm_col.rgb, outside_home);
+  out.world_pos = world;
   return out;
+}
+
+struct SpiralFrame {
+  p_uv: vec2f,
+  flow_uv: vec2f,
+  phase: f32,
+  major_boost: f32,
+  bar_factor: f32,
+};
+
+// Shared differential spin + spiral streamline coordinates for `fs_body` and `fs_dust`.
+fn eval_spiral_frame(
+  uv: vec2f,
+  r: f32,
+  arms: f32,
+  pitch: f32,
+  bar_strength: f32,
+  arm_noise: f32,
+  salt: f32,
+  is_far: bool,
+) -> SpiralFrame {
+  var p_uv = uv;
+  let spin = galaxy.disc_normal_spin.w;
+  if (spin != 0.0) {
+    let r_core = 0.14;
+    let r_clamp = max(r, 0.015);
+    let omega = spin * (r_core * tanh(r_clamp / r_core)) / r_clamp;
+    let a = omega * galaxy.frame_info.w;
+    let ca = cos(a);
+    let sa = sin(a);
+    p_uv = vec2f(uv.x * ca - uv.y * sa, uv.x * sa + uv.y * ca);
+  }
+
+  let theta = atan2(p_uv.y, p_uv.x);
+  let log_r = log(max(r, 0.045));
+  let warp_n = select(fbm_rot(p_uv * 3.1, salt), fbm2(p_uv * 3.1, salt), is_far);
+  let wave = 0.12 * sin(r * 10.5 + theta * 2.0);
+  let warp = (warp_n - 0.5) * (0.55 + arm_noise * 1.95) + wave;
+
+  let base_phase = theta - log_r * pitch;
+  let phase = base_phase * arms + warp;
+
+  // Major/minor arm modulation for 4-arm barred spirals: two primary arms anchored at bar ends.
+  var major_boost = 1.0;
+  if (arms > 3.5 && bar_strength > 0.30) {
+    let pair = 0.5 + 0.5 * cos(base_phase * 2.0);
+    major_boost = mix(0.62, 1.24, pair);
+  }
+
+  // Spiral-sheared coordinates: stretches noise along logarithmic spiral flow lines.
+  let flow_uv = vec2f(
+    theta * 1.35 + log_r * (pitch * 0.45),
+    log_r * 3.2 - theta * (0.85 / max(pitch, 0.5)),
+  );
+
+  // Elongated galactic bar along local X with soft peanut/boxy ends seeding the primary arms.
+  let bar_uv = vec2f(
+    p_uv.x / (0.28 + bar_strength * 0.24),
+    p_uv.y / (0.075 + (1.0 - bar_strength) * 0.065),
+  );
+  let bar_factor = bar_strength * exp(-dot(bar_uv, bar_uv) * 2.4) * smoothstep(0.56, 0.12, r);
+
+  return SpiralFrame(p_uv, flow_uv, phase, major_boost, bar_factor);
 }
 
 @fragment
@@ -86,7 +160,7 @@ fn fs_body(in: BodyOut) -> @location(0) vec4f {
   let px_scale = length(fwidth(in.uv));
   let is_far = px_scale > 0.06;
   let r = length(in.uv);
-  if (r > 1.35) {
+  if (r > 1.58) {
     discard;
   }
 
@@ -106,11 +180,11 @@ fn fs_body(in: BodyOut) -> @location(0) vec4f {
   let salt = in.shape_b.w;
 
   let core_col = in.core_col.rgb;
+  let edge_on = in.core_col.a;
   let arm_col = in.arm_col.rgb;
-  let mid_col = mix(core_col, arm_col, 0.45);
-  let edge_fade = smoothstep(1.34, 0.52, r);
+  let mid_col = mix(core_col, arm_col, 0.42);
+  var silhouette = smoothstep(1.56, 0.46, r);
 
-  // Differential rotation synced with `galaxy.wgsl` (`0.14 * tanh(r / 0.14) / r`).
   var p_uv = in.uv;
   let spin = galaxy.disc_normal_spin.w;
   if (spin != 0.0 && kind <= 5) {
@@ -127,90 +201,129 @@ fn fs_body(in: BodyOut) -> @location(0) vec4f {
 
   if (kind == 0 || kind == 1) {
     // Spiral & Barred-Spiral
-    let bulge = exp(-r / (bulge_r * 0.72)) * 1.15 + exp(-pow(r / max(0.09, bulge_r * 0.35), 0.75)) * 0.65;
-    let bar_uv = vec2f(p_uv.x / (0.34 + bar_strength * 0.24), p_uv.y / (0.09 + (1.0 - bar_strength) * 0.08));
-    let bar = bar_strength * exp(-dot(bar_uv, bar_uv) * 2.2) * smoothstep(0.55, 0.1, r);
+    let sf = eval_spiral_frame(in.uv, r, arms, pitch, bar_strength, arm_noise, salt, is_far);
 
-    let theta = atan2(p_uv.y, p_uv.x);
-    var warp_n = 0.5;
-    var gas_n = 0.5;
-    if (is_far) {
-      warp_n = fbm2(p_uv * 3.4, salt);
-      gas_n = fbm2(p_uv * 5.2, salt + 7.13);
-    } else {
-      warp_n = fbm(p_uv * 3.4, salt);
-      gas_n = fbm(p_uv * 5.2, salt + 7.13);
-    }
-    let warp = (warp_n - 0.5) * (0.65 + arm_noise * 2.1);
-    let log_r = log(max(r, 0.045));
-    let phase = theta * arms - log_r * pitch * arms + warp;
+    // Centrally peaked Sérsic bulge + compact nuclear cluster (eliminates the empty center hole)
+    // plus a 3D spheroidal bulge bloom when tilted toward edge-on.
+    let sersic_bulge = exp(-pow(r / max(0.06, bulge_r * 0.52), 0.74)) * 1.42;
+    let nuclear_core = exp(-r * 20.0) * 1.15;
+    let tilt_bulge = edge_on * exp(-pow(r / max(0.10, bulge_r * 0.78), 1.35)) * 0.52;
+    let bulge = sersic_bulge + nuclear_core + tilt_bulge;
 
-    // Soft broad spiral ridge plus continuous exponential disk so lanes never turn pitch-black.
-    let ridge = pow(0.5 + 0.5 * cos(phase), 1.65 / arm_spread);
-    let base_disc = exp(-r * 2.45) * smoothstep(0.03, 0.22, r);
-    let arm_env = smoothstep(0.10, 0.36, r) * exp(-r * 1.75);
-    let gas_fbm = 0.55 + 0.75 * gas_n;
+    // Multi-tier spiral ridges + radial envelope + base continuum disc with organic feathered outer tips
+    let asym_n = fbm2(sf.p_uv * 1.65 + vec2f(0.3, -0.4), salt + 5.1);
+    let r_warp = (asym_n - 0.5) * 0.28;
+    let ridge_core = pow(0.5 + 0.5 * cos(sf.phase), 2.15 / arm_spread) * sf.major_boost;
+    let ridge_halo = pow(0.5 + 0.5 * cos(sf.phase), 1.05 / arm_spread) * sf.major_boost;
+    let base_disc = exp(-r * 3.10) * smoothstep(0.02, 0.18, r) * smoothstep(1.06 + r_warp, 0.34, r);
+    let arm_env = smoothstep(0.08, 0.26, r) * exp(-r * 1.52) * smoothstep(1.42 + r_warp + ridge_halo * 0.22, 0.44, r);
+    silhouette = 1.0;
 
-    var dust_atten = 1.0;
+    var cloud_fbm = 0.65;
+    var fil_ridge = 0.50;
+    var spur_ridge = 0.20;
     var hii = 0.0;
-    if (!is_far) {
-      // Absorptive dark dust hugging the inner concave side of the arms.
-      let dust_phase = pow(0.5 + 0.5 * cos(phase + 0.65), 2.4);
-      let dust_fbm = fbm(p_uv * 8.4, salt + 19.4);
-      dust_atten = 1.0 - clamp(dust_opacity * dust_phase * dust_fbm * smoothstep(0.12, 0.35, r) * 0.72, 0.0, 0.78);
+    var ob_clusters = 0.0;
+    if (is_far) {
+      let gas_n = fbm2(sf.p_uv * 4.8, salt + 7.13);
+      cloud_fbm = 0.55 + 0.75 * gas_n;
+    } else {
+      let cloud_n = fbm_rot(sf.p_uv * 4.2 + sf.flow_uv * 0.35, salt + 7.13);
+      fil_ridge = fbm_ridged(vec2f(sf.flow_uv.x * 1.45, sf.flow_uv.y * 2.1), salt + 13.4);
+      cloud_fbm = 0.42 + 0.55 * cloud_n + 0.48 * fil_ridge;
 
-      // H-II star-forming knots along outer arms.
-      let hii_noise = smoothstep(0.62, 0.86, fbm(p_uv * 11.5, salt + 31.7));
-      hii = hii_density * ridge * arm_env * hii_noise * 0.9;
+      // Delicate star-forming feather spurs trailing outward on the convex side of major arms.
+      let spur_phase = pow(0.5 + 0.5 * cos(sf.phase - 0.85), 2.6);
+      let spur_noise = fbm_ridged2(sf.p_uv * 11.5 + sf.flow_uv * 0.4, salt + 27.1);
+      spur_ridge = spur_phase * spur_noise * 0.55;
+
+      // Compact luminous rose-magenta H-II nebular knots along spiral shock crests.
+      let hii_cell = fbm_rot(sf.p_uv * 13.5 + sf.flow_uv * 0.25, salt + 31.7);
+      let hii_mask = smoothstep(0.58, 0.82, hii_cell) * smoothstep(0.42, 0.78, fil_ridge);
+      hii = hii_density * (ridge_core + spur_ridge * 0.5) * arm_env * hii_mask * 1.10;
+
+      // Crisp young OB star clusters tracing brightest shock fronts.
+      let ob_noise = fbm_rot(sf.p_uv * 18.0, salt + 43.2);
+      ob_clusters = ridge_core * arm_env * smoothstep(0.60, 0.84, ob_noise) * 0.65;
     }
-    let hii_col = vec3f(0.95, 0.22, 0.45);
 
-    let disc_light = (base_disc * 0.42 + ridge * arm_env * gas_fbm * (0.45 + emission_opacity * 0.85)) * dust_atten;
-    let disc_col = mix(mid_col, arm_col, smoothstep(0.18, 0.78, r));
+    let hii_col = vec3f(0.98, 0.22, 0.50);
+    let ob_col = mix(arm_col, vec3f(0.90, 0.96, 1.0), 0.58);
 
-    rgb = core_col * (bulge + bar * 0.9) + disc_col * disc_light + hii_col * hii;
+    let disc_glow = base_disc * 0.36
+      + (ridge_halo * 0.38 + ridge_core * 0.72 + spur_ridge * 0.45) * arm_env * cloud_fbm * (0.48 + emission_opacity * 0.82);
+    let disc_col = mix(mid_col, arm_col, smoothstep(0.16, 0.76, r));
+
+    rgb = core_col * (bulge + sf.bar_factor * 1.08)
+      + disc_col * disc_glow
+      + ob_col * ob_clusters
+      + hii_col * hii;
+    if (is_far) {
+      // Inline spiral dust-lane extinction for distant deep-field spirals.
+      let far_dust = pow(0.5 + 0.5 * cos(sf.phase + 0.58), 2.1) * dust_opacity
+        * smoothstep(0.12, 0.30, r) * exp(-r * 1.35);
+      rgb = rgb * (1.0 - clamp(far_dust * 0.54, 0.0, 0.54));
+    }
   } else if (kind == 2) {
-    // Elliptical: smooth golden-ivory spheroidal profile
-    let profile = exp(-pow(r * 2.35, 0.82)) * 1.25 + exp(-r * 5.5) * 0.65;
-    rgb = mix(arm_col, core_col, smoothstep(0.7, 0.05, r)) * profile;
+    // Elliptical: golden-ivory de Vaucouleurs triaxial profile with soft outer tail
+    let ell_q = 0.62 + 0.34 * fract(salt * 0.37);
+    let rot_a = salt * 0.618;
+    let ec = cos(rot_a);
+    let es = sin(rot_a);
+    let e_uv = vec2f(in.uv.x * ec - in.uv.y * es, (in.uv.x * es + in.uv.y * ec) / ell_q);
+    let re = length(e_uv);
+    let profile = exp(-pow(re * 2.25, 0.78)) * 1.32 + exp(-re * 6.5) * 0.75;
+    silhouette = smoothstep(1.56, 0.32, r);
+    rgb = mix(arm_col, core_col, smoothstep(0.72, 0.04, re)) * profile;
   } else if (kind == 3) {
-    // Lenticular: bright bulge + smooth featureless disc
-    let bulge = exp(-r / (bulge_r * 0.8)) * 1.2;
-    let disc = exp(-r * 2.7) * 0.52 * (1.0 - dust_opacity * 0.22 * smoothstep(0.35, 0.65, r) * smoothstep(0.85, 0.65, r));
+    // Lenticular: luminous central bulge + smooth featureless inner/outer disc
+    let bulge = exp(-pow(r / max(0.08, bulge_r * 0.62), 0.80)) * 1.35 + exp(-r * 16.0) * 0.8;
+    let disc = exp(-r * 2.65) * 0.54;
+    silhouette = smoothstep(1.42, 0.34, r);
     rgb = core_col * bulge + mid_col * disc;
+    if (is_far && dust_opacity > 0.05) {
+      let far_ring_dust = smoothstep(0.28, 0.54, r) * smoothstep(0.88, 0.58, r) * dust_opacity * 0.28;
+      rgb = rgb * (1.0 - clamp(far_ring_dust, 0.0, 0.35));
+    }
   } else if (kind == 4) {
-    // Irregular: asymmetric clumpy star-forming clouds
+    // Irregular: asymmetric filamentary star-forming starburst clouds with warped boundary
     var n1 = 0.5;
     var n2 = 0.5;
     if (is_far) {
       n1 = fbm2(p_uv * 3.6, salt);
       n2 = fbm2(p_uv * 7.2 + vec2f(0.4, -0.3), salt + 11.2);
     } else {
-      n1 = fbm(p_uv * 3.6, salt);
-      n2 = fbm(p_uv * 7.2 + vec2f(0.4, -0.3), salt + 11.2);
+      n1 = fbm_rot(p_uv * 3.6, salt);
+      n2 = fbm_ridged(p_uv * 6.8 + vec2f(0.4, -0.3), salt + 11.2);
     }
-    let clump = smoothstep(0.34, 0.78, n1 * 0.65 + n2 * 0.35) * exp(-r * 1.85);
-    let hii = smoothstep(0.65, 0.88, n2) * hii_density * exp(-r * 1.9);
-    rgb = mix(core_col, arm_col, smoothstep(0.15, 0.75, r)) * clump * 1.3 + vec3f(0.95, 0.25, 0.48) * hii;
+    silhouette = smoothstep(1.48 + (n1 - 0.5) * 0.36, 0.32, r);
+    let clump = smoothstep(0.30, 0.76, n1 * 0.62 + n2 * 0.38) * exp(-r * 1.80);
+    let hii = smoothstep(0.60, 0.86, n2) * hii_density * exp(-r * 1.85);
+    rgb = mix(core_col, arm_col, smoothstep(0.15, 0.75, r)) * clump * 1.35 + vec3f(0.98, 0.24, 0.50) * hii;
   } else if (kind == 5) {
-    // Ring galaxy: warm core + luminous blue-white outer ring
-    let core = exp(-r * 5.2) * 0.9;
-    let ring_dist = abs(r - 0.58);
-    let ring_noise = 0.65 + 0.65 * fbm(p_uv * 6.0, salt);
+    // Ring galaxy: warm central bulge + luminous noise-warped filamentary blue-white outer ring
+    let core = exp(-r * 5.0) * 1.05;
+    let warp_r = (fbm2(p_uv * 2.8, salt + 3.1) - 0.5) * 0.09;
+    let ring_dist = abs(r + warp_r - 0.58);
+    let ring_noise = select(0.65 + 0.65 * fbm2(p_uv * 5.5, salt), 0.52 + 0.78 * fbm_ridged(p_uv * 5.8, salt), !is_far);
     let ring = exp(-(ring_dist * ring_dist) / 0.022) * ring_noise;
-    rgb = core_col * core + arm_col * ring * 1.15;
+    silhouette = smoothstep(1.44, 0.42, r);
+    rgb = core_col * core + arm_col * ring * 1.18;
   } else if (kind == 6) {
     // Intergalactic rogue star: crisp glowing point + soft halo
+    silhouette = smoothstep(1.40, 0.55, r);
     let core = exp(-r * r * 36.0) * 1.6 + exp(-r * 4.5) * 0.35;
     rgb = core_col * core;
   } else if (kind == 7) {
     // Intergalactic black hole: dark shadow + luminous photon ring & accretion glow
+    silhouette = smoothstep(1.40, 0.55, r);
     let shadow = smoothstep(0.16, 0.27, r);
     let photon_ring = exp(-pow((r - 0.28) / 0.09, 2.0)) * 1.5;
-    let disk = exp(-r * 3.2) * 0.65 * (0.7 + 0.5 * fbm(in.uv * 4.5, salt));
+    let disk = exp(-r * 3.2) * 0.65 * (0.7 + 0.5 * fbm2(in.uv * 4.5, salt));
     rgb = mix(core_col, arm_col, smoothstep(0.25, 0.8, r)) * (photon_ring + disk) * shadow;
   } else {
     // Intergalactic megastructure: geometric ring & radial lattice shimmer
+    silhouette = smoothstep(1.40, 0.55, r);
     let outer_ring = exp(-pow((r - 0.54) / 0.08, 2.0)) * 1.2;
     let inner_core = exp(-r * r * 18.0) * 0.7;
     let angle = atan2(in.uv.y, in.uv.x);
@@ -218,5 +331,79 @@ fn fs_body(in: BodyOut) -> @location(0) vec4f {
     rgb = core_col * inner_core + arm_col * (outer_ring + spoke * 0.7);
   }
 
-  return vec4f(rgb * brightness * edge_fade, 1.0);
+  var out_rgb = rgb * brightness * silhouette;
+  if (in.arm_col.a > 0.5 && sky_params.cam_forward.w > 0.001) {
+    let w_len = length(in.world_pos);
+    if (w_len > 1e-9) {
+      out_rgb = out_rgb * eval_milky_way_dust_trans(in.world_pos / w_len, 10.0, sky_params, noise_lut, noise_sampler);
+    }
+  }
+  return vec4f(out_rgb, 1.0);
+}
+
+// Optical extinction dust-lane pass for resolved disc galaxies (`kind` 0, 1, 3):
+// Drawn in premultiplied-alpha mode *after* the 60k disc stars so dark dust lanes attenuate
+// both continuous galactic gas/bar light and stars behind them.
+@fragment
+fn fs_dust(in: BodyOut) -> @location(0) vec4f {
+  // Screen-space derivative MUST run in uniform control flow before any discard.
+  let px_scale = length(fwidth(in.uv));
+  let is_far = px_scale > 0.06;
+  let r = length(in.uv);
+  let kind = i32(round(in.meta_a.x));
+  if (r > 1.54 || is_far || (kind != 0 && kind != 1 && kind != 3)) {
+    discard;
+  }
+
+  let dust_opacity = in.shape_b.x;
+  let brightness = in.meta_a.w;
+  if (dust_opacity <= 0.01 || brightness <= 0.005) {
+    discard;
+  }
+
+  let arms = max(1.0, in.meta_a.y);
+  let pitch = in.meta_a.z;
+  let bar_strength = in.shape_a.x;
+  let arm_noise = in.shape_a.w;
+  let salt = in.shape_b.w;
+  let edge_on = in.core_col.a;
+  let edge_fade = smoothstep(1.42, 0.44, r);
+
+  var dust_density = 0.0;
+
+  if (kind == 3) {
+    // Lenticular: subtle outer dust ring silhouette
+    dust_density = 0.24 * smoothstep(0.32, 0.58, r) * smoothstep(0.88, 0.62, r) * fbm_ridged(in.uv * 5.2, salt + 19.4);
+  } else {
+    let sf = eval_spiral_frame(in.uv, r, arms, pitch, bar_strength, arm_noise, salt, false);
+
+    // 1. Primary concave inner-arm molecular dust lanes hugging compressed spiral shocks
+    let inner_lane = pow(0.5 + 0.5 * cos(sf.phase + 0.58), 2.35) * sf.major_boost;
+    let shear_fil = fbm_ridged(vec2f(sf.flow_uv.x * 1.85, sf.flow_uv.y * 2.85), salt + 19.4);
+    let fine_fil = fbm_ridged(vec2f(sf.flow_uv.x * 3.6 + 2.1, sf.flow_uv.y * 5.1), salt + 37.9);
+    let primary_dust = inner_lane * (0.48 * shear_fil + 0.52 * fine_fil) * smoothstep(0.11, 0.30, r);
+
+    // 2. Feathery secondary dust spurs crossing inter-arm gaps
+    let cross_spurs = pow(0.5 + 0.5 * cos(sf.phase - 0.55), 1.6) * fine_fil * smoothstep(0.18, 0.40, r) * 0.34;
+
+    // 3. Curved bar-leading dust lanes winding into the nuclear ring
+    let bar_lane_y = abs(sf.p_uv.y - sign(sf.p_uv.x) * 0.038);
+    let bar_dust = bar_strength * exp(-pow(bar_lane_y / 0.032, 2.0))
+      * smoothstep(0.05, 0.14, r) * smoothstep(0.38, 0.18, r) * (0.45 + 0.55 * shear_fil) * 0.55;
+
+    // 4. Edge-on equatorial dust silhouette band bisecting the 3D bulge
+    let eq_band = smoothstep(0.35, 0.90, edge_on) * exp(-pow(in.uv.y / 0.085, 2.0))
+      * smoothstep(0.95, 0.15, abs(in.uv.x)) * (0.50 + 0.50 * fine_fil) * 0.62;
+
+    dust_density = (primary_dust + cross_spurs) * exp(-r * 0.95) + bar_dust + eq_band;
+  }
+
+  let dust_alpha = clamp(dust_density * dust_opacity * clamp(brightness, 0.0, 1.0) * edge_fade, 0.0, 0.74);
+  if (dust_alpha <= 0.004) {
+    discard;
+  }
+
+  // Warm carbonaceous dust scatter (subtle backlit brown-amber hint, never pitch-black voids)
+  let warm_dust = vec3f(0.020, 0.010, 0.007);
+  return vec4f(warm_dust * dust_alpha, dust_alpha);
 }

@@ -17,45 +17,60 @@
         <span class="hud__meta">
           <span class="hud__layer">layer 3 · one galaxy</span>
           <a class="hud__status" href="/status.html" target="_blank" rel="noopener">status ↗</a>
+          <button
+            id="hud-toggle"
+            type="button"
+            class="hud__toggle"
+            aria-expanded="true"
+            aria-controls="hud-body"
+            title="Collapse HUD (H)"
+          >−</button>
         </span>
       </header>
 
-      <dl class="hud__rows">
-        <div><dt>status</dt><dd id="hud-status">booting</dd></div>
-        <div><dt>seed</dt><dd id="hud-seed">—</dd></div>
-        <div><dt>epoch</dt><dd id="hud-epoch">—</dd></div>
-        <div><dt>address</dt><dd id="hud-address" class="hud__address">—</dd></div>
-        <div><dt>t</dt><dd id="hud-time">—</dd></div>
-        <div><dt>camera</dt><dd id="hud-camera">-</dd></div>
-        <div><dt>view</dt><dd id="hud-view">-</dd></div>
-        <div><dt>scene</dt><dd id="hud-scene">-</dd></div>
-        <div><dt>precision</dt><dd id="hud-precision">-</dd></div>
-        <div><dt>gpu</dt><dd id="hud-gpu">—</dd></div>
-        <div><dt>pipeline</dt><dd id="hud-pipeline">—</dd></div>
-        <div><dt>fps</dt><dd id="hud-fps">—</dd></div>
-      </dl>
+      <div id="hud-body" class="hud__body">
+        <dl class="hud__rows">
+          <div><dt>status</dt><dd id="hud-status">booting</dd></div>
+          <div><dt>seed</dt><dd id="hud-seed">—</dd></div>
+          <div><dt>epoch</dt><dd id="hud-epoch">—</dd></div>
+          <div><dt>address</dt><dd id="hud-address" class="hud__address">—</dd></div>
+          <div><dt>t</dt><dd id="hud-time">—</dd></div>
+          <div><dt>camera</dt><dd id="hud-camera">-</dd></div>
+          <div><dt>view</dt><dd id="hud-view">-</dd></div>
+          <div><dt>scene</dt><dd id="hud-scene">-</dd></div>
+          <div><dt>precision</dt><dd id="hud-precision">-</dd></div>
+          <div><dt>gpu</dt><dd id="hud-gpu">—</dd></div>
+          <div><dt>pipeline</dt><dd id="hud-pipeline">—</dd></div>
+          <div><dt>fps</dt><dd id="hud-fps">—</dd></div>
+        </dl>
 
-      <div class="hud__drive-block">
-        <p class="hud__compass-title">drive</p>
-        <div id="hud-drives" class="hud__drives"></div>
-        <div id="hud-flight" class="hud__flight" hidden>
-          <span id="hud-flight-text" class="hud__flight-text"></span>
-          <button id="hud-flight-stop" type="button" class="hud__flight-stop">Stop</button>
+        <div class="hud__drive-block">
+          <p class="hud__compass-title">drive</p>
+          <div id="hud-drives" class="hud__drives"></div>
+          <div id="hud-flight" class="hud__flight" hidden>
+            <span id="hud-flight-text" class="hud__flight-text"></span>
+            <button id="hud-flight-stop" type="button" class="hud__flight-stop">Stop</button>
+          </div>
         </div>
-      </div>
 
-      <!--
-        The compass: nearby drawn stars, and where the last travel started. Rows are buttons, so
-        a place you can see is a place you can go (spec §3.2). The HUD is pointer-events: none, so
-        these opt back in.
-      -->
-      <div class="hud__compass-block">
-        <p class="hud__compass-title">compass</p>
-        <div id="hud-compass" class="hud__compass" hidden></div>
-      </div>
+        <div class="hud__time-block">
+          <p class="hud__compass-title">time speed</p>
+          <div id="hud-time-scales" class="hud__drives"></div>
+        </div>
 
-      <p id="hud-issues" class="hud__issues" hidden></p>
-      <p class="hud__hint">drag orbit <span>·</span> wheel zoom <span>·</span> <kbd>Space</kbd> stop flight <span>·</span> <kbd>P</kbd> pause <span>·</span> <kbd>R</kbd> reset <span>·</span> <kbd>F</kbd> fullscreen</p>
+        <!--
+          The compass: nearby drawn stars, and where the last travel started. Rows are buttons, so
+          a place you can see is a place you can go (spec §3.2). The HUD is pointer-events: none, so
+          these opt back in.
+        -->
+        <div class="hud__compass-block">
+          <p class="hud__compass-title">compass</p>
+          <div id="hud-compass" class="hud__compass" hidden></div>
+        </div>
+
+        <p id="hud-issues" class="hud__issues" hidden></p>
+        <p class="hud__hint">drag orbit <span>·</span> wheel zoom <span>·</span> <kbd>Ctrl</kbd>+click travel <span>·</span> <kbd>Space</kbd> stop flight <span>·</span> <kbd>P</kbd> pause <span>·</span> <kbd>R</kbd> reset <span>·</span> <kbd>F</kbd> fullscreen <span>·</span> <kbd>H</kbd> hud</p>
+      </div>
     </section>
 
     <p id="field-label" class="field-label" hidden></p>

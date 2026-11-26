@@ -6,6 +6,7 @@ import {
   LOCAL_RADIUS_M,
   generateGalaxy,
 } from '../universe/galaxy';
+import { V2_HOME_GALAXY_ADDRESS, generateGalaxyV2 } from '../universe/v2';
 import { generateSystem } from '../universe/system';
 import { orbitTo } from '../input/orbit-controls';
 import { defaultSystemCamera, displayScaleM } from './system-scene';
@@ -507,5 +508,40 @@ describe('the frame-time watchdog', () => {
     expect(f32Ulp(1)).toBe(2 ** -23);
     expect(f64Ulp(Number.NaN)).toBe(0);
     expect(f32Ulp(0)).toBe(0);
+  });
+
+  it('does not punch a blank hole around Sol for v2 galaxies at macro zoom-out', () => {
+    const v2Galaxy = generateGalaxyV2('ugb-0', V2_HOME_GALAXY_ADDRESS, 'rich');
+    const farCam = orbitTo(0.3, -1.0, 10 * v2Galaxy.radius);
+    const out = new Float32Array(GALAXY_MAX_INSTANCES * GALAXY_INSTANCE_FLOATS);
+    const frame = writeGalaxyFrame(out, v2Galaxy, 'rich', farCam, SCALE, HEIGHT, ASPECT);
+    const localCount = GALAXY_TIER_STARS.rich.local;
+    for (let index = localCount; index < frame.count; index += 1) {
+      const reveal = out[index * GALAXY_INSTANCE_FLOATS + 7]!;
+      expect(reveal).toBeGreaterThan(0.99);
+    }
+  });
+
+  it('uses crisp resolved pinpoint star sprites in v2 Sol orbit instead of blurry v1 boot blobs', () => {
+    const v2Galaxy = generateGalaxyV2('ugb-0', V2_HOME_GALAXY_ADDRESS, 'rich');
+    const out = new Float32Array(GALAXY_MAX_INSTANCES * GALAXY_INSTANCE_FLOATS);
+    const frame = writeGalaxyFrame(out, v2Galaxy, 'rich', ORRERY, SCALE, HEIGHT, ASPECT);
+    expect(frame.resolve).toBe(1);
+    expect(frame.gain).toBeCloseTo(galaxyGain(1), 9);
+
+    const focalPx = HEIGHT / (2 * Math.tan((50 * Math.PI) / 360));
+    const localCount = GALAXY_TIER_STARS.rich.local;
+    for (const idx of [0, localCount, localCount + 500]) {
+      const star = v2Galaxy.stars[idx + 1]!;
+      const radius = out[idx * GALAXY_INSTANCE_FLOATS + 3]!;
+      const distUnits = Math.hypot(
+        (star.x - ORRERY.x) / SCALE,
+        (star.y - ORRERY.y) / SCALE,
+        (star.z - ORRERY.z) / SCALE,
+      );
+      const px = (radius / distUnits) * focalPx;
+      expect(px).toBeGreaterThanOrEqual(0.7);
+      expect(px).toBeLessThanOrEqual(2.4);
+    }
   });
 });

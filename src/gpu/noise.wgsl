@@ -92,3 +92,45 @@ fn fbm3_2(p: vec3f, salt: f32) -> f32 {
   let q = p + vec3f(salt, salt * 0.61, salt * 0.37);
   return value_noise3(q) * 0.5833 + value_noise3(q * 2.03 + vec3f(1.7, 9.2, 3.4)) * 0.2917;
 }
+
+const FBM_ROT: mat2x2f = mat2x2f(vec2f(0.8, 0.6), vec2f(-0.6, 0.8));
+
+// Rotated-octave FBM to eliminate axis-aligned grid streaks in galactic nebulae & gas clouds.
+fn fbm_rot(p: vec2f, salt: f32) -> f32 {
+  var sum = 0.0;
+  var amplitude = 0.5;
+  var q = p + vec2f(salt, salt * 0.61);
+  for (var octave = 0; octave < 4; octave = octave + 1) {
+    sum = sum + value_noise(q) * amplitude;
+    q = FBM_ROT * (q * 2.02) + vec2f(1.7, 9.2);
+    amplitude = amplitude * 0.5;
+  }
+  return sum;
+}
+
+// Ridged multifractal noise for feathery dark dust filaments and shocked star-forming lanes.
+fn fbm_ridged(p: vec2f, salt: f32) -> f32 {
+  var sum = 0.0;
+  var amplitude = 0.52;
+  var weight = 1.0;
+  var q = p + vec2f(salt, salt * 0.61);
+  for (var octave = 0; octave < 4; octave = octave + 1) {
+    let n = 1.0 - abs(2.0 * value_noise(q) - 1.0);
+    let signal = n * n * weight;
+    weight = clamp(signal * 1.65, 0.15, 1.0);
+    sum = sum + signal * amplitude;
+    q = FBM_ROT * (q * 2.04) + vec2f(3.1, 7.4);
+    amplitude = amplitude * 0.5;
+  }
+  return clamp(sum * 1.04, 0.0, 1.0);
+}
+
+// Fast 2-octave ridged variant for distant background galaxies.
+fn fbm_ridged2(p: vec2f, salt: f32) -> f32 {
+  let q0 = p + vec2f(salt, salt * 0.61);
+  let n0 = 1.0 - abs(2.0 * value_noise(q0) - 1.0);
+  let s0 = n0 * n0;
+  let q1 = FBM_ROT * (q0 * 2.04) + vec2f(3.1, 7.4);
+  let n1 = 1.0 - abs(2.0 * value_noise(q1) - 1.0);
+  return clamp(s0 * 0.64 + (n1 * n1 * clamp(s0 * 1.5, 0.2, 1.0)) * 0.34, 0.0, 1.0);
+}

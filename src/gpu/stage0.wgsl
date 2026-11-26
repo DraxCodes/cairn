@@ -1,26 +1,10 @@
 // Layer 0 stage shader.
 //
-// This is deliberately not the universe: it is a deterministic placeholder that exercises
-// the whole dev loop — seed, pinned t, camera and a pipeline that can be rebuilt on its own
-// while the page and GPUDevice survive. Layer 2 replaces it with the first star system.
+// Expects `noise.wgsl` and `sky-dust.wgsl` (`SkyParams`, `eval_milky_way_volume`) prepended.
 
-struct Params {
-  resolution: vec2f,
-  time: f32,
-  seed: f32,
-  camera_pos: vec4f,
-  camera_ori: vec4f,
-  // Camera-relative, float32, computed on the CPU in double precision. The GPU never sees an
-  // absolute coordinate (ADR-0008).
-  probe_a: vec4f,
-  probe_b: vec4f,
-  probe_c: vec4f,
-  // x: 1 = draw the precision probe, y: focal length (1 / tan(fov / 2)), z: device pixel
-  // ratio so marker rings stay the same CSS size on a 2× display.
-  probe_meta: vec4f,
-};
-
-@group(0) @binding(0) var<uniform> params: Params;
+@group(0) @binding(0) var<uniform> params: SkyParams;
+@group(1) @binding(0) var noise_lut: texture_3d<f32>;
+@group(1) @binding(1) var noise_sampler: sampler;
 
 @vertex
 fn vs(@builtin(vertex_index) index: u32) -> @builtin(position) vec4f {
@@ -107,38 +91,43 @@ fn fs(@builtin(position) frag: vec4f) -> @location(0) vec4f {
   var uv = (frag.xy / resolution) * 2.0 - 1.0;
   uv.x = uv.x * (resolution.x / resolution.y);
 
-  // The sky is at infinity: it answers to orientation only. Adding a camera *position* term was
-// fine at 40 m and is not fine at 10¹² m — `camera_pos.xz * 0.002` becomes ~10⁹, which swamps the
-// noise coordinate's float precision and prints full-height vertical bands.
-  let yaw = params.camera_ori.x;
-  let pitch = params.camera_ori.y;
-  let sky = uv + vec2f(yaw * 0.6, -pitch * 0.6);
+  // Exact 3D camera ray matching `reverseZProjection` (`ndc.y = +1` at top of viewport).
+  let ndc = vec2f(
+    (frag.x / resolution.x) * 2.0 - 1.0,
+    1.0 - (frag.y / resolution.y) * 2.0,
+  );
+  let tan_y = max(params.cam_right.w, 1e-4);
+  let aspect = max(params.cam_up.w, 1e-4);
+  let rd = normalize(
+    params.cam_forward.xyz
+      + params.cam_right.xyz * (ndc.x * tan_y * aspect)
+      + params.cam_up.xyz * (ndc.y * tan_y),
+  );
 
-  var nebula = 0.0;
-  var q = sky * 1.4 + vec2f(params.seed * 3.1, params.seed * 5.7);
-  var amplitude = 0.5;
-  for (var octave = 0; octave < 4; octave = octave + 1) {
-    nebula = nebula + value_noise(q) * amplitude;
-    q = q * 2.03 + vec2f(1.7, 9.2);
-    amplitude = amplitude * 0.5;
+  // Deep-space vacuum floor with subtle 3D-locked micro-dust.
+  let sky_dir = rd * 18.0 + vec3f(params.seed * 0.31, params.seed * 0.73, params.seed * 0.49);
+  let deep_lut = textureSampleLevel(noise_lut, noise_sampler, rd * 1.15 + vec3f(params.seed * 0.13), 0.0);
+  let deep_grain = star_layer(vec2f(atan2(rd.z, rd.x) * 24.0, asin(clamp(rd.y, -1.0, 1.0)) * 24.0) * 1.8, 0.20, params.seed);
+  var color = vec3f(0.004, 0.006, 0.012)
+    + vec3f(0.007, 0.010, 0.018) * deep_lut.r * 0.55
+    + vec3f(0.84, 0.90, 1.00) * deep_grain * 0.14;
+  let _keep = sky_dir.x * 0.0;
+  color = color + vec3f(_keep);
+
+  // True 3D volumetric Milky Way gas clouds, luminous bulge, and Great Rift dust slab.
+  let band_intensity = clamp(params.cam_forward.w, 0.0, 1.0);
+  if (band_intensity > 0.001) {
+    let vol = eval_milky_way_volume(rd, frag.xy, params, noise_lut, noise_sampler);
+    let peak = max(vol.radiance.r, max(vol.radiance.g, vol.radiance.b));
+    let rolled = mix(
+      vol.radiance,
+      (vol.radiance * 0.88) / (vol.radiance + vec3f(0.65)),
+      smoothstep(0.28, 1.10, peak),
+    );
+    color = mix(color, color * vol.trans + rolled, band_intensity);
   }
-  nebula = smoothstep(0.35, 1.0, nebula);
 
-  let warm = vec3f(0.18, 0.06, 0.16);
-  let cool = vec3f(0.05, 0.12, 0.20);
-  let tint = mix(cool, warm, value_noise(sky * 0.7 + vec2f(4.0, 2.0)));
-  var color = vec3f(0.012, 0.016, 0.028) + tint * nebula * 0.5;
-
-  let far = star_layer(sky * 35.0 + vec2f(3.0, 41.0), 0.18, params.seed + 0.71);
-  let middle = star_layer(sky * 70.0 + vec2f(19.0, 7.0), 0.28, params.seed + 0.37);
-  let near = star_layer(sky * 140.0, 0.42, params.seed);
-
-  color = color
-    + vec3f(0.80, 0.90, 1.00) * far * 0.55
-    + vec3f(1.00, 0.92, 0.80) * middle * 0.75
-    + vec3f(0.88, 0.92, 1.00) * near * 0.95;
-
-  let vignette = 1.0 - 0.55 * dot(uv * 0.55, uv * 0.55);
+  let vignette = 1.0 - 0.28 * dot(uv * 0.55, uv * 0.55);
   color = color * max(vignette, 0.0);
 
   return vec4f(color, 1.0);

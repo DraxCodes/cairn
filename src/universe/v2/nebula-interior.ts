@@ -13,7 +13,9 @@
 import { formatAddress, type Address } from '../../frame/address';
 import { fnv1a32 } from '../../lib/hash';
 import { createRng, type Rng } from '../../lib/random';
-import type { Vec3 } from '../disc';
+import { DEFAULT_CATALOG_REGISTRY, type CatalogPoiEntry } from '../catalog';
+import { LY_M, type Vec3 } from '../disc';
+import { ACTIVE_WORLD_CACHE } from '../persistence';
 import { AU_M } from '../system';
 import { v2BodyAddress, v2BodyIndexOf, v2NodeOf } from './address';
 import { v2NodeName } from './names';
@@ -280,6 +282,46 @@ export function generateNebulaInterior(
   const countsByKind = new Map<NebulaPoiKind, number>();
   const pois: NebulaPoi[] = [];
 
+  // Layer 2 (Authored) -> Layer 1 (Catalog) curated interior POIs take indices 0..k-1.
+  const authoredNode = ACTIVE_WORLD_CACHE.nodeByAddr(parentAddress);
+  const authoredPois = (authoredNode?.payload?.pois as readonly CatalogPoiEntry[] | undefined) ?? null;
+  const catalogPois = DEFAULT_CATALOG_REGISTRY.nodeByAddress(parentAddress)?.entry.pois ?? null;
+  const curatedPois = authoredPois ?? catalogPois;
+  if (curatedPois && curatedPois.length > 0) {
+    for (const c of curatedPois) {
+      const index = pois.length;
+      const offsetM = c.offsetM
+        ? c.offsetM
+        : c.offsetLy
+          ? { x: c.offsetLy.x * LY_M, y: c.offsetLy.y * LY_M, z: c.offsetLy.z * LY_M }
+          : sampleSphereShell(rng, recipe.radiusM * 0.05, recipe.radiusM * 0.55, polarSquash);
+      const radiusM = c.radiusM
+        ? c.radiusM
+        : c.radiusLy
+          ? c.radiusLy * LY_M
+          : c.radiusAu
+            ? c.radiusAu * AU_M
+            : 0.35 * AU_M;
+      const tempK = c.tempK ?? 12000;
+      const color = c.color ?? colorForTemp(tempK);
+      countsByKind.set(c.kind, (countsByKind.get(c.kind) ?? 0) + 1);
+      pois.push({
+        id: c.id ?? `${formatAddress(parentAddress)}:${index}`,
+        index,
+        address: v2BodyAddress(parentAddress, index),
+        kind: c.kind,
+        name: c.name,
+        subtitle: c.subtitle ?? `${c.kind} · curated landmark`,
+        offsetM,
+        radiusM,
+        color,
+        brightness: c.brightness ?? 0.94,
+        size: c.size ?? 1.4,
+        tempK,
+      });
+    }
+  }
+
   const pushPoi = (kind: NebulaPoiKind, minR: number, maxR: number): void => {
     const index = pois.length;
     const meta = buildPoiMetadata(kind, rng, nebulaName, recipe, countsByKind);
@@ -301,9 +343,11 @@ export function generateNebulaInterior(
 
   if (starForming) {
     const targetCount = rng.int(10, 18);
-    pushPoi('stellar-nursery-core', recipe.radiusM * 0.06, Math.max(recipe.radiusM * 0.26, cavityM));
-    pushPoi('bok-globule', Math.max(cavityM, recipe.radiusM * 0.24), recipe.radiusM * 0.72);
-    pushPoi('herbig-haro', recipe.radiusM * 0.16, recipe.radiusM * 0.68);
+    if (pois.length === 0) {
+      pushPoi('stellar-nursery-core', recipe.radiusM * 0.06, Math.max(recipe.radiusM * 0.26, cavityM));
+      pushPoi('bok-globule', Math.max(cavityM, recipe.radiusM * 0.24), recipe.radiusM * 0.72);
+      pushPoi('herbig-haro', recipe.radiusM * 0.16, recipe.radiusM * 0.68);
+    }
 
     const obTarget = Math.min(4, Math.max(2, Math.floor(targetCount * 0.25)));
     for (let i = 0; i < obTarget && pois.length < targetCount; i += 1) {
@@ -323,7 +367,9 @@ export function generateNebulaInterior(
     }
   } else {
     const targetCount = rng.int(2, 4);
-    pushPoi('ob-star', recipe.radiusM * 0.03, Math.max(recipe.radiusM * 0.14, cavityM * 0.45));
+    if (pois.length === 0) {
+      pushPoi('ob-star', recipe.radiusM * 0.03, Math.max(recipe.radiusM * 0.14, cavityM * 0.45));
+    }
     while (pois.length < targetCount) {
       const kind: NebulaPoiKind = rng.chance(0.55) ? 'herbig-haro' : 'young-star';
       pushPoi(kind, recipe.radiusM * 0.18, recipe.radiusM * 0.65);

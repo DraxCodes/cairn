@@ -13,6 +13,7 @@ import {
   startFlight,
   stepFlight,
   stopFlight,
+  trackMovingTarget,
   v2NodeAddress,
   v2ObjectAddress,
   visualSimTimeScale,
@@ -194,5 +195,77 @@ describe('v2 interruptible continuous flight', () => {
     expect(d50).toBeLessThan(d25);
     expect(d75).toBeLessThan(d50);
     expect(d75).toBeGreaterThan(end);
+  });
+
+  it('closes cleanly through the braking zone onto an orbiting star without stalling', () => {
+    const AU_M = 1.495_978_707e11;
+    const drive = DEFAULT_DRIVE_REGISTRY.get('slipstream')!;
+    const endDistM = 67.05 * AU_M;
+    const brakeZoneM = endDistM * 25;
+    const simScale = visualSimTimeScale(drive, 26_000 * LY_M);
+    const orbitSpeedMPerS = 15.4 * LY_M; // cosmetic galactic orbital motion of Sol (~974,000 AU/s)
+
+    let targetX = 26_000 * LY_M;
+    let flight = startFlight(
+      'ugb-0',
+      V2_HOME_GALAXY_ADDRESS,
+      V2_SOL_ADDRESS,
+      drive,
+      { x: 0, y: 0, z: 0 },
+      { x: targetX, y: 0, z: 0 },
+    )!;
+
+    // Step at 165 FPS with the same braking clamp main.ts uses (6.5s cruise + ~3.2s brake < 12s)
+    const dt = 1 / 165;
+    let settled = false;
+    for (let step = 0; step < 165 * 12; step += 1) {
+      targetX += orbitSpeedMPerS * dt;
+      flight = trackMovingTarget(flight, { x: targetX, y: 0, z: 0 }, true);
+
+      const prevRemToOrbitM = Math.max(0, flight.remainingM - endDistM);
+      let effDt = dt;
+      const maxAdvanceM =
+        prevRemToOrbitM <= brakeZoneM
+          ? Math.max(endDistM * 0.25 * dt, prevRemToOrbitM * Math.min(0.65, 2.0 * dt))
+          : Math.max(brakeZoneM * 0.4, prevRemToOrbitM - brakeZoneM * 0.85);
+      const maxDt = maxAdvanceM / (drive.speedMPerS! * simScale);
+      if (effDt > maxDt) effDt = maxDt;
+
+      flight = stepFlight(flight, effDt, simScale);
+      if (flight.arrived || flight.remainingM <= endDistM * 1.04) {
+        settled = true;
+        break;
+      }
+    }
+
+    expect(settled).toBe(true);
+    expect(flight.remainingM).toBeLessThanOrEqual(endDistM * 1.04);
+  });
+
+  it('allows Warp (1 ly/s) to close on a star orbiting faster in cosmetic galactic rotation', () => {
+    const drive = DEFAULT_DRIVE_REGISTRY.get('warp')!;
+    const simScale = visualSimTimeScale(drive, 4.2 * LY_M);
+    const orbitSpeedMPerS = 15.4 * LY_M;
+
+    let targetZ = 4.2 * LY_M;
+    let flight = startFlight(
+      'ugb-0',
+      V2_SOL_ADDRESS,
+      v2NodeAddress(V2_HOME_GALAXY_ADDRESS, 0, 1),
+      drive,
+      { x: 0, y: 0, z: 0 },
+      { x: 0, y: 0, z: targetZ },
+    )!;
+
+    const dt = 1 / 60;
+    for (let step = 0; step < 60 * 5; step += 1) {
+      targetZ += orbitSpeedMPerS * dt;
+      flight = trackMovingTarget(flight, { x: 0, y: 0, z: targetZ }, true);
+      flight = stepFlight(flight, dt, simScale);
+      if (flight.arrived) break;
+    }
+
+    expect(flight.arrived).toBe(true);
+    expect(flight.remainingM).toBe(0);
   });
 });

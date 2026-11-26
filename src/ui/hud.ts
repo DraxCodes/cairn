@@ -32,11 +32,19 @@ export interface HudHandlers {
   zoomOut(depth: number): void;
   travelTo(address: Address): void;
   selectDrive?(driveId: string): void;
+  selectTimeScale?(scale: number): void;
   stopFlight?(): void;
+  onToggleCollapse?(collapsed: boolean): void;
 }
 
 export interface HudDriveOption {
   readonly id: string;
+  readonly label: string;
+  readonly title: string;
+}
+
+export interface HudTimeScaleOption {
+  readonly scale: number;
   readonly label: string;
   readonly title: string;
 }
@@ -52,10 +60,13 @@ export interface Hud {
   /** The compass's rows. Called once per navigation; bearings follow `setCamera`. */
   setCompass(entries: readonly CompassEntry[]): void;
   setDrives(drives: readonly HudDriveOption[], activeId: string): void;
+  setTimeScales?(options: readonly HudTimeScaleOption[], activeScale: number): void;
   setFlight(text: string | null): void;
   setPrecision(report: PrecisionReport | null, mode: PrecisionMode | null): void;
   setPipeline(generation: number, error: string | null): void;
   setFps(fps: number): void;
+  setCollapsed?(collapsed: boolean): void;
+  isCollapsed?(): boolean;
   /** Transient control feedback (e.g. "max zoom"); auto-hides. */
   notice(text: string): void;
   /** Hide any active transient notice immediately (e.g. on Back/Forward navigation). */
@@ -91,10 +102,32 @@ export function mountHud(
   const fieldLabelEl = byId('field-label');
   const compassEl = byId('hud-compass');
   const drivesEl = document.getElementById('hud-drives');
+  const timeScalesEl = document.getElementById('hud-time-scales');
   const flightEl = document.getElementById('hud-flight');
   const flightTextEl = document.getElementById('hud-flight-text');
   const flightStopEl = document.getElementById('hud-flight-stop');
   flightStopEl?.addEventListener('click', () => handlers.stopFlight?.());
+  const hudRootEl = byId('hud');
+  const hudBodyEl = document.getElementById('hud-body');
+  const toggleEl = document.getElementById('hud-toggle');
+  let collapsed = false;
+
+  const applyCollapsed = (next: boolean): void => {
+    collapsed = next;
+    hudRootEl.classList.toggle('is-collapsed', collapsed);
+    if (hudBodyEl) hudBodyEl.hidden = collapsed;
+    if (toggleEl) {
+      toggleEl.setAttribute('aria-expanded', String(!collapsed));
+      toggleEl.textContent = collapsed ? '+' : '−';
+      toggleEl.title = collapsed ? 'Expand HUD (H)' : 'Collapse HUD (H)';
+    }
+  };
+  if (toggleEl) {
+    toggleEl.onclick = () => {
+      applyCollapsed(!collapsed);
+      handlers.onToggleCollapse?.(collapsed);
+    };
+  }
 
   const urlIssues = [...issues];
   let shaderError: string | null = null;
@@ -107,7 +140,7 @@ export function mountHud(
 
   // A fatal panel can be left over from a previous HMR attempt; this mount owns the page.
   byId('fatal').hidden = true;
-  byId('hud').hidden = false;
+  hudRootEl.hidden = false;
 
   seedEl.textContent = state.seed;
   epochEl.textContent = formatEpoch(state.epochMs);
@@ -245,6 +278,10 @@ export function mountHud(
 
   function setClock(timeSeconds: number, pinned: boolean): void {
     timeEl.textContent = `${signed(timeSeconds)} s · ${pinned ? 'pinned' : 'live'}`;
+    const epochTimeMs = state.epochMs + timeSeconds * 1000;
+    timeEl.title = Number.isFinite(epochTimeMs)
+      ? `Simulated UTC: ${new Date(epochTimeMs).toISOString()}`
+      : 'Simulated clock offset from epoch';
   }
 
   function setPrecision(report: PrecisionReport | null, mode: PrecisionMode | null): void {
@@ -327,6 +364,20 @@ ${mode === 'fixed' ? 'naive' : 'fixed'} · ${other.spreadPx.toFixed(0)} px · ${
         drivesEl.append(btn);
       }
     },
+    setTimeScales(options, activeScale) {
+      if (!timeScalesEl) return;
+      timeScalesEl.textContent = '';
+      for (const opt of options) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = opt.scale === activeScale ? 'hud__drive hud__drive--active' : 'hud__drive';
+        btn.textContent = opt.label;
+        btn.title = opt.title;
+        btn.dataset.timeScale = String(opt.scale);
+        btn.addEventListener('click', () => handlers.selectTimeScale?.(opt.scale));
+        timeScalesEl.append(btn);
+      }
+    },
     setFlight(text) {
       if (!flightEl || !flightTextEl) return;
       if (text === null) {
@@ -341,6 +392,12 @@ ${mode === 'fixed' ? 'naive' : 'fixed'} · ${other.spreadPx.toFixed(0)} px · ${
     setPipeline,
     setFps(value) {
       fpsEl.textContent = `${Math.round(value)}`;
+    },
+    setCollapsed(next) {
+      applyCollapsed(next);
+    },
+    isCollapsed() {
+      return collapsed;
     },
     notice(text) {
       noticeEl.textContent = text;

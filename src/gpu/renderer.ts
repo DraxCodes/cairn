@@ -3,8 +3,10 @@ import sceneSource from './scene.wgsl?raw';
 import galaxySource from './galaxy.wgsl?raw';
 import galaxyBodySource from './galaxy-body.wgsl?raw';
 import phenomenonSource from './phenomenon.wgsl?raw';
+import noise3dLutSource from './noise3d-lut.wgsl?raw';
 import tierMaskSource from './tier-mask.wgsl?raw';
 import noiseSource from './noise.wgsl?raw';
+import skyDustSource from './sky-dust.wgsl?raw';
 import { seedUnit } from '../lib/hash';
 import { renderPixelRatio } from '../lib/device';
 import {
@@ -15,14 +17,21 @@ import {
   type PrecisionReport,
 } from '../frame/precision-probe';
 import type { Camera } from '../state/url-state';
-import type {
-  Galaxy,
-  GalaxyTier,
+import {
+  GALACTIC_PLANE_NORMAL,
+  type Galaxy,
+  type GalaxyTier,
 } from '../universe/galaxy';
 import type { StarSystem } from '../universe/system';
 import { displayOrbitRadius } from '../universe/system';
 import { cameraBasis, FOV_Y_RAD, multiply, projectPoint, reverseZProjection, viewFromBasis, type Vec3 } from '../render/camera';
-import { buildSceneFrame, displayScaleM, type SceneFrame } from '../render/system-scene';
+import {
+  APPROACH_SYSTEM_MAX_DIST_M,
+  buildSceneFrame,
+  computeApproachSystemLod,
+  displayScaleM,
+  type SceneFrame,
+} from '../render/system-scene';
 import {
   GALAXY_INSTANCE_FLOATS,
   GALAXY_MAX_INSTANCES,
@@ -58,6 +67,8 @@ import {
 import {
   PHENOMENON_BYTES,
   PHENOMENON_FLOATS,
+  isPhenomenonInFrustum,
+  selectBudgetedPhenomena,
   writePhenomenonUniform,
   type V2PhenomenonDescriptor,
 } from '../render/v2-phenomenon-scene';
@@ -68,6 +79,7 @@ import {
   cellCoordsForPosition,
   galaxyDiscBasis,
   objectPositionV2,
+  rotateGalacticPosition,
   wrapSpinTimeS,
   type GalaxyRecipe,
 } from '../universe/v2';
@@ -150,8 +162,10 @@ export interface RendererOptions {
   /** Optional active tier mask playing across a committed travel arrival. */
   travelMask?: TravelMaskOptions | null;
   getTime(): number;
-  /** Wall-clock spin time (seconds) driving differential galactic rotation smoothly without clock jumps. */
+  /** Wall-clock spin time (seconds) driving differential galactic rotation & phenomenon animation. */
   getSpinTime?(): number;
+  /** When false (interior system / phenomenon scenes), lock stars to the co-moving frame instead of rotating them around the galactic centre. */
+  galaxySpinEnabled?: boolean;
   /** Called once all GPU pipelines are built and the new renderer is ready to take over the canvas. */
   onReadyToPresent?(): void;
   onFirstFrame(): void;
@@ -198,18 +212,27 @@ export interface RendererHandle {
   resetPerf(): void;
   setPhenomenonOpacity?(opacity: number): void;
   setApproachTarget?(target: ApproachPhenomenon | null): void;
+  setApproachSystem?(target: ApproachSystem | null): void;
   setNearbyPhenomena?(targets: readonly ApproachPhenomenon[]): void;
   dispose(): void;
+}
+
+export interface ApproachSystem {
+  readonly system: StarSystem;
+  readonly offsetM: Vec3;
 }
 
 export interface ApproachPhenomenon {
   readonly desc: V2PhenomenonDescriptor;
   readonly offsetM: Vec3;
+  /** Unrotated position relative to `galaxy.stars[0]` so nearby phenomena rotate in lockstep with `galaxy.wgsl`. */
+  readonly unrotatedPosM?: Vec3;
   readonly maxVisibleDistM?: number;
+  readonly alwaysVisible?: boolean;
 }
 
-/** 28 floats: header (12), three probe markers (12), probe meta (4). */
-const PARAMS_BYTES = 112;
+/** 60 floats: header (12), three probe markers (12), probe meta (4), cam basis (12), galaxy volume (20). */
+const PARAMS_BYTES = 240;
 const PARAMS_FLOATS = PARAMS_BYTES / 4;
 
 /** 48 floats: view-projection (16), star (8), billboard basis (8), meta (4), lod meta (4). */
@@ -219,7 +242,7 @@ const SCENE_BYTES = SCENE_FLOATS * 4;
 /** 36 floats: view-projection (16), camera basis (8), meta (4), disc centre+radius (4), disc normal+spin (4). */
 const GALAXY_FLOATS = 36;
 const GALAXY_BYTES = GALAXY_FLOATS * 4;
-const MAX_NEARBY_PHENOMENA = 16;
+const MAX_NEARBY_PHENOMENA = 24;
 
 /** 20 floats: viewport (4), timing (4), envelope (4), focus (4), star_color (4). */
 const MASK_FLOATS = 20;
@@ -250,6 +273,65 @@ type Reload = {
 
 let activeReload: Reload | null = null;
 
+interface Noise3dLut {
+  readonly view: GPUTextureView;
+  readonly sampler: GPUSampler;
+}
+
+const noise3dLutCache = new WeakMap<GPUDevice, Promise<Noise3dLut>>();
+
+async function getOrCreateNoise3dLut(device: GPUDevice): Promise<Noise3dLut> {
+  const existing = noise3dLutCache.get(device);
+  if (existing) return existing;
+
+  const promise = (async () => {
+    const texture = device.createTexture({
+      label: 'volumetric 128^3 noise lut',
+      size: [128, 128, 128],
+      dimension: '3d',
+      format: 'rgba8unorm',
+      usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING,
+    });
+    const sampler = device.createSampler({
+      label: 'volumetric 3d noise sampler',
+      magFilter: 'linear',
+      minFilter: 'linear',
+      addressModeU: 'repeat',
+      addressModeV: 'repeat',
+      addressModeW: 'repeat',
+    });
+
+    const module = await compileModule(device, 'noise3d-lut', noise3dLutSource);
+    const pipeline = await guardPipeline(device, 'noise3d-lut compute', () =>
+      device.createComputePipelineAsync({
+        label: 'noise3d-lut compute',
+        layout: 'auto',
+        compute: { module, entryPoint: 'main' },
+      }),
+    );
+    const bindGroup = device.createBindGroup({
+      label: 'noise3d-lut compute bind',
+      layout: pipeline.getBindGroupLayout(0),
+      entries: [{ binding: 0, resource: texture.createView() }],
+    });
+    const encoder = device.createCommandEncoder({ label: 'noise3d-lut gen' });
+    const pass = encoder.beginComputePass({ label: 'noise3d-lut pass' });
+    pass.setPipeline(pipeline);
+    pass.setBindGroup(0, bindGroup);
+    pass.dispatchWorkgroups(32, 32, 32);
+    pass.end();
+    device.queue.submit([encoder.finish()]);
+
+    return {
+      view: texture.createView({ dimension: '3d' }),
+      sampler,
+    };
+  })();
+
+  noise3dLutCache.set(device, promise);
+  return promise;
+}
+
 export async function createRenderer(options: RendererOptions): Promise<RendererHandle> {
   const { device, context, format, canvas, camera } = options;
   const seed = seedUnit(options.seed);
@@ -275,7 +357,8 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     size: GALAXY_BYTES,
     usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
   });
-  const galaxyInstanceData = new Float32Array(GALAXY_MAX_INSTANCES * GALAXY_INSTANCE_FLOATS);
+  const galaxyCapacity = Math.max(GALAXY_MAX_INSTANCES, (options.galaxy?.stars.length ?? 0) + 512);
+  const galaxyInstanceData = new Float32Array(galaxyCapacity * GALAXY_INSTANCE_FLOATS);
   const galaxyInstanceBuffer = device.createBuffer({
     label: 'galaxy instances',
     size: Math.max(4, galaxyInstanceData.byteLength),
@@ -304,9 +387,52 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
   });
 
-  // ---- Sky (starfield) ------------------------------------------------------
-  let skyPipeline = await buildSkyPipeline(device, format, stage0Source);
-  let skyBindGroup = createBindGroup(device, skyPipeline, uniformBuffer);
+  // ---- Shared 128³ 3D Noise LUT (sky Milky Way gas/dust + phenomena) --------
+  const noiseLut = await getOrCreateNoise3dLut(device);
+  const phenomenonLutLayout = device.createBindGroupLayout({
+    label: 'phenomenon 3d lut layout',
+    entries: [
+      {
+        binding: 0,
+        visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+        texture: { viewDimension: '3d', sampleType: 'float' },
+      },
+      {
+        binding: 1,
+        visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+        sampler: { type: 'filtering' },
+      },
+    ],
+  });
+  const phenomenonLutBindGroup = device.createBindGroup({
+    label: 'phenomenon 3d lut bind',
+    layout: phenomenonLutLayout,
+    entries: [
+      { binding: 0, resource: noiseLut.view },
+      { binding: 1, resource: noiseLut.sampler },
+    ],
+  });
+
+  // ---- Sky (deep space + in-galaxy Milky Way gas & dust band) ---------------
+  const skyUniformLayout = device.createBindGroupLayout({
+    label: 'stage0 uniform layout',
+    entries: [
+      {
+        binding: 0,
+        visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+        buffer: { type: 'uniform' },
+      },
+    ],
+  });
+  const skyPipelineLayout = device.createPipelineLayout({
+    bindGroupLayouts: [skyUniformLayout, phenomenonLutLayout],
+  });
+  let skyPipeline = await buildSkyPipeline(device, format, stage0Source, skyPipelineLayout);
+  let skyBindGroup = device.createBindGroup({
+    label: 'stage0 params',
+    layout: skyUniformLayout,
+    entries: [{ binding: 0, resource: { buffer: uniformBuffer } }],
+  });
 
   // ---- Scene (system) -------------------------------------------------------
   const sceneModule = await compileModule(device, 'scene', noiseSource + sceneSource);
@@ -387,10 +513,10 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     ],
   });
   const galaxyPipelineLayout = device.createPipelineLayout({
-    bindGroupLayouts: [galaxyLayout],
+    bindGroupLayouts: [galaxyLayout, skyUniformLayout, phenomenonLutLayout],
   });
   const galaxyCompositePipelineLayout = device.createPipelineLayout({
-    bindGroupLayouts: [galaxyLayout, galaxyCompositeTexLayout],
+    bindGroupLayouts: [galaxyLayout, skyUniformLayout, phenomenonLutLayout, galaxyCompositeTexLayout],
   });
   const galaxyBindGroup = device.createBindGroup({
     label: 'galaxy params',
@@ -431,9 +557,9 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     layout: galaxyLayout,
     entries: [{ binding: 0, resource: { buffer: v2BodyUniform } }],
   });
-  let galaxyBodyPipeline = await buildGalaxyBodyPipeline(
+  let { galaxyBodyPipeline, galaxyDustPipeline } = await buildGalaxyBodyPipelines(
     device,
-    noiseSource + galaxyBodySource,
+    noiseSource + skyDustSource + galaxyBodySource,
     galaxyPipelineLayout,
   );
 
@@ -455,7 +581,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     ],
   });
   const phenomenonPipelineLayout = device.createPipelineLayout({
-    bindGroupLayouts: [phenomenonLayout],
+    bindGroupLayouts: [phenomenonLayout, phenomenonLutLayout],
   });
   const phenomenonBindGroup = device.createBindGroup({
     label: 'phenomenon params',
@@ -597,14 +723,29 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
   /** The addresses held by the last selection, for hysteresis. */
   let lastFieldHeld = new Set<string>();
   let lastV2Bodies: V2BodyFrame | null = null;
+  let lastV2HomeOpacity = 0;
   let lastV2BodyKey = '';
   let lastV2SkyKey = '';
   let lastV2Sky: V2SkySelection | null = null;
   let phenomenonOpacity = options.phenomenonOpacity ?? 1;
   let nearbyPhenomena: readonly ApproachPhenomenon[] = [];
+  const v2DiscNormal = options.v2GalaxyRecipe
+    ? galaxyDiscBasis(options.v2GalaxyRecipe.orientation).normal
+    : null;
   const phenomDrawBindGroups: GPUBindGroup[] = [];
-  const phenomVisibleScratch: Array<{ target: ApproachPhenomenon; dist: number; opacity: number }> = [];
+  const phenomVisibleScratch: Array<{
+    target: ApproachPhenomenon;
+    dist: number;
+    opacity: number;
+    liveOffsetM: Vec3;
+    alwaysVisible?: boolean;
+  }> = [];
   const phenomDrawListScratch: Array<{ bindGroup: GPUBindGroup; dist: number }> = [];
+  let approachSystem: ApproachSystem | null = null;
+  let approachOrbitBuffer: GPUBuffer | null = null;
+  let approachOrbitVertexCount = 0;
+  let approachOrbitSystemRef: StarSystem | null = null;
+  let activeSceneUsesApproach = false;
   /** The selection and its samples, kept across an orbit: only the packing depends on yaw/pitch. */
   let lastFieldSelection: FieldSelection | null = null;
   let lastFieldSamples: readonly FieldInstance[] = [];
@@ -661,7 +802,22 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
 
   options.onPipeline(generation, null);
 
-  function writeParams(time: number, width: number, height: number): void {
+  function writeParams(
+    time: number,
+    width: number,
+    height: number,
+    galaxyIdentity = 0,
+    frameSpinTime = 0,
+  ): void {
+    const v2Recipe = options.v2GalaxyRecipe ?? null;
+    const spinEnabled = Boolean(v2Recipe && options.galaxySpinEnabled !== false);
+    const spinRadPerS = spinEnabled ? GALAXY_MOTION_CONFIG.angularSpeedRadPerS : 0;
+    const spinTime = spinEnabled
+      ? frameSpinTime
+      : v2Recipe
+        ? 0
+        : time;
+
     params[0] = width;
     params[1] = height;
     params[2] = time;
@@ -672,8 +828,8 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     params[7] = 0;
     params[8] = camera.yaw;
     params[9] = camera.pitch;
-    params[10] = 0;
-    params[11] = 0;
+    params[10] = spinRadPerS;
+    params[11] = spinTime;
 
     // Probe markers arrive as camera-relative float32: the CPU has already done the double
     // subtraction. Nothing absolute is written here, and nothing in this file can write one.
@@ -692,6 +848,133 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     // 2× display, where the reported spread is measured.
     params[26] = renderPixelRatio();
     params[27] = 0;
+
+    const basis = cameraBasis(camera.yaw, camera.pitch);
+    const aspect = width / Math.max(1, height);
+    const tanHalfFovY = Math.tan(FOV_Y_RAD * 0.5);
+
+    let bandIntensity = 0;
+    let galUX = 1;
+    let galUY = 0;
+    let galUZ = 0;
+    let normX = 0;
+    let normY = 1;
+    let normZ = 0;
+    let dustOpacity = 0.85;
+    let diskThickness = 0.065;
+    let coreCol: readonly [number, number, number] = [1.0, 0.92, 0.82];
+    let armCol: readonly [number, number, number] = [0.56, 0.72, 0.96];
+    let hiiDensity = 0.55;
+    let bulgeFactor = 1.0;
+    let roGalX = 0.55;
+    let roGalY = 0;
+    let roGalZ = 0;
+    let spiralPitch = 2.35;
+
+    if (options.galaxy && !probe) {
+      const viewCam = galaxyViewCamera();
+      if (v2Recipe) {
+        const gBasis = galaxyDiscBasis(v2Recipe.orientation);
+        galUX = gBasis.u.x;
+        galUY = gBasis.u.y;
+        galUZ = gBasis.u.z;
+        normX = gBasis.normal.x;
+        normY = gBasis.normal.y;
+        normZ = gBasis.normal.z;
+      } else {
+        const n = v2DiscNormal ?? GALACTIC_PLANE_NORMAL;
+        normX = n.x;
+        normY = n.y;
+        normZ = n.z;
+        let ux = 1 - normX * normX;
+        let uy = -normX * normY;
+        let uz = -normX * normZ;
+        let uLen = Math.hypot(ux, uy, uz);
+        if (uLen <= 1e-6) {
+          ux = -normZ * normX;
+          uy = -normZ * normY;
+          uz = 1 - normZ * normZ;
+          uLen = Math.hypot(ux, uy, uz);
+        }
+        if (uLen > 1e-6) {
+          galUX = ux / uLen;
+          galUY = uy / uLen;
+          galUZ = uz / uLen;
+        }
+      }
+
+      // `v = cross(u, normal)` matches `galaxyDiscBasis` handedness.
+      const galVX = galUY * normZ - galUZ * normY;
+      const galVY = galUZ * normX - galUX * normZ;
+      const galVZ = galUX * normY - galUY * normX;
+
+      const rGal = Math.max(options.galaxy.radius, 1);
+      const rx = (viewCam.x - options.galaxy.centre.x) / rGal;
+      const ry = (viewCam.y - options.galaxy.centre.y) / rGal;
+      const rz = (viewCam.z - options.galaxy.centre.z) / rGal;
+
+      roGalX = rx * galUX + ry * galUY + rz * galUZ;
+      roGalY = rx * normX + ry * normY + rz * normZ;
+      roGalZ = rx * galVX + ry * galVY + rz * galVZ;
+
+      const smooth = (edge0: number, edge1: number, x: number): number => {
+        const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
+        return t * t * (3 - 2 * t);
+      };
+      const distNorm = Math.hypot(roGalX, roGalY, roGalZ);
+      const axialNorm = Math.abs(roGalY);
+      const identityFade = 1 - smooth(0.18, 0.72, galaxyIdentity);
+      const radialFade = 1 - smooth(0.95, 1.55, distNorm);
+      const heightFade = 1 - smooth(0.28, 0.72, axialNorm);
+      bandIntensity =
+        identityFade * radialFade * heightFade * (v2Recipe?.morphology === 'elliptical' ? 0.4 : 1);
+      dustOpacity = v2Recipe
+        ? v2Recipe.morphology === 'elliptical'
+          ? 0.08
+          : v2Recipe.dustOpacity
+        : 0.85;
+      if (v2Recipe) {
+        diskThickness = Math.max(0.035, Math.min(0.16, v2Recipe.diskThicknessFraction));
+        coreCol = v2Recipe.coreColor;
+        armCol = v2Recipe.outerArmColor;
+        hiiDensity = v2Recipe.hiiDensity;
+        bulgeFactor = v2Recipe.morphology === 'irregular' ? 0.35 : 1.0;
+        spiralPitch = v2Recipe.spiralPitch;
+      }
+    }
+
+    params[28] = basis.right.x;
+    params[29] = basis.right.y;
+    params[30] = basis.right.z;
+    params[31] = tanHalfFovY;
+    params[32] = basis.up.x;
+    params[33] = basis.up.y;
+    params[34] = basis.up.z;
+    params[35] = aspect;
+    params[36] = basis.forward.x;
+    params[37] = basis.forward.y;
+    params[38] = basis.forward.z;
+    params[39] = bandIntensity;
+    params[40] = galUX;
+    params[41] = galUY;
+    params[42] = galUZ;
+    params[43] = dustOpacity;
+    params[44] = normX;
+    params[45] = normY;
+    params[46] = normZ;
+    params[47] = diskThickness;
+    params[48] = coreCol[0];
+    params[49] = coreCol[1];
+    params[50] = coreCol[2];
+    params[51] = hiiDensity;
+    params[52] = armCol[0];
+    params[53] = armCol[1];
+    params[54] = armCol[2];
+    params[55] = bulgeFactor;
+    params[56] = roGalX;
+    params[57] = roGalY;
+    params[58] = roGalZ;
+    params[59] = spiralPitch;
 
     device.queue.writeBuffer(uniformBuffer, 0, params);
   }
@@ -753,7 +1036,12 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     };
   }
 
-  function writeGalaxy(time: number, width: number, height: number): GalaxyFrame | null {
+  function writeGalaxy(
+    time: number,
+    width: number,
+    height: number,
+    frameSpinTime?: number,
+  ): GalaxyFrame | null {
     const galaxy = options.galaxy;
     if (!galaxy) {
       lastGalaxy = null;
@@ -762,7 +1050,12 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     }
 
     const v2Recipe = options.v2GalaxyRecipe ?? null;
-    const spinTime = v2Recipe ? wrapSpinTimeS(options.getSpinTime?.() ?? 0) : time;
+    const spinEnabled = Boolean(v2Recipe && options.galaxySpinEnabled !== false);
+    const spinTime = spinEnabled
+      ? (frameSpinTime ?? wrapSpinTimeS(options.getSpinTime?.() ?? 0))
+      : v2Recipe
+        ? 0
+        : time;
     const viewCam = galaxyViewCamera();
 
     // Repack instances only when camera, viewport, or tier changes; on idle v2 frames only the
@@ -784,18 +1077,16 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
         legibility,
       );
 
-      const discMotion = v2Recipe
-        ? {
-            centreUnits: {
-              x: (galaxy.centre.x - viewCam.x) / scaleM,
-              y: (galaxy.centre.y - viewCam.y) / scaleM,
-              z: (galaxy.centre.z - viewCam.z) / scaleM,
-            },
-            radiusUnits: galaxy.radius / scaleM,
-            normal: galaxyDiscBasis(v2Recipe.orientation).normal,
-            spinRadPerS: GALAXY_MOTION_CONFIG.angularSpeedRadPerS,
-          }
-        : undefined;
+      const discMotion = {
+        centreUnits: {
+          x: (galaxy.centre.x - viewCam.x) / scaleM,
+          y: (galaxy.centre.y - viewCam.y) / scaleM,
+          z: (galaxy.centre.z - viewCam.z) / scaleM,
+        },
+        radiusUnits: galaxy.radius / scaleM,
+        normal: v2Recipe ? galaxyDiscBasis(v2Recipe.orientation).normal : GALACTIC_PLANE_NORMAL,
+        spinRadPerS: spinEnabled ? GALAXY_MOTION_CONFIG.angularSpeedRadPerS : 0,
+      };
 
       writeFrameInfo(
         galaxyParams,
@@ -821,7 +1112,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
 
       lastGalaxy = next;
       lastGalaxyKey = key;
-    } else if (v2Recipe) {
+    } else if (spinEnabled) {
       galaxyParams[27] = spinTime;
       device.queue.writeBuffer(galaxyUniform, 0, galaxyParams);
     }
@@ -902,10 +1193,12 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     width: number,
     height: number,
     galaxyFrame: GalaxyFrame | null,
+    frameSpinTime?: number,
   ): V2BodyFrame | null {
     const origin = options.v2GalaxyAddress ?? null;
     if (!origin || options.precision) {
       lastV2Bodies = null;
+      lastV2HomeOpacity = 0;
       lastV2BodyKey = '';
       lastV2Sky = null;
       lastV2SkyKey = '';
@@ -929,15 +1222,21 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     }
 
     const v2Recipe = options.v2GalaxyRecipe ?? null;
-    const spinTime = v2Recipe ? wrapSpinTimeS(options.getSpinTime?.() ?? 0) : time;
+    const spinEnabled = Boolean(v2Recipe && options.galaxySpinEnabled !== false);
+    const spinTime = spinEnabled
+      ? (frameSpinTime ?? wrapSpinTimeS(options.getSpinTime?.() ?? 0))
+      : v2Recipe
+        ? 0
+        : time;
     const identity = galaxyFrame?.identity ?? 0;
     const key = `${viewCam.x},${viewCam.y},${viewCam.z},${width},${height},${viewCam.yaw},${viewCam.pitch},${identity.toFixed(3)},${options.seed},${origin.levels.join('.')}`;
     if (key !== lastV2BodyKey || !lastV2Bodies) {
       frameV2BodiesRepacked = true;
       const scaleM = system ? displayScaleM(system) : options.phenomenon ? options.phenomenon.radiusM : 1;
       const homeBodyOpacity = options.galaxy
-        ? 0.55 * Math.min(1, Math.max(0, (identity - 0.12) / 0.65))
+        ? 1.05 * Math.min(1, Math.max(0, (identity - 0.12) / 0.65))
         : 0;
+      lastV2HomeOpacity = homeBodyOpacity;
       const next = writeV2BodyFrame(
         v2BodyData,
         options.seed,
@@ -963,7 +1262,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
               },
               radiusUnits: options.galaxy.radius / scaleM,
               normal: galaxyDiscBasis(v2Recipe.orientation).normal,
-              spinRadPerS: GALAXY_MOTION_CONFIG.angularSpeedRadPerS,
+              spinRadPerS: spinEnabled ? GALAXY_MOTION_CONFIG.angularSpeedRadPerS : 0,
             }
           : undefined;
 
@@ -986,7 +1285,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
 
       lastV2Bodies = next;
       lastV2BodyKey = key;
-    } else if (v2Recipe) {
+    } else if (spinEnabled) {
       v2BodyParams[27] = spinTime;
       device.queue.writeBuffer(v2BodyUniform, 0, v2BodyParams);
     }
@@ -994,17 +1293,36 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     return lastV2Bodies;
   }
 
-  function writePhenomenon(time: number, width: number, height: number): void {
+  function writePhenomenon(
+    time: number,
+    width: number,
+    height: number,
+    frameSpinTime?: number,
+  ): void {
     phenomDrawBindGroups.length = 0;
     if (options.precision) return;
     const phenom = options.phenomenon ?? null;
     if (!phenom && nearbyPhenomena.length === 0) return;
 
     const aspect = width / Math.max(1, height);
+    const animTime = frameSpinTime ?? (options.getSpinTime ? wrapSpinTimeS(options.getSpinTime()) : time);
     const basis = cameraBasis(camera.yaw, camera.pitch);
     const viewProj = multiply(reverseZProjection(aspect, NEAR_UNITS), viewFromBasis(basis));
     const sharedView = { basis, viewProj };
-    const hasNonNebulaFocus = Boolean((phenom && phenom.kind !== 'nebula') || system !== null);
+    const systemExposureCap =
+      lastScene !== null ? 0.22 + 0.78 * Math.max(0, Math.min(1, lastScene.lod)) : 1;
+    const nonNebulaCap = phenom && phenom.kind !== 'nebula' ? 0.42 : 1;
+    const bgGasExposureCap = Math.min(systemExposureCap, nonNebulaCap);
+    const galaxySpinActive = Boolean(
+      options.v2GalaxyRecipe &&
+        options.galaxy &&
+        v2DiscNormal &&
+        options.galaxySpinEnabled !== false &&
+        animTime !== 0,
+    );
+    const nodeOffX = options.nodeOffsetM?.x ?? 0;
+    const nodeOffY = options.nodeOffsetM?.y ?? 0;
+    const nodeOffZ = options.nodeOffsetM?.z ?? 0;
     const drawList = phenomDrawListScratch;
     drawList.length = 0;
 
@@ -1014,7 +1332,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
         phenom,
         camera,
         aspect,
-        time,
+        animTime,
         phenomenonOpacity,
         undefined,
         sharedView,
@@ -1028,6 +1346,13 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     if (nearbyPhenomena.length > 0) {
       const visible = phenomVisibleScratch;
       visible.length = 0;
+      const tanHalfFovY = Math.tan(FOV_Y_RAD * 0.5);
+      const rightX = basis.right.x;
+      const rightY = basis.right.y;
+      const rightZ = basis.right.z;
+      const upX = basis.up.x;
+      const upY = basis.up.y;
+      const upZ = basis.up.z;
       const fwdX = basis.forward.x;
       const fwdY = basis.forward.y;
       const fwdZ = basis.forward.z;
@@ -1037,18 +1362,43 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
 
       for (let idx = 0; idx < nearbyPhenomena.length; idx += 1) {
         const target = nearbyPhenomena[idx]!;
-        const dx = target.offsetM.x - camX;
-        const dy = target.offsetM.y - camY;
-        const dz = target.offsetM.z - camZ;
+        let liveOffsetM = target.offsetM;
+        if (galaxySpinActive && target.unrotatedPosM && options.galaxy && v2DiscNormal) {
+          const rot = rotateGalacticPosition(
+            target.unrotatedPosM,
+            options.galaxy.centre,
+            v2DiscNormal,
+            options.galaxy.radius,
+            animTime,
+          );
+          liveOffsetM = {
+            x: rot.x - nodeOffX,
+            y: rot.y - nodeOffY,
+            z: rot.z - nodeOffZ,
+          };
+        }
+        const dx = liveOffsetM.x - camX;
+        const dy = liveOffsetM.y - camY;
+        const dz = liveOffsetM.z - camZ;
         const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
         const rawMax = target.desc.radiusM * 600;
         const maxDist =
           target.maxVisibleDistM !== undefined ? Math.min(rawMax, target.maxVisibleDistM) : rawMax;
-        if (dist >= maxDist) continue;
+        if (!target.alwaysVisible && dist >= maxDist) continue;
         const forwardDot = dx * fwdX + dy * fwdY + dz * fwdZ;
-        if (forwardDot <= -target.desc.radiusM * 3) continue;
+        const rightDot = dx * rightX + dy * rightY + dz * rightZ;
+        const upDot = dx * upX + dy * upY + dz * upZ;
+        const boundR = target.desc.radiusM * (target.desc.kind === 'black-hole' ? 4.2 : 3.6);
+        if (
+          !target.alwaysVisible &&
+          !isPhenomenonInFrustum(rightDot, upDot, forwardDot, dist, boundR, tanHalfFovY, aspect)
+        ) {
+          continue;
+        }
         let distFade: number;
-        if (target.maxVisibleDistM !== undefined) {
+        if (dist >= maxDist) {
+          distFade = target.alwaysVisible ? 1 : 0;
+        } else if (target.maxVisibleDistM !== undefined) {
           const fullDist = Math.max(1, maxDist * 0.08);
           if (dist <= fullDist) {
             distFade = 1;
@@ -1068,26 +1418,31 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
           target.desc.kind === 'nebula'
             ? 0.22 + 0.78 * Math.min(1, dist / (target.desc.radiusM * 1.8))
             : 1;
-        const focusCap = hasNonNebulaFocus && target.desc.kind === 'nebula' ? 0.52 : 1;
+        const isBgGas =
+          !target.alwaysVisible &&
+          (target.desc.kind === 'nebula' || target.desc.kind === 'supernova');
+        const focusCap = isBgGas ? bgGasExposureCap : 1;
         visible.push({
           target,
           dist,
-          opacity: Math.min(focusCap, distFade * backFade * insideFade),
+          opacity: distFade * backFade * insideFade * focusCap,
+          liveOffsetM,
+          alwaysVisible: target.alwaysVisible,
         });
       }
-      visible.sort((a, b) => b.dist - a.dist);
-      const count = Math.min(MAX_NEARBY_PHENOMENA, visible.length);
-      for (let i = 0; i < count; i += 1) {
-        const entry = visible[i]!;
+      const selected = selectBudgetedPhenomena(visible, MAX_NEARBY_PHENOMENA);
+      for (let i = 0; i < selected.length; i += 1) {
+        const entry = selected[i]!;
+        if (entry.opacity <= 0.001) continue;
         const slot = nearbyPhenomSlots[i]!;
         writePhenomenonUniform(
           slot.params,
           entry.target.desc,
           camera,
           aspect,
-          time,
+          animTime,
           entry.opacity,
-          entry.target.offsetM,
+          entry.liveOffsetM,
           sharedView,
         );
         device.queue.writeBuffer(slot.uniform, 0, slot.params);
@@ -1107,9 +1462,33 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     height: number,
     lod: number,
   ): SceneFrame | null {
-    if (!system) return null;
+    let useApproach = false;
+    let relCam = camera;
+    let sceneLod = lod;
+    let activeSystem = system;
+
+    if (approachSystem) {
+      const relX = camera.x - approachSystem.offsetM.x;
+      const relY = camera.y - approachSystem.offsetM.y;
+      const relZ = camera.z - approachSystem.offsetM.z;
+      const approachDistM = Math.hypot(relX, relY, relZ);
+      const homeDistM = Math.hypot(camera.x, camera.y, camera.z);
+      if (approachDistM < APPROACH_SYSTEM_MAX_DIST_M && (!system || approachDistM < homeDistM)) {
+        useApproach = true;
+        activeSystem = approachSystem.system;
+        relCam = { ...camera, x: relX, y: relY, z: relZ };
+        sceneLod = computeApproachSystemLod(approachDistM, displayScaleM(activeSystem));
+      }
+    }
+
+    if (!activeSystem) {
+      activeSceneUsesApproach = false;
+      lastScene = null;
+      return null;
+    }
+    activeSceneUsesApproach = useApproach;
     const aspect = width / Math.max(1, height);
-    const scene = buildSceneFrame(system, camera, time, aspect, height, lod);
+    const scene = buildSceneFrame(activeSystem, relCam, time, aspect, height, sceneLod);
     lastScene = scene;
 
     sceneParams.set(scene.viewProjection, 0);
@@ -1411,6 +1790,9 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
           : {}),
       });
 
+      hdrPass.setBindGroup(1, skyBindGroup);
+      hdrPass.setBindGroup(2, phenomenonLutBindGroup);
+
       if (hasV2) {
         hdrPass.setPipeline(galaxyBodyPipeline);
         hdrPass.setBindGroup(0, v2BodyBindGroup);
@@ -1424,6 +1806,14 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
         hdrPass.setBindGroup(0, galaxyBindGroup);
         hdrPass.setVertexBuffer(0, galaxyInstanceBuffer);
         hdrPass.draw(6, lastGalaxy!.count);
+        frameDrawCalls += 1;
+      }
+
+      if (hasV2 && hasHome && Boolean(options.v2GalaxyRecipe) && lastV2HomeOpacity > 0.005) {
+        hdrPass.setPipeline(galaxyDustPipeline);
+        hdrPass.setBindGroup(0, v2BodyBindGroup);
+        hdrPass.setVertexBuffer(0, v2BodyBuffer);
+        hdrPass.draw(6, 1, 0, 0);
         frameDrawCalls += 1;
       }
 
@@ -1467,6 +1857,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
 
     pass.setPipeline(skyPipeline);
     pass.setBindGroup(0, skyBindGroup);
+    pass.setBindGroup(1, phenomenonLutBindGroup);
     pass.draw(3);
     frameDrawCalls += 1;
 
@@ -1477,13 +1868,16 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     ) {
       pass.setPipeline(galaxyCompositePipeline);
       pass.setBindGroup(0, galaxyBindGroup);
-      pass.setBindGroup(1, hdrBindGroup);
+      pass.setBindGroup(1, skyBindGroup);
+      pass.setBindGroup(2, phenomenonLutBindGroup);
+      pass.setBindGroup(3, hdrBindGroup);
       pass.draw(3);
       frameDrawCalls += 1;
     }
 
     if (phenomDrawBindGroups.length > 0 && !options.precision) {
       pass.setPipeline(phenomenonPipeline);
+      pass.setBindGroup(1, phenomenonLutBindGroup);
       for (const bindGroup of phenomDrawBindGroups) {
         pass.setBindGroup(0, bindGroup);
         pass.draw(6);
@@ -1491,13 +1885,15 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
       }
     }
 
-    if (system && lastScene) {
+    if ((system || activeSceneUsesApproach) && lastScene) {
+      const activeOrbitBuffer = activeSceneUsesApproach ? approachOrbitBuffer : orbitBuffer;
+      const activeOrbitCount = activeSceneUsesApproach ? approachOrbitVertexCount : orbitVertexCount;
       // Orbits first, so the star's glare sits over them and the planets occlude both.
-      if (orbitVertexCount > 0) {
+      if (activeOrbitBuffer && activeOrbitCount > 0 && lastScene.lod < 0.35) {
         pass.setPipeline(orbitPipeline);
         pass.setBindGroup(0, sceneBindGroup);
-        pass.setVertexBuffer(0, orbitBuffer);
-        pass.draw(orbitVertexCount);
+        pass.setVertexBuffer(0, activeOrbitBuffer);
+        pass.draw(activeOrbitCount);
         frameDrawCalls += 1;
       }
 
@@ -1513,13 +1909,15 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
       pass.draw(6);
       frameDrawCalls += 1;
 
-      pass.setPipeline(planetPipeline);
-      pass.setBindGroup(0, sceneBindGroup);
-      pass.setVertexBuffer(0, sphereVertexBuffer);
-      pass.setIndexBuffer(sphereIndexBuffer, 'uint16');
-      pass.setVertexBuffer(1, instanceBuffer);
-      pass.drawIndexed(sphere.indexCount, Math.min(lastScene.planets.length, MAX_PLANETS));
-      frameDrawCalls += 1;
+      if (lastScene.lod < 0.70) {
+        pass.setPipeline(planetPipeline);
+        pass.setBindGroup(0, sceneBindGroup);
+        pass.setVertexBuffer(0, sphereVertexBuffer);
+        pass.setIndexBuffer(sphereIndexBuffer, 'uint16');
+        pass.setVertexBuffer(1, instanceBuffer);
+        pass.drawIndexed(sphere.indexCount, Math.min(lastScene.planets.length, MAX_PLANETS));
+        frameDrawCalls += 1;
+      }
     }
 
     pass.end();
@@ -1543,10 +1941,14 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
   async function reloadSky(source: string): Promise<void> {
     const token = ++reloadToken;
     try {
-      const next = await buildSkyPipeline(device, format, source);
+      const next = await buildSkyPipeline(device, format, source, skyPipelineLayout);
       if (disposed || token !== reloadToken) return;
       skyPipeline = next;
-      skyBindGroup = createBindGroup(device, skyPipeline, uniformBuffer);
+      skyBindGroup = device.createBindGroup({
+        label: 'stage0 params',
+        layout: skyUniformLayout,
+        entries: [{ binding: 0, resource: { buffer: uniformBuffer } }],
+      });
       generation += 1;
       options.onPipeline(generation, null);
       console.info(`[ugb] stage0 rebuilt → pipeline generation ${generation}`);
@@ -1633,13 +2035,14 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
   async function reloadBody(source: string): Promise<void> {
     const token = ++reloadToken;
     try {
-      const next = await buildGalaxyBodyPipeline(
+      const next = await buildGalaxyBodyPipelines(
         device,
-        noiseSource + source,
+        noiseSource + skyDustSource + source,
         galaxyPipelineLayout,
       );
       if (disposed || token !== reloadToken) return;
-      galaxyBodyPipeline = next;
+      galaxyBodyPipeline = next.galaxyBodyPipeline;
+      galaxyDustPipeline = next.galaxyDustPipeline;
       generation += 1;
       options.onPipeline(generation, null);
       console.info(`[ugb] galaxy-body rebuilt → pipeline generation ${generation}`);
@@ -1725,18 +2128,19 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     frameDrawCalls = 0;
 
     const time = options.getTime();
-    writeParams(time, canvas.width, canvas.height);
+    const frameSpinTime = options.getSpinTime ? wrapSpinTimeS(options.getSpinTime()) : time;
 
     const t0 = performance.now();
-    const galaxyFrame = writeGalaxy(time, canvas.width, canvas.height);
+    const galaxyFrame = writeGalaxy(time, canvas.width, canvas.height, frameSpinTime);
+    writeParams(time, canvas.width, canvas.height, galaxyFrame?.identity ?? 0, frameSpinTime);
     const t1 = performance.now();
     const fieldFrame = writeField(time, canvas.width, canvas.height);
     const t2 = performance.now();
-    const v2Bodies = writeV2Bodies(time, canvas.width, canvas.height, galaxyFrame);
+    const v2Bodies = writeV2Bodies(time, canvas.width, canvas.height, galaxyFrame, frameSpinTime);
     const t3 = performance.now();
-    writePhenomenon(time, canvas.width, canvas.height);
-    const t4 = performance.now();
     writeScene(time, canvas.width, canvas.height, galaxyFrame?.lod ?? 0);
+    const t4 = performance.now();
+    writePhenomenon(time, canvas.width, canvas.height, frameSpinTime);
     const t5 = performance.now();
 
     const encoder = device.createCommandEncoder({ label: 'stage0 frame' });
@@ -1832,8 +2236,8 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
       writeGalaxyMs: t1 - t0,
       writeFieldMs: t2 - t1,
       writeV2BodiesMs: t3 - t2,
-      writePhenomenonMs: t4 - t3,
-      writeSceneMs: t5 - t4,
+      writePhenomenonMs: t5 - t4,
+      writeSceneMs: t4 - t3,
       encodeSubmitMs: t6 - t5,
       galaxyRepacked: frameGalaxyRepacked,
       v2SkyQueried: frameV2SkyQueried,
@@ -1906,8 +2310,9 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
 
       const encoder = device.createCommandEncoder({ label: 'stage0 sample' });
       const time = options.getTime();
-      writeParams(time, width, height);
-      const galaxyFrame = writeGalaxy(time, width, height);
+      const spinTime = options.getSpinTime ? wrapSpinTimeS(options.getSpinTime()) : time;
+      const galaxyFrame = writeGalaxy(time, width, height, spinTime);
+      writeParams(time, width, height, galaxyFrame?.identity ?? 0, spinTime);
       writeField(time, width, height);
       writeV2Bodies(time, width, height, galaxyFrame);
       writePhenomenon(time, width, height);
@@ -2055,8 +2460,9 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
 
       const encoder = device.createCommandEncoder({ label: 'capture frame pixels' });
       const time = options.getTime();
-      writeParams(time, width, height);
-      const galaxyFrame = writeGalaxy(time, width, height);
+      const spinTime = options.getSpinTime ? wrapSpinTimeS(options.getSpinTime()) : time;
+      const galaxyFrame = writeGalaxy(time, width, height, spinTime);
+      writeParams(time, width, height, galaxyFrame?.identity ?? 0, spinTime);
       writeField(time, width, height);
       writeV2Bodies(time, width, height, galaxyFrame);
       writePhenomenon(time, width, height);
@@ -2166,8 +2572,9 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     try {
       const encoder = device.createCommandEncoder({ label: 'capture departure snapshot' });
       const time = options.getTime();
-      writeParams(time, width, height);
-      const galaxyFrame = writeGalaxy(time, width, height);
+      const spinTime = options.getSpinTime ? wrapSpinTimeS(options.getSpinTime()) : time;
+      const galaxyFrame = writeGalaxy(time, width, height, spinTime);
+      writeParams(time, width, height, galaxyFrame?.identity ?? 0, spinTime);
       const fieldFrame = writeField(time, width, height);
       const v2Bodies = writeV2Bodies(time, width, height, galaxyFrame);
       writePhenomenon(time, width, height);
@@ -2226,6 +2633,8 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     sphereIndexBuffer.destroy();
     instanceBuffer.destroy();
     orbitBuffer.destroy();
+    approachOrbitBuffer?.destroy();
+    approachOrbitBuffer = null;
     timestampQuerySet?.destroy();
     timestampResolveBuffer?.destroy();
     for (const slot of timestampReadbackSlots) {
@@ -2272,6 +2681,22 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     setApproachTarget(target) {
       nearbyPhenomena = target ? [target] : [];
     },
+    setApproachSystem(target) {
+      approachSystem = target;
+      if (!target) return;
+      if (target.system !== approachOrbitSystemRef) {
+        approachOrbitBuffer?.destroy();
+        const verts = buildOrbitVertices(target.system);
+        approachOrbitVertexCount = verts.length / 4;
+        approachOrbitBuffer = device.createBuffer({
+          label: 'approach orbit rings',
+          size: Math.max(4, verts.byteLength),
+          usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+        });
+        if (verts.byteLength > 0) device.queue.writeBuffer(approachOrbitBuffer, 0, verts);
+        approachOrbitSystemRef = target.system;
+      }
+    },
     setNearbyPhenomena(targets) {
       nearbyPhenomena = targets;
     },
@@ -2302,18 +2727,6 @@ function buildOrbitVertices(system: StarSystem): Float32Array {
   return data;
 }
 
-function createBindGroup(
-  device: GPUDevice,
-  pipeline: GPURenderPipeline,
-  uniformBuffer: GPUBuffer,
-): GPUBindGroup {
-  return device.createBindGroup({
-    label: 'stage0 params',
-    layout: pipeline.getBindGroupLayout(0),
-    entries: [{ binding: 0, resource: { buffer: uniformBuffer } }],
-  });
-}
-
 async function compileModule(
   device: GPUDevice,
   label: string,
@@ -2335,11 +2748,11 @@ async function compileModule(
   return module;
 }
 
-async function guardPipeline(
+async function guardPipeline<T>(
   device: GPUDevice,
   what: string,
-  build: () => Promise<GPURenderPipeline>,
-): Promise<GPURenderPipeline> {
+  build: () => Promise<T>,
+): Promise<T> {
   device.pushErrorScope('validation');
   try {
     const pipeline = await build();
@@ -2356,12 +2769,13 @@ async function buildSkyPipeline(
   device: GPUDevice,
   format: GPUTextureFormat,
   source: string,
+  pipelineLayout: GPUPipelineLayout,
 ): Promise<GPURenderPipeline> {
-  const module = await compileModule(device, 'stage0', noiseSource + source);
+  const module = await compileModule(device, 'stage0', noiseSource + skyDustSource + source);
   return guardPipeline(device, 'sky', () =>
     device.createRenderPipelineAsync({
       label: 'stage0',
-      layout: 'auto',
+      layout: pipelineLayout,
       vertex: { module, entryPoint: 'vs' },
       fragment: { module, entryPoint: 'fs', targets: [{ format }] },
       primitive: { topology: 'triangle-list' },
@@ -2392,7 +2806,7 @@ async function buildGalaxyPipelines(
   layout: GPUPipelineLayout,
   compositeLayout: GPUPipelineLayout,
 ): Promise<{ galaxyPipeline: GPURenderPipeline; galaxyCompositePipeline: GPURenderPipeline }> {
-  const module = await compileModule(device, 'galaxy', source);
+  const module = await compileModule(device, 'galaxy', skyDustSource + source);
   const galaxyPipeline = await guardPipeline(device, 'galaxy', () =>
     device.createRenderPipelineAsync({
       label: 'galaxy impostors',
@@ -2453,35 +2867,37 @@ async function buildGalaxyPipelines(
   return { galaxyPipeline, galaxyCompositePipeline };
 }
 
-async function buildGalaxyBodyPipeline(
+async function buildGalaxyBodyPipelines(
   device: GPUDevice,
   source: string,
   layout: GPUPipelineLayout,
-): Promise<GPURenderPipeline> {
+): Promise<{ galaxyBodyPipeline: GPURenderPipeline; galaxyDustPipeline: GPURenderPipeline }> {
   const module = await compileModule(device, 'galaxy body', source);
-  return guardPipeline(device, 'galaxy body', () =>
+  const bodyVertex: GPUVertexState = {
+    module,
+    entryPoint: 'vs_body',
+    buffers: [
+      {
+        arrayStride: BODY_INSTANCE_FLOATS * 4,
+        stepMode: 'instance',
+        attributes: [
+          { shaderLocation: 0, offset: 0, format: 'float32x4' },
+          { shaderLocation: 1, offset: 4 * 4, format: 'float32x4' },
+          { shaderLocation: 2, offset: 8 * 4, format: 'float32x4' },
+          { shaderLocation: 3, offset: 12 * 4, format: 'float32x4' },
+          { shaderLocation: 4, offset: 16 * 4, format: 'float32x4' },
+          { shaderLocation: 5, offset: 20 * 4, format: 'float32x4' },
+          { shaderLocation: 6, offset: 24 * 4, format: 'float32x4' },
+        ],
+      },
+    ],
+  };
+
+  const galaxyBodyPipeline = await guardPipeline(device, 'galaxy body', () =>
     device.createRenderPipelineAsync({
       label: 'galaxy body',
       layout,
-      vertex: {
-        module,
-        entryPoint: 'vs_body',
-        buffers: [
-          {
-            arrayStride: BODY_INSTANCE_FLOATS * 4,
-            stepMode: 'instance',
-            attributes: [
-              { shaderLocation: 0, offset: 0, format: 'float32x4' },
-              { shaderLocation: 1, offset: 4 * 4, format: 'float32x4' },
-              { shaderLocation: 2, offset: 8 * 4, format: 'float32x4' },
-              { shaderLocation: 3, offset: 12 * 4, format: 'float32x4' },
-              { shaderLocation: 4, offset: 16 * 4, format: 'float32x4' },
-              { shaderLocation: 5, offset: 20 * 4, format: 'float32x4' },
-              { shaderLocation: 6, offset: 24 * 4, format: 'float32x4' },
-            ],
-          },
-        ],
-      },
+      vertex: bodyVertex,
       fragment: {
         module,
         entryPoint: 'fs_body',
@@ -2498,6 +2914,30 @@ async function buildGalaxyBodyPipeline(
       primitive: { topology: 'triangle-list', cullMode: 'none' },
     }),
   );
+
+  const galaxyDustPipeline = await guardPipeline(device, 'galaxy dust', () =>
+    device.createRenderPipelineAsync({
+      label: 'galaxy dust',
+      layout,
+      vertex: bodyVertex,
+      fragment: {
+        module,
+        entryPoint: 'fs_dust',
+        targets: [
+          {
+            format: GALAXY_HDR_FORMAT,
+            blend: {
+              color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+              alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+            },
+          },
+        ],
+      },
+      primitive: { topology: 'triangle-list', cullMode: 'none' },
+    }),
+  );
+
+  return { galaxyBodyPipeline, galaxyDustPipeline };
 }
 
 async function buildPhenomenonPipeline(
@@ -2735,12 +3175,17 @@ if (import.meta.hot) {
     const source = (module as { default?: unknown } | undefined)?.default;
     if (typeof source === 'string') void activeReload?.mask?.(source);
   });
-  // The noise module is shared, so an edit to it invalidates the dependent pipelines.
+  // The noise & sky-dust modules are shared, so an edit to either invalidates dependent pipelines.
   import.meta.hot.accept('./noise.wgsl?raw', () => {
     if (typeof stage0Source === 'string') void activeReload?.sky?.(stage0Source);
     if (typeof sceneSource === 'string') void activeReload?.scene?.(sceneSource);
     if (typeof galaxyBodySource === 'string') void activeReload?.body?.(galaxyBodySource);
     if (typeof phenomenonSource === 'string') void activeReload?.phenomenon?.(phenomenonSource);
     if (typeof tierMaskSource === 'string') void activeReload?.mask?.(tierMaskSource);
+  });
+  import.meta.hot.accept('./sky-dust.wgsl?raw', () => {
+    if (typeof stage0Source === 'string') void activeReload?.sky?.(stage0Source);
+    if (typeof galaxySource === 'string') void activeReload?.galaxy?.(galaxySource);
+    if (typeof galaxyBodySource === 'string') void activeReload?.body?.(galaxyBodySource);
   });
 }

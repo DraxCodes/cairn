@@ -9,27 +9,58 @@
 import { formatAddress, type Address } from '../../frame/address';
 import { fnv1a32 } from '../../lib/hash';
 import { createRng, type Rng } from '../../lib/random';
+import { DEFAULT_CATALOG_REGISTRY } from '../catalog';
 import {
   DISC_SCALE_LENGTH_FRACTION,
   DISC_THICKNESS_FRACTION,
   LOCAL_RADIUS_M,
+  LY_M,
   type GalaxyShape,
   type Vec3,
 } from '../disc';
 import { GALAXY_TIER_STARS, type Galaxy, type GalaxyStar, type GalaxyTier } from '../galaxy';
 import { sectorCountForSize, sectorIndexForAngle } from '../levels';
+import { ACTIVE_WORLD_CACHE, resolveEntityNodeOffsetM } from '../persistence';
 import { GALAXY_RADIUS_MAX_M } from '../../render/scale';
 import { v2NodeAddress, v2ObjectOf, v2SmbhAddress } from './address';
-import { galaxyRecipe, type GalaxyOrientation, type GalaxyRecipe, type Rgb } from './recipes';
-import { classifyNode } from './taxonomy';
+import {
+  galaxyDiscBasis,
+  rotateGalaxyPoint,
+  type GalaxyDiscBasis,
+} from './galaxy-motion';
+import { galaxyRecipe, type GalaxyRecipe, type Rgb } from './recipes';
+import { classifyNode, type NodeKind } from './taxonomy';
 
 export const V2_GALAXY_VERSION = 2;
 
-export interface GalaxyDiscBasis {
-  readonly u: Vec3;
-  readonly v: Vec3;
-  readonly normal: Vec3;
+/** Minimum clear radius (550 ly) around home star for procedural nebulae and supernovae, modeling the Local Bubble. */
+export const LOCAL_BUBBLE_RADIUS_M = 550 * LY_M;
+
+function applyLocalBubbleExclusion(
+  x: number,
+  y: number,
+  z: number,
+  nodeKind: NodeKind,
+  saltIndex: number,
+): Vec3 {
+  if (nodeKind !== 'nebula' && nodeKind !== 'supernova') {
+    return { x, y, z };
+  }
+  const dist = Math.hypot(x, y, z);
+  if (dist >= LOCAL_BUBBLE_RADIUS_M) {
+    return { x, y, z };
+  }
+  // Pure hash of the deterministic loop index so we never perturb `localRng` or `discRng`.
+  const frac = (((saltIndex + 1) * 2654435761) >>> 0) / 4294967296;
+  const targetDist = LOCAL_BUBBLE_RADIUS_M + frac * 1850 * LY_M;
+  if (dist > 1e-9) {
+    const scale = targetDist / dist;
+    return { x: x * scale, y: y * scale, z: z * scale };
+  }
+  return { x: targetDist, y: 0, z: 0 };
 }
+
+export { galaxyDiscBasis, rotateGalaxyPoint, type GalaxyDiscBasis };
 
 function gaussian(rng: Rng): number {
   const u1 = Math.max(1e-9, rng.next());
@@ -37,45 +68,11 @@ function gaussian(rng: Rng): number {
   return Math.sqrt(-2 * Math.log(u1)) * Math.cos(2 * Math.PI * u2);
 }
 
-/**
- * Transform a disc-local vector `(x, y, z)` (with `x, z` in the galactic plane and `y` normal
- * to it) into root/world orientation using `yaw` (around Y), `roll` (around Z), then `tilt` (around X).
- */
-export function rotateGalaxyPoint(p: Vec3, orientation: GalaxyOrientation): Vec3 {
-  // 1. Yaw about Y (in-plane spin)
-  const cy = Math.cos(orientation.yawRad);
-  const sy = Math.sin(orientation.yawRad);
-  const x1 = p.x * cy + p.z * sy;
-  const y1 = p.y;
-  const z1 = -p.x * sy + p.z * cy;
-
-  // 2. Roll about Z
-  const cz = Math.cos(orientation.rollRad);
-  const sz = Math.sin(orientation.rollRad);
-  const x2 = x1 * cz - y1 * sz;
-  const y2 = x1 * sz + y1 * cz;
-  const z2 = z1;
-
-  // 3. Tilt about X (matches GALACTIC_PLANE_TILT_RAD when roll === 0)
-  const cx = Math.cos(orientation.tiltRad);
-  const sx = Math.sin(orientation.tiltRad);
-  return {
-    x: x2,
-    y: y2 * cx - z2 * sx,
-    z: y2 * sx + z2 * cx,
-  };
-}
-
-/**
- * Orthonormal basis `(u, v, normal)` for a galaxy's disc plane in world space.
- * `u` maps to `uv.x` (`theta = 0`) and `v` maps to `uv.y` (`theta = pi/2`) in `galaxy-body.wgsl`.
- */
-export function galaxyDiscBasis(orientation: GalaxyOrientation): GalaxyDiscBasis {
-  return {
-    u: rotateGalaxyPoint({ x: 1, y: 0, z: 0 }, orientation),
-    v: rotateGalaxyPoint({ x: 0, y: 0, z: 1 }, orientation),
-    normal: rotateGalaxyPoint({ x: 0, y: 1, z: 0 }, orientation),
-  };
+function smoothstep(edge0: number, edge1: number, x: number): number {
+  const span = edge1 - edge0;
+  if (Math.abs(span) < 1e-12) return x >= edge1 ? 1 : 0;
+  const t = Math.max(0, Math.min(1, (x - edge0) / span));
+  return t * t * (3 - 2 * t);
 }
 
 function mixRgb(a: Rgb, b: Rgb, t: number): Rgb {
@@ -118,7 +115,7 @@ function sampleMorphologyPoint(
   const thick = Math.max(DISC_THICKNESS_FRACTION, recipe.diskThicknessFraction);
 
   if (recipe.morphology === 'elliptical') {
-    const rNorm = Math.pow(rng.next(), 0.48) * 0.95;
+    const rNorm = Math.min(1.45, 0.24 * Math.pow(-Math.log(1 - rng.next() * 0.985), 1.25));
     const cosP = rng.range(-1, 1);
     const sinP = Math.sqrt(Math.max(0, 1 - cosP * cosP));
     const az = rng.range(0, Math.PI * 2);
@@ -163,7 +160,7 @@ function sampleMorphologyPoint(
   if (recipe.morphology === 'ring') {
     const roll = rng.next();
     if (roll < 0.28) {
-      const rNorm = recipe.bulgeRadius * Math.cbrt(rng.next());
+      const rNorm = recipe.bulgeRadius * 1.15 * Math.pow(rng.next(), 1.65);
       const cosP = rng.range(-1, 1);
       const sinP = Math.sqrt(Math.max(0, 1 - cosP * cosP));
       const az = rng.range(0, Math.PI * 2);
@@ -199,13 +196,14 @@ function sampleMorphologyPoint(
   }
 
   // Spiral, barred-spiral, lenticular
-  const bulgeProb = recipe.morphology === 'lenticular' ? 0.34 : 0.19;
-  const barProb = recipe.barStrength > 0.2 ? 0.13 * recipe.barStrength : 0;
+  const bulgeProb = recipe.morphology === 'lenticular' ? 0.34 : 0.20;
+  const barProb = recipe.barStrength > 0.2 ? 0.18 * recipe.barStrength : 0;
   const haloProb = recipe.haloFraction;
   const u = rng.next();
 
   if (u < bulgeProb) {
-    const rNorm = recipe.bulgeRadius * 1.15 * Math.cbrt(rng.next());
+    // Centrally peaked Sérsic bulge so the galactic core glows densely instead of forming a hollow ring.
+    const rNorm = recipe.bulgeRadius * 1.18 * Math.pow(rng.next(), 1.65);
     const cosP = rng.range(-1, 1);
     const sinP = Math.sqrt(Math.max(0, 1 - cosP * cosP));
     const az = rng.range(0, Math.PI * 2);
@@ -226,10 +224,10 @@ function sampleMorphologyPoint(
 
   if (u < bulgeProb + barProb) {
     // Elongated central bar aligned with local +X/-X (`uv.x` in galaxy-body.wgsl)
-    const halfLen = (0.24 + recipe.barLength * 0.45) * R;
-    const x = gaussian(rng) * halfLen * 0.55;
-    const z = gaussian(rng) * halfLen * 0.16;
-    const y = gaussian(rng) * thick * 1.2 * R;
+    const halfLen = (0.20 + recipe.barLength * 0.42) * R;
+    const x = gaussian(rng) * halfLen * 0.52;
+    const z = gaussian(rng) * halfLen * 0.14;
+    const y = gaussian(rng) * thick * 1.35 * R;
     const rNorm = Math.min(1, Math.hypot(x, z) / R);
     return {
       local: { x, y, z },
@@ -242,7 +240,7 @@ function sampleMorphologyPoint(
   }
 
   if (u < bulgeProb + barProb + haloProb) {
-    const rNorm = Math.min(1, Math.pow(rng.next(), 0.6) * 1.05);
+    const rNorm = Math.min(1.48, 0.18 + Math.pow(rng.next(), 1.55) * 1.30);
     const cosP = rng.range(-1, 1);
     const sinP = Math.sqrt(Math.max(0, 1 - cosP * cosP));
     const az = rng.range(0, Math.PI * 2);
@@ -261,14 +259,11 @@ function sampleMorphologyPoint(
     };
   }
 
-  // Smooth exponential radial draw
-  const scale = DISC_SCALE_LENGTH_FRACTION;
-  let rNorm = -scale * Math.log(1 - rng.next() * 0.96);
-  rNorm = Math.max(0.04, Math.min(1.0, rNorm));
-  const r = rNorm * R;
-
-  if (recipe.morphology === 'lenticular' || recipe.armCount < 2 || rng.chance(0.32)) {
-    // Smooth inter-arm exponential disc population (keeps lanes misty, never empty)
+  if (recipe.morphology === 'lenticular' || recipe.armCount < 2 || rng.chance(0.24)) {
+    // Smooth inter-arm exponential disc population (recedes softly inward instead of piling at r = 1.0)
+    const rawInter = -0.25 * Math.log(1 - rng.next() * 0.985);
+    const rNorm = Math.max(0.04, rawInter > 0.96 ? 0.12 + 0.80 * rng.next() : rawInter);
+    const r = rNorm * R;
     const az = rng.range(0, Math.PI * 2);
     return {
       local: {
@@ -286,12 +281,27 @@ function sampleMorphologyPoint(
 
   // Organic spiral arm placement matching `galaxy-body.wgsl` phase:
   // `theta = pitch * log(max(rNorm, 0.045)) + armIdx * 2π / armCount`
-  const armIdx = rng.int(0, recipe.armCount - 1);
+  // For 4-arm barred spirals, bias density onto the two major arms anchored at the bar ends.
+  let armIdx: number;
+  let isMinorArm = false;
+  if (recipe.armCount === 4 && recipe.barStrength > 0.35) {
+    const major = rng.chance(0.66);
+    armIdx = major ? (rng.chance(0.5) ? 0 : 2) : rng.chance(0.5) ? 1 : 3;
+    isMinorArm = !major;
+  } else {
+    armIdx = rng.int(0, recipe.armCount - 1);
+  }
+  const maxArmR = isMinorArm ? 1.18 : 1.38;
+  const rawArm = -0.33 * Math.log(1 - rng.next() * 0.988);
+  const rNorm = Math.max(0.04, rawArm > maxArmR ? 0.18 + 0.82 * maxArmR * rng.next() : rawArm);
+  const r = rNorm * R;
   const armOffset = (armIdx * Math.PI * 2) / recipe.armCount;
-  const ridgeTheta = recipe.spiralPitch * Math.log(Math.max(rNorm, 0.045)) + armOffset;
-  const angularJitter = gaussian(rng) * (0.28 + recipe.armSpread * 0.55);
+  const wave = 0.12 * Math.sin(rNorm * 10.5 + armIdx * 2.1);
+  const ridgeTheta = recipe.spiralPitch * Math.log(Math.max(rNorm, 0.045)) + armOffset + wave;
+  const spreadScale = isMinorArm ? 1.18 : recipe.barStrength > 0.35 ? 0.80 : 1.0;
+  const angularJitter = gaussian(rng) * (0.20 + recipe.armSpread * 0.50) * spreadScale;
   const az = ridgeTheta + angularJitter;
-  const onArm = Math.exp(-(angularJitter * angularJitter) / (2 * 0.35 * 0.35));
+  const onArm = Math.exp(-(angularJitter * angularJitter) / (2 * 0.32 * 0.32)) * (isMinorArm ? 0.78 : 1.0);
 
   return {
     local: {
@@ -359,13 +369,15 @@ export function generateGalaxyV2(seed: string, address: Address, tier: GalaxyTie
   for (let i = 0; i < counts.local; i += 1) {
     const pos = sampleLocalStar(localRng);
     const nodeAddr = v2NodeAddress(obj, 0, i + 1);
+    const localKind = classifyNode(seed, nodeAddr);
+    const placed = applyLocalBubbleExclusion(pos.x, pos.y, pos.z, localKind, i);
     const base = Math.pow(localRng.next(), 2.2);
     const color = mixRgb(recipe.coreColor, recipe.outerArmColor, localRng.next() * 0.65);
     stars.push({
       address: nodeAddr,
-      x: pos.x,
-      y: pos.y,
-      z: pos.z,
+      x: placed.x,
+      y: placed.y,
+      z: placed.z,
       brightness: 0.14 + 0.86 * base,
       color,
       size: 0.6 + 0.9 * base,
@@ -410,42 +422,74 @@ export function generateGalaxyV2(seed: string, address: Address, tier: GalaxyTie
     const sector = sectorIndexForAngle(sample.azimuth, sectors, 0);
     const nodeAddr = v2NodeAddress(obj, sector, counts.local + i + 1);
     const nodeKind = classifyNode(seed, nodeAddr);
+    const adjusted = applyLocalBubbleExclusion(x, y, z, nodeKind, counts.local + i);
+    x = adjusted.x;
+    y = adjusted.y;
+    z = adjusted.z;
 
     const uBright = discRng.next();
     let brightness = sample.inBulge
-      ? 0.08 + 0.62 * Math.pow(uBright, 2.4)
-      : 0.10 + 0.85 * Math.pow(uBright, 2.6);
+      ? 0.10 + 0.65 * Math.pow(uBright, 2.2) + (sample.rNorm < 0.08 ? 0.18 : 0)
+      : 0.08 + 0.88 * Math.pow(uBright, 2.6);
 
     let color: Rgb;
     if (sample.inBulge) {
-      color = mixRgb(recipe.coreColor, recipe.midDiskColor, discRng.range(0, 0.45));
+      color = mixRgb(recipe.coreColor, recipe.midDiskColor, discRng.range(0, 0.38));
     } else if (sample.inHalo) {
       color = mixRgb(recipe.midDiskColor, recipe.coreColor, 0.35);
-      brightness *= 0.65;
+      brightness *= 0.52;
     } else {
-      color = mixRgb(recipe.midDiskColor, recipe.outerArmColor, Math.min(1, sample.onArm * 0.8 + sample.rNorm * 0.35));
+      color = mixRgb(
+        recipe.midDiskColor,
+        recipe.outerArmColor,
+        Math.min(1, sample.onArm * 0.82 + sample.rNorm * 0.35),
+      );
+      if (sample.onArm > 0.55) {
+        if (discRng.chance(0.07)) {
+          color = mixRgb(color, recipe.hiiColor, 0.78);
+        } else {
+          color = mixRgb(color, [0.92, 0.96, 1.0], 0.45 * uBright);
+        }
+      } else if (sample.onArm < 0.2) {
+        brightness *= 0.68;
+      }
     }
 
-    let size = sample.inBulge ? 0.55 + 0.40 * uBright : 0.65 + 0.95 * uBright;
+    const sizePow = Math.pow(uBright, 1.75);
+    let size = sample.inBulge ? 0.34 + 0.52 * sizePow : 0.38 + 0.98 * sizePow;
 
-    // Subtle node-kind accents for non-star phenomena
+    let outerFade = 1;
+    if (sample.inHalo || recipe.morphology === 'elliptical') {
+      outerFade = smoothstep(1.45, 0.22, sample.rNorm);
+    } else if (!sample.inBulge) {
+      const outerEdge = 0.72 + sample.onArm * 0.56;
+      outerFade = smoothstep(outerEdge * 1.12, outerEdge * 0.36, sample.rNorm);
+    }
+    brightness = Math.max(0.015, brightness * (0.08 + 0.92 * outerFade));
+    size *= 0.52 + 0.48 * outerFade;
+
+    // Subtle node-kind accents (never inflated into outer confetti polka-dots)
     if (nodeKind === 'nebula') {
-      color = mixRgb(color, recipe.hiiColor, 0.72);
-      size = Math.min(1.65, size + 0.25);
+      if (sample.onArm > 0.35) {
+        color = mixRgb(color, recipe.hiiColor, 0.42 * sample.onArm * outerFade);
+        size = Math.min(1.15, size + 0.06 * sample.onArm);
+      }
     } else if (nodeKind === 'supernova') {
-      color = [0.75, 0.88, 1.0];
-      brightness = Math.min(1, brightness + 0.35);
-      size = 1.45;
+      color = mixRgb(color, [0.78, 0.90, 1.0], 0.65);
+      brightness = Math.min(1, brightness + 0.14 * outerFade);
+      size = Math.min(1.10, size + 0.08);
     } else if (nodeKind === 'rogue-star') {
       color = [0.85, 0.93, 1.0];
-      size = Math.min(1.35, size + 0.1);
+      size = Math.min(1.10, size + 0.04);
     } else if (nodeKind === 'rogue-planet') {
       color = [0.55, 0.62, 0.78];
-      brightness = Math.max(0.12, brightness * 0.72);
+      brightness = Math.max(0.08, brightness * 0.72);
     } else if (nodeKind === 'megastructure') {
       color = [0.45, 0.92, 1.0];
+      size = Math.min(1.10, size);
     } else if (nodeKind === 'black-hole') {
       color = [1.0, 0.78, 0.52];
+      size = Math.min(1.10, size);
     }
 
     stars.push({
@@ -468,4 +512,85 @@ export function generateGalaxyV2(seed: string, address: Address, tier: GalaxyTie
     shape: recipeToShape(recipe),
     stars,
   };
+}
+
+/**
+ * Merge Layer 1 (real-world astronomical catalog) and Layer 2 (persistent authored entities)
+ * for `galaxyAddress` into an already-generated `Galaxy` in `O(N_external)` time once per
+ * galaxy entry, supporting both additive landmark bands and sparse overrides of procedural stars.
+ */
+export function mergeGalaxyExternalNodes(
+  galaxy: Galaxy,
+  galaxyAddress: Address,
+  seed: string = 'ugb-0',
+): Galaxy {
+  const obj = v2ObjectOf(galaxyAddress) ?? galaxyAddress;
+  const catalogNodes = DEFAULT_CATALOG_REGISTRY.nodesInGalaxy(obj);
+  const authoredNodes = ACTIVE_WORLD_CACHE.nodesInGalaxy(obj);
+  if (catalogNodes.length === 0 && authoredNodes.length === 0) return galaxy;
+
+  const recipe = galaxyRecipe(seed, obj);
+  const stars = [...galaxy.stars];
+  const indexByAddr = new Map<string, number>();
+  for (let i = 0; i < stars.length; i += 1) {
+    indexByAddr.set(formatAddress(stars[i]!.address), i);
+  }
+
+  const upsertStar = (star: GalaxyStar): void => {
+    const key = formatAddress(star.address);
+    const existingIdx = indexByAddr.get(key);
+    if (existingIdx !== undefined) {
+      stars[existingIdx] = star;
+    } else {
+      indexByAddr.set(key, stars.length);
+      stars.push(star);
+    }
+  };
+
+  for (const cat of catalogNodes) {
+    upsertStar({
+      address: cat.address,
+      x: cat.offsetM.x,
+      y: cat.offsetM.y,
+      z: cat.offsetM.z,
+      brightness: cat.brightness,
+      color: cat.color,
+      size: cat.size,
+      home: false,
+      landmark: true,
+    });
+  }
+
+  for (const auth of authoredNodes) {
+    const parts = auth.address.replace(/^v\d+\//, '').split('.').map(Number);
+    if (parts.length < 6 || parts.some((n) => !Number.isFinite(n))) continue;
+    const addr: Address = { version: 2, levels: parts };
+    const offset = resolveEntityNodeOffsetM(auth, recipe.orientation);
+    const payload = (auth.payload ?? {}) as {
+      readonly color?: Rgb;
+      readonly brightness?: number;
+      readonly size?: number;
+    };
+    const defaultCol: Rgb =
+      auth.kind === 'megastructure'
+        ? [0.42, 0.94, 1.0]
+        : auth.kind === 'nebula'
+          ? [1.0, 0.45, 0.65]
+          : auth.kind === 'black-hole'
+            ? [1.0, 0.8, 0.52]
+            : [0.98, 0.94, 0.86];
+    upsertStar({
+      address: addr,
+      x: offset.x,
+      y: offset.y,
+      z: offset.z,
+      brightness: payload.brightness ?? 0.96,
+      color: payload.color ?? defaultCol,
+      size: payload.size ?? 1.5,
+      home: false,
+      landmark: true,
+    });
+  }
+
+  return { ...galaxy, stars };
 }

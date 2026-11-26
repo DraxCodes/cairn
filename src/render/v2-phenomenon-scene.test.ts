@@ -14,8 +14,11 @@ import {
 import {
   PHENOMENON_FLOATS,
   approachDescriptorForStarSystem,
+  deduplicateStaticNebulae,
   defaultPhenomenonCamera,
+  isPhenomenonInFrustum,
   resolveV2Phenomenon,
+  selectBudgetedPhenomena,
   writePhenomenonUniform,
   type V2PhenomenonDescriptor,
 } from './v2-phenomenon-scene';
@@ -143,5 +146,72 @@ describe('v2-phenomenon-scene', () => {
     expect(desc!.name).toBe('Sol');
     expect(desc!.radiusM).toBeGreaterThan(0);
     expect(Number.isFinite(desc!.radiusM)).toBe(true);
+  });
+
+  it('wraps huge epoch timestamps cleanly into [0, 4096) to preserve float32 shader precision', () => {
+    const desc = resolveV2Phenomenon('ugb-0', findNodeOfKind('supernova'))!;
+    const cam = defaultPhenomenonCamera(desc);
+    const buf = new Float32Array(PHENOMENON_FLOATS);
+    writePhenomenonUniform(buf, desc, cam, 16 / 9, 850_000_000.25);
+    expect(buf[28]).toBeGreaterThanOrEqual(0);
+    expect(buf[28]).toBeLessThan(4096);
+    expect(Math.abs((buf[28]! % 1) - 0.25)).toBeLessThan(1e-3);
+  });
+
+  it('deduplicates procedural nebulae statically while preserving all landmarks and non-nebula nodes', () => {
+    const items = [
+      { id: 'proc-close-to-landmark', kind: 'nebula', x: 10, y: 0, z: 0, landmark: false },
+      { id: 'lm-1', kind: 'nebula', x: 0, y: 0, z: 0, landmark: true },
+      { id: 'lm-2', kind: 'nebula', x: 20, y: 0, z: 0, landmark: true },
+      { id: 'sn-close', kind: 'supernova', x: 5, y: 0, z: 0, landmark: false },
+      { id: 'proc-kept-1', kind: 'nebula', x: 200, y: 0, z: 0, landmark: false },
+      { id: 'proc-dup', kind: 'nebula', x: 230, y: 10, z: 0, landmark: false },
+      { id: 'proc-kept-2', kind: 'nebula', x: 350, y: 0, z: 0, landmark: false },
+    ];
+    const kept = deduplicateStaticNebulae(items, 95).map((x) => x.id);
+    // Landmarks (lm-1, lm-2) are preserved regardless of proximity, and proc-close-to-landmark is
+    // deterministically pruned even though it appeared earlier in input order.
+    expect(kept).toEqual(['lm-1', 'lm-2', 'sn-close', 'proc-kept-1', 'proc-kept-2']);
+  });
+
+  it('culls off-screen phenomena conservatively while always keeping immersed nebulae', () => {
+    const tanHalfFovY = Math.tan(Math.PI / 6); // 60° vertical FOV
+    const aspect = 1.6;
+    // Dead ahead
+    expect(isPhenomenonInFrustum(0, 0, 1000, 1000, 50, tanHalfFovY, aspect)).toBe(true);
+    // Grazing right frustum edge: 1000 * tan(30°) * 1.6 = ~923.76; sphere radius 50 intersects 960
+    expect(isPhenomenonInFrustum(960, 0, 1000, 1386, 50, tanHalfFovY, aspect)).toBe(true);
+    // Strictly outside right frustum plane
+    expect(isPhenomenonInFrustum(1200, 0, 1000, 1562, 50, tanHalfFovY, aspect)).toBe(false);
+    // Strictly outside top frustum plane
+    expect(isPhenomenonInFrustum(0, 900, 1000, 1345, 50, tanHalfFovY, aspect)).toBe(false);
+    // Strictly behind camera
+    expect(isPhenomenonInFrustum(0, 0, -200, 200, 50, tanHalfFovY, aspect)).toBe(false);
+    // Behind-facing vector but immersed inside boundRadiusM * 1.85 -> never culled
+    expect(isPhenomenonInFrustum(0, 0, -60, 60, 50, tanHalfFovY, aspect)).toBe(true);
+  });
+
+  it('selects closest phenomena first and fades smoothly to zero at the budget cutoff', () => {
+    const makeItems = (d1: number, d2: number, d3: number) => [
+      { id: 'far', dist: d3, opacity: 0.9 },
+      { id: 'mid', dist: d2, opacity: 0.9 },
+      { id: 'near', dist: d1, opacity: 0.9 },
+      { id: 'flight', dist: 5000, opacity: 1.0, alwaysVisible: true },
+    ];
+    // Budget of 3: keeps 'flight' (alwaysVisible) + 2 closest ('near', 'mid'); 'far' is excluded.
+    const justInside = selectBudgetedPhenomena(makeItems(100, 990, 1000), 3);
+    expect(justInside.map((x) => x.id)).toEqual(['flight', 'near', 'mid']);
+    // 'flight' keeps full opacity even though dist === 5000 > budgetCutoff (1000)
+    expect(justInside[0]!.opacity).toBeCloseTo(1.0, 5);
+    // 'near' is well below fadeStart (650), so opacity stays unattenuated
+    expect(justInside[1]!.opacity).toBeCloseTo(0.9, 5);
+    // 'mid' at dist=990 just inside cutoff=1000 is faded smoothly near zero (no full-brightness pop)
+    expect(justInside[2]!.opacity).toBeGreaterThan(0);
+    expect(justInside[2]!.opacity).toBeLessThan(0.01);
+
+    // Crossing the boundary slightly deeper (mid enters more clearly into view) stays continuous
+    const slightlyCloser = selectBudgetedPhenomena(makeItems(100, 950, 1000), 3);
+    expect(slightlyCloser[2]!.opacity).toBeGreaterThan(justInside[2]!.opacity);
+    expect(slightlyCloser[2]!.opacity).toBeLessThan(0.1);
   });
 });

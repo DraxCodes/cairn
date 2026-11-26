@@ -9,6 +9,8 @@ import { formatAddress, type Address } from '../../frame/address';
 import { fnv1a32 } from '../../lib/hash';
 import { createRng, type Rng } from '../../lib/random';
 import { GALAXY_RADIUS_MAX_M, GALAXY_RADIUS_MIN_M } from '../../render/scale';
+import { DEFAULT_CATALOG_REGISTRY } from '../catalog';
+import { ACTIVE_WORLD_CACHE } from '../persistence';
 import { AU_M } from '../system';
 import { LY_M } from '../disc';
 import { isSmbhAddress, v2ObjectOf, isV2Address } from './address';
@@ -162,11 +164,11 @@ const HII_PALETTES: readonly Rgb[] = [
   hexLinear('#ff5252'),
 ];
 
-const HOME_GALAXY_CORE_COLOR = hexLinear('#ffdfaa');
-const HOME_GALAXY_MID_COLOR = hexLinear('#f2c088');
-const HOME_GALAXY_ARM_COLOR = hexLinear('#66aeff');
-const HOME_GALAXY_HII_COLOR = hexLinear('#ff5280');
-const HOME_GALAXY_DUST_COLOR = hexLinear('#160c08');
+const HOME_GALAXY_CORE_COLOR = hexLinear('#fff0d6');
+const HOME_GALAXY_MID_COLOR = hexLinear('#e6c9a2');
+const HOME_GALAXY_ARM_COLOR = hexLinear('#7eb8ff');
+const HOME_GALAXY_HII_COLOR = hexLinear('#ff4d88');
+const HOME_GALAXY_DUST_COLOR = hexLinear('#1a0d08');
 const DEFAULT_GALAXY_DUST_COLOR = hexLinear('#140805');
 
 const NEBULA_PALETTES: readonly [Rgb, Rgb, Rgb][] = [
@@ -273,28 +275,69 @@ function drawGalaxyMorphology(rng: Rng): GalaxyMorphology {
   return 'ring';
 }
 
+function applyRecipeOverrides<T extends object>(
+  base: T,
+  catalogPatch?: Partial<T> | null,
+  authoredPatch?: Partial<T> | null,
+): T {
+  if (!catalogPatch && !authoredPatch) return base;
+  return {
+    ...base,
+    ...(catalogPatch ?? {}),
+    ...(authoredPatch ?? {}),
+  };
+}
+
+function authoredPayloadFor(address: Address): Record<string, unknown> | null {
+  const entity =
+    address.levels.length <= 4
+      ? ACTIVE_WORLD_CACHE.intergalacticByAddress(address)
+      : ACTIVE_WORLD_CACHE.nodeByAddr(address);
+  return (entity?.payload as Record<string, unknown> | undefined) ?? null;
+}
+
 export function galaxyRecipe(seed: string, objectAddress: Address): GalaxyRecipe {
   const obj = v2ObjectOf(objectAddress) ?? objectAddress;
-  if (isHomeGalaxy(obj)) {
+  const catalogPatch = DEFAULT_CATALOG_REGISTRY.intergalacticByAddress(obj)?.entry.galaxyRecipe;
+  const authoredEntity = ACTIVE_WORLD_CACHE.intergalacticByAddress(obj);
+  const authoredPatch = (authoredEntity?.payload?.galaxyRecipe ?? null) as
+    | (Partial<GalaxyRecipe> & { readonly orientation?: Partial<GalaxyOrientation> })
+    | null;
+
+  const mergeGalaxy = (base: GalaxyRecipe): GalaxyRecipe => {
+    if (!catalogPatch && !authoredPatch) return base;
     return {
+      ...base,
+      ...(catalogPatch ?? {}),
+      ...(authoredPatch ?? {}),
+      orientation: {
+        ...base.orientation,
+        ...(catalogPatch?.orientation ?? {}),
+        ...(authoredPatch?.orientation ?? {}),
+      },
+    };
+  };
+
+  if (isHomeGalaxy(obj)) {
+    return mergeGalaxy({
       morphology: 'barred-spiral',
       radiusM: 5.0e20,
       diskThicknessFraction: 0.045,
       armCount: 4,
-      armAsymmetry: 0.08,
-      spiralPitch: 2.75,
-      armSpread: 0.46,
-      armNoise: 0.34,
+      armAsymmetry: 0.10,
+      spiralPitch: 3.05,
+      armSpread: 0.42,
+      armNoise: 0.42,
       voidClearance: 0.74,
-      barStrength: 0.48,
-      barLength: 0.28,
-      bulgeRadius: 0.22,
-      bulgeDensity: 0.34,
+      barStrength: 0.74,
+      barLength: 0.36,
+      bulgeRadius: 0.19,
+      bulgeDensity: 0.38,
       bulgeFlattening: 0.55,
       haloFraction: 0.09,
-      dustOpacity: 0.85,
-      emissionOpacity: 0.72,
-      hiiDensity: 0.55,
+      dustOpacity: 0.92,
+      emissionOpacity: 0.92,
+      hiiDensity: 0.62,
       coreColor: HOME_GALAXY_CORE_COLOR,
       midDiskColor: HOME_GALAXY_MID_COLOR,
       outerArmColor: HOME_GALAXY_ARM_COLOR,
@@ -308,7 +351,7 @@ export function galaxyRecipe(seed: string, objectAddress: Address): GalaxyRecipe
       smbhEnabled: true,
       smbhMassScale: 1.0,
       smbhJetStrength: 0.05,
-    };
+    });
   }
 
   const rng = createRng(fnv1a32(`${seed}|${formatAddress(obj)}|galaxy-recipe|v2`));
@@ -357,7 +400,7 @@ export function galaxyRecipe(seed: string, objectAddress: Address): GalaxyRecipe
   const yawRad = rng.range(0, Math.PI * 2);
   const rollRad = rng.range(0, Math.PI * 2);
 
-  return {
+  return mergeGalaxy({
     morphology,
     radiusM,
     diskThicknessFraction:
@@ -396,14 +439,14 @@ export function galaxyRecipe(seed: string, objectAddress: Address): GalaxyRecipe
     smbhEnabled: rng.chance(0.88),
     smbhMassScale: rng.range(0.5, 2.8),
     smbhJetStrength: rng.chance(0.18) ? rng.range(0.25, 0.95) : rng.range(0.0, 0.1),
-  };
+  });
 }
 
 export function nebulaRecipe(seed: string, address: Address): NebulaRecipe {
   const rng = createRng(fnv1a32(`${seed}|${formatAddress(address)}|nebula-recipe|v2`));
   const morphology = rng.pick(NEBULA_MORPHOLOGIES);
   const [innerColor, midColor, outerColor] = rng.pick(NEBULA_PALETTES);
-  return {
+  const base: NebulaRecipe = {
     morphology,
     radiusM: rng.range(2, 45) * LY_M,
     cavityRadius: rng.range(0.12, 0.45),
@@ -416,10 +459,23 @@ export function nebulaRecipe(seed: string, address: Address): NebulaRecipe {
     outerColor: jitterRgb(rng, outerColor, 0.05),
     dustColor: NEBULA_DUST_COLOR,
   };
+  const cat = DEFAULT_CATALOG_REGISTRY.nodeByAddress(address);
+  const catPatch = cat?.entry.nebulaRecipe
+    ? { ...cat.entry.nebulaRecipe, radiusM: cat.entry.nebulaRecipe.radiusM ?? cat.radiusM }
+    : cat
+      ? { radiusM: cat.radiusM }
+      : null;
+  const authPatch = (authoredPayloadFor(address)?.nebulaRecipe as Partial<NebulaRecipe> | undefined) ?? null;
+  return applyRecipeOverrides(base, catPatch, authPatch);
 }
 
 export function blackHoleRecipe(seed: string, address: Address): BlackHoleRecipe {
   const rng = createRng(fnv1a32(`${seed}|${formatAddress(address)}|bh-recipe|v2`));
+  const catNode = DEFAULT_CATALOG_REGISTRY.nodeByAddress(address);
+  const catIg = DEFAULT_CATALOG_REGISTRY.intergalacticByAddress(address);
+  const catPatch = (catNode?.entry.blackHoleRecipe ?? catIg?.entry.blackHoleRecipe ?? null) as Partial<BlackHoleRecipe> | null;
+  const authPatch = (authoredPayloadFor(address)?.blackHoleRecipe as Partial<BlackHoleRecipe> | undefined) ?? null;
+
   if (isSmbhAddress(address)) {
     const obj = v2ObjectOf(address) ?? address;
     const gal = galaxyRecipe(seed, obj);
@@ -428,49 +484,65 @@ export function blackHoleRecipe(seed: string, address: Address): BlackHoleRecipe
       : gal.smbhJetStrength > 0.3
         ? 'blazar-quasar'
         : 'thin-keplerian';
-    return {
-      massScale: 40 * gal.smbhMassScale,
-      radiusM: 8.0e10 * (0.7 + gal.smbhMassScale * 0.9),
-      spin: rng.range(0.55, 0.998),
-      diskStyle,
-      accretionOpacity: diskStyle === 'sgr-a-dim' ? 0.55 : rng.range(0.85, 1.3),
-      accretionRadius: 11 + gal.smbhMassScale * 4,
-      innerColor: diskStyle === 'blazar-quasar' ? BH_BLAZAR_INNER_COLOR : BH_WARM_INNER_COLOR,
-      outerColor: diskStyle === 'blazar-quasar' ? BH_BLAZAR_OUTER_COLOR : BH_WARM_OUTER_COLOR,
-      jetStrength: gal.smbhJetStrength,
-      inclinationRad: rng.range(-0.65, 0.65),
-    };
+    return applyRecipeOverrides(
+      {
+        massScale: 40 * gal.smbhMassScale,
+        radiusM: 8.0e10 * (0.7 + gal.smbhMassScale * 0.9),
+        spin: rng.range(0.55, 0.998),
+        diskStyle,
+        accretionOpacity: diskStyle === 'sgr-a-dim' ? 0.55 : rng.range(0.85, 1.3),
+        accretionRadius: 11 + gal.smbhMassScale * 4,
+        innerColor: diskStyle === 'blazar-quasar' ? BH_BLAZAR_INNER_COLOR : BH_WARM_INNER_COLOR,
+        outerColor: diskStyle === 'blazar-quasar' ? BH_BLAZAR_OUTER_COLOR : BH_WARM_OUTER_COLOR,
+        jetStrength: gal.smbhJetStrength,
+        inclinationRad: rng.range(-0.65, 0.65),
+      },
+      catPatch,
+      authPatch,
+    );
   }
   const diskStyle = rng.pick(BLACK_HOLE_STYLES);
   const isIntergalactic = address.levels.length <= 4;
   const massScale = isIntergalactic ? rng.range(2.0, 6.0) : rng.range(0.7, 2.5);
-  return {
-    massScale,
-    radiusM: (isIntergalactic ? 250 : 12) * AU_M * massScale,
-    spin: rng.range(0.25, 0.998),
-    diskStyle,
-    accretionOpacity: diskStyle === 'sgr-a-dim' ? rng.range(0.35, 0.65) : rng.range(0.8, 1.35),
-    accretionRadius: rng.range(4.2, 8.5),
-    innerColor: diskStyle === 'blazar-quasar' ? BH_BLAZAR_INNER_COLOR : BH_WARM_INNER_COLOR,
-    outerColor: diskStyle === 'blazar-quasar' ? BH_BLAZAR_OUTER_COLOR : BH_WARM_OUTER_COLOR,
-    jetStrength:
-      diskStyle === 'blazar-quasar'
-        ? rng.range(0.6, 1.2)
-        : diskStyle === 'tidal-disruption'
-          ? rng.range(0.2, 0.5)
-          : rng.range(0.0, 0.25),
-    inclinationRad: rng.range(-0.9, 0.9),
-  };
+  return applyRecipeOverrides(
+    {
+      massScale,
+      radiusM: (isIntergalactic ? 250 : 12) * AU_M * massScale,
+      spin: rng.range(0.25, 0.998),
+      diskStyle,
+      accretionOpacity: diskStyle === 'sgr-a-dim' ? rng.range(0.35, 0.65) : rng.range(0.8, 1.35),
+      accretionRadius: rng.range(4.2, 8.5),
+      innerColor: diskStyle === 'blazar-quasar' ? BH_BLAZAR_INNER_COLOR : BH_WARM_INNER_COLOR,
+      outerColor: diskStyle === 'blazar-quasar' ? BH_BLAZAR_OUTER_COLOR : BH_WARM_OUTER_COLOR,
+      jetStrength:
+        diskStyle === 'blazar-quasar'
+          ? rng.range(0.6, 1.2)
+          : diskStyle === 'tidal-disruption'
+            ? rng.range(0.2, 0.5)
+            : rng.range(0.0, 0.25),
+      inclinationRad: rng.range(-0.9, 0.9),
+    },
+    catPatch,
+    authPatch,
+  );
 }
 
 export function supernovaRecipe(seed: string, address: Address): SupernovaRecipe {
   const rng = createRng(fnv1a32(`${seed}|${formatAddress(address)}|sn-recipe|v2`));
-  return {
+  const base: SupernovaRecipe = {
     phase: rng.range(0.1, 0.92),
     radiusM: rng.range(0.8, 14) * LY_M,
     coreColor: SUPERNOVA_CORE_COLOR,
     shellColor: rng.pick(SUPERNOVA_SHELL_PALETTES),
   };
+  const cat = DEFAULT_CATALOG_REGISTRY.nodeByAddress(address);
+  const catPatch = cat?.entry.supernovaRecipe
+    ? { ...cat.entry.supernovaRecipe, radiusM: cat.entry.supernovaRecipe.radiusM ?? cat.radiusM }
+    : cat
+      ? { radiusM: cat.radiusM }
+      : null;
+  const authPatch = (authoredPayloadFor(address)?.supernovaRecipe as Partial<SupernovaRecipe> | undefined) ?? null;
+  return applyRecipeOverrides(base, catPatch, authPatch);
 }
 
 export function megastructureRecipe(seed: string, address: Address): MegastructureRecipe {
@@ -478,7 +550,7 @@ export function megastructureRecipe(seed: string, address: Address): Megastructu
   const kind = rng.pick(MEGASTRUCTURE_KINDS);
   const style = rng.pick(MEGA_STYLES);
   const isIntergalactic = address.levels.length <= 4;
-  return {
+  const base: MegastructureRecipe = {
     kind,
     style,
     radiusM: (isIntergalactic ? rng.range(8, 40) : rng.range(0.8, 3.5)) * AU_M,
@@ -486,6 +558,11 @@ export function megastructureRecipe(seed: string, address: Address): Megastructu
     emissiveColor: MEGA_EMISSIVE_BY_STYLE[style],
     hostStarTempK: rng.range(3800, 9500),
   };
+  const catNode = DEFAULT_CATALOG_REGISTRY.nodeByAddress(address);
+  const catIg = DEFAULT_CATALOG_REGISTRY.intergalacticByAddress(address);
+  const catPatch = (catNode?.entry.megastructureRecipe ?? catIg?.entry.megastructureRecipe ?? null) as Partial<MegastructureRecipe> | null;
+  const authPatch = (authoredPayloadFor(address)?.megastructureRecipe as Partial<MegastructureRecipe> | undefined) ?? null;
+  return applyRecipeOverrides(base, catPatch, authPatch);
 }
 
 export function rogueStarRecipe(seed: string, address: Address): RogueStarRecipe {
@@ -499,19 +576,24 @@ export function rogueStarRecipe(seed: string, address: Address): RogueStarRecipe
         : tempK > 5000
           ? ROGUE_STAR_COLORS.yellow
           : ROGUE_STAR_COLORS.cool;
-  return {
+  const base: RogueStarRecipe = {
     tempK,
     radiusM: rng.range(0.05, 0.8) * AU_M,
     luminosity: rng.range(0.3, 4.5),
     color,
   };
+  const catNode = DEFAULT_CATALOG_REGISTRY.nodeByAddress(address);
+  const catIg = DEFAULT_CATALOG_REGISTRY.intergalacticByAddress(address);
+  const catPatch = (catNode?.entry.rogueStarRecipe ?? catIg?.entry.rogueStarRecipe ?? null) as Partial<RogueStarRecipe> | null;
+  const authPatch = (authoredPayloadFor(address)?.rogueStarRecipe as Partial<RogueStarRecipe> | undefined) ?? null;
+  return applyRecipeOverrides(base, catPatch, authPatch);
 }
 
 export function roguePlanetRecipe(seed: string, address: Address): RoguePlanetRecipe {
   const rng = createRng(fnv1a32(`${seed}|${formatAddress(address)}|rogue-planet|v2`));
   const [baseColor, bandColor, glowColor] = rng.pick(ROGUE_PLANET_PALETTES);
   const hasRing = rng.chance(0.35);
-  return {
+  const base: RoguePlanetRecipe = {
     radiusM: rng.range(0.02, 0.08) * AU_M,
     baseColor: jitterRgb(rng, baseColor, 0.04),
     bandColor: jitterRgb(rng, bandColor, 0.05),
@@ -521,4 +603,7 @@ export function roguePlanetRecipe(seed: string, address: Address): RoguePlanetRe
     axialTiltRad: rng.range(-0.6, 0.6),
     thermalGlow: rng.range(0.12, 0.55),
   };
+  const catPatch = DEFAULT_CATALOG_REGISTRY.nodeByAddress(address)?.entry.roguePlanetRecipe ?? null;
+  const authPatch = (authoredPayloadFor(address)?.roguePlanetRecipe as Partial<RoguePlanetRecipe> | undefined) ?? null;
+  return applyRecipeOverrides(base, catPatch, authPatch);
 }

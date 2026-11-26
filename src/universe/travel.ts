@@ -42,9 +42,11 @@
 import { ancestorAddress, formatAddress, sameAddress, type Address } from '../frame/address';
 import { fnv1a32 } from '../lib/hash';
 import { createRng } from '../lib/random';
+import { DEFAULT_CATALOG_REGISTRY } from './catalog';
 import { GALAXY_DEPTH, LY_M, galaxyAddressOf } from './disc';
 import { galaxyPosition } from './layout';
 import { SYSTEM_DEPTH, SECTOR_DEPTH } from './levels';
+import { ACTIVE_WORLD_CACHE, resolveEntityNodeOffsetM } from './persistence';
 import { placement, starKind } from './placement';
 import {
   V2_NODE_DEPTH,
@@ -109,6 +111,20 @@ export function rootPosition(seed: string, address: Address): { x: number; y: nu
     if (formatAddress(nodeAddr) === V2_SOL_ADDRESS_STR) return base;
 
     const recipe = galaxyRecipe(seed, obj);
+    const authoredNode = ACTIVE_WORLD_CACHE.nodeByAddr(nodeAddr);
+    if (authoredNode) {
+      const offset = resolveEntityNodeOffsetM(authoredNode, recipe.orientation);
+      return { x: base.x + offset.x, y: base.y + offset.y, z: base.z + offset.z };
+    }
+    const catalogNode = DEFAULT_CATALOG_REGISTRY.nodeByAddress(nodeAddr);
+    if (catalogNode) {
+      return {
+        x: base.x + catalogNode.offsetM.x,
+        y: base.y + catalogNode.offsetM.y,
+        z: base.z + catalogNode.offsetM.z,
+      };
+    }
+
     const rng = createRng(fnv1a32(`${seed}|${formatAddress(nodeAddr)}|node-pos|v2`));
     const r = recipe.radiusM * (0.05 + 0.8 * Math.sqrt(rng.next()));
     const theta = rng.range(0, Math.PI * 2);

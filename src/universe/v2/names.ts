@@ -12,6 +12,8 @@
 import { formatAddress, type Address } from '../../frame/address';
 import { fnv1a32 } from '../../lib/hash';
 import { createRng, type Rng } from '../../lib/random';
+import { DEFAULT_CATALOG_REGISTRY } from '../catalog';
+import { ACTIVE_WORLD_CACHE } from '../persistence';
 import { isSmbhAddress, v2ObjectOf } from './address';
 import type { IntergalacticKind, NodeKind } from './taxonomy';
 
@@ -259,6 +261,11 @@ function roguePlanetName(rng: Rng): string {
  * named from the seed, the object address, and the classified kind.
  */
 export function v2ObjectName(seed: string, address: Address, kind: IntergalacticKind): string {
+  const authored = ACTIVE_WORLD_CACHE.intergalacticByAddress(address);
+  if (authored) return ACTIVE_WORLD_CACHE.formatDisplayName(authored);
+  const catalog = DEFAULT_CATALOG_REGISTRY.intergalacticByAddress(address);
+  if (catalog) return catalog.entry.name;
+
   const formatted = formatAddress(address);
   if (formatted === MILKY_WAY_ADDRESS_STR) return 'Milky Way';
   if (formatted === SOL_ADDRESS_STR) return 'Sol';
@@ -277,10 +284,15 @@ export function v2ObjectName(seed: string, address: Address, kind: Intergalactic
 }
 
 /**
- * The displayed name of an intra-galactic node. Sol is authored; the other node kinds each get a
- * recognisably different naming convention so a HUD line announces what kind of place it is.
+ * The displayed name of an intra-galactic node. Authored and cataloged anchors keep their
+ * curated names; procedural nodes are named from `(seed, address, kind)`.
  */
 export function v2NodeName(seed: string, address: Address, kind: NodeKind): string {
+  const authored = ACTIVE_WORLD_CACHE.nodeByAddr(address);
+  if (authored) return ACTIVE_WORLD_CACHE.formatDisplayName(authored);
+  const catalog = DEFAULT_CATALOG_REGISTRY.nodeByAddress(address);
+  if (catalog) return catalog.entry.name;
+
   const formatted = formatAddress(address);
   if (formatted === SOL_ADDRESS_STR) return 'Sol';
   if (formatted === MILKY_WAY_ADDRESS_STR) return 'Milky Way';

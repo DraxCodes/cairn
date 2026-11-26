@@ -17,7 +17,7 @@ import {
 } from './diagnostics';
 import { createPrecisionProbe } from './frame/precision-probe';
 import { formatAddress, parseAddress, sameAddress, type Address } from './frame/address';
-import { mountHud, showFatal, type CompassEntry } from './ui/hud';
+import { mountHud, showFatal, type CompassEntry, type HudTimeScaleOption } from './ui/hud';
 import { attachOrbitControls, orbitDistance, orbitTo } from './input/orbit-controls';
 import { defaultSystemCamera, displayScaleM } from './render/system-scene';
 import {
@@ -29,6 +29,13 @@ import { notchFactor, SYSTEM_EXTENT_M } from './render/scale';
 import { maskMethodFor, type MaskMethod } from './render/tier-mask';
 import { AU_M, describeSystem, type StarSystem } from './universe/system';
 import { resolveSystem } from './universe/authored';
+import { DEFAULT_CATALOG_REGISTRY } from './universe/catalog';
+import {
+  ACTIVE_WORLD_CACHE,
+  getWorldStatusSummary,
+  hydrateWorldForGalaxy,
+  initWorldStore,
+} from './universe/persistence';
 import {
   generateGalaxy,
   type Galaxy,
@@ -43,9 +50,11 @@ import { GALAXY_RADIUS_MAX_M } from './render/scale';
 import {
   DEFAULT_DRIVE_REGISTRY,
   FLIGHT_SIM_SECONDS_PER_REAL_SECOND,
+  LOCAL_CELL_SIZE_M,
   V2_HOME_GALAXY_ADDRESS,
   V2_OBJECT_DEPTH,
   V2_SOL_ADDRESS,
+  cellCoordsForPosition,
   changeFlightDrive,
   classifyIntergalactic,
   classifyNode,
@@ -57,6 +66,7 @@ import {
   generateNebulaInterior,
   isSmbhAddress,
   isV2Address,
+  mergeGalaxyExternalNodes,
   objectPositionV2,
   queryLocalField,
   resolveNebulaPoi,
@@ -65,6 +75,7 @@ import {
   startFlight,
   stepFlight,
   stopFlight,
+  trackMovingTarget,
   v2KindOf,
   v2NodeName,
   v2NodeOf,
@@ -78,7 +89,7 @@ import {
 import { createFlightFx, type FlightFxHandle } from './render/flight-fx';
 import { MPC_M, type RootPosition } from './universe/layout';
 import {
-  approachDescriptorForStarSystem,
+  deduplicateStaticNebulae,
   defaultPhenomenonCamera,
   resolveV2Phenomenon,
   type V2PhenomenonDescriptor,
@@ -151,6 +162,33 @@ let configuredCanvas: {
 } | null = null;
 let spinAccumS = 0;
 let lastSpinWallMs = performance.now();
+let hudCollapsed = (() => {
+  try {
+    return localStorage.getItem('cairn:hud-collapsed') === '1';
+  } catch {
+    return false;
+  }
+})();
+const TIME_SCALE_OPTIONS: readonly HudTimeScaleOption[] = Object.freeze([
+  { scale: 0, label: 'Pause', title: 'Pause simulation clock and rotation' },
+  { scale: 1, label: '1×', title: 'Real time (1 s/s)' },
+  { scale: 3_600, label: '1h/s', title: '1 hour per second (3,600×) — visible planetary spin' },
+  { scale: 86_400, label: '1d/s', title: '1 day per second (86,400×) — inner planets visibly orbit' },
+  { scale: 604_800, label: '1wk/s', title: '1 week per second (604,800×) — smooth inner/mid orbits' },
+  { scale: 2_629_746, label: '1mo/s', title: '1 month per second (~2.63M×) — brisk full-system orbits' },
+  { scale: 31_557_600, label: '1yr/s', title: '1 Julian year per second (~31.6M×) — fast outer gas giants' },
+]);
+let timeScale = 1;
+let lastNonZeroTimeScale = 1;
+let syncTimeScaleHud: (() => void) | null = null;
+let simClockAccumS = 0;
+let lastSimClockWallMs = performance.now();
+let simClockInitialized = false;
+
+function formatTimeScaleLabel(scale: number): string {
+  const found = TIME_SCALE_OPTIONS.find((opt) => opt.scale === scale);
+  return found ? found.label : `${scale}×`;
+}
 let currentPerfTracker: PerfTracker | null = null;
 let currentSceneDescription = '—';
 let currentFlightStatus: string | null = null;
@@ -244,16 +282,40 @@ function getVisualSpinTimeS(live: boolean): number {
   const now = performance.now();
   const dt = Math.min(0.25, Math.max(0, (now - lastSpinWallMs) / 1000));
   lastSpinWallMs = now;
-  if (live) {
-    spinAccumS = wrapSpinTimeS(spinAccumS + dt);
-  }
+  if (!live || timeScale <= 0) return spinAccumS;
+  // Logarithmically damp cosmetic galactic visual spin when time-warping solar orbits.
+  const effRate = timeScale <= 1 ? timeScale : 1 + Math.log10(timeScale) * 1.25;
+  spinAccumS = wrapSpinTimeS(spinAccumS + dt * effRate);
   return spinAccumS;
 }
 
-function cancelActiveFlightLoop(keepFx: boolean = false): void {
+function getEffectiveClockSeconds(urlState: UrlState): number {
+  if (urlState.t !== null) {
+    simClockInitialized = false;
+    return urlState.t;
+  }
+  const now = performance.now();
+  if (!simClockInitialized) {
+    simClockAccumS = clockSeconds(urlState, Date.now());
+    lastSimClockWallMs = now;
+    simClockInitialized = true;
+    return simClockAccumS;
+  }
+  const dt = Math.min(0.25, Math.max(0, (now - lastSimClockWallMs) / 1000));
+  lastSimClockWallMs = now;
+  if (timeScale > 0) {
+    simClockAccumS += dt * timeScale;
+  }
+  return simClockAccumS;
+}
+
+function cancelActiveFlightLoop(keepFx: boolean = false, keepApproachSystem: boolean = false): void {
   if (activeFlight !== null) {
     cancelAnimationFrame(activeFlight.rafId);
     activeFlight = null;
+  }
+  if (!keepApproachSystem) {
+    renderer?.setApproachSystem?.(null);
   }
   if (!keepFx) {
     activeFlightFx?.clear();
@@ -420,6 +482,50 @@ window.__ugb = {
   sampleCanvas() {
     if (!renderer) return Promise.reject(new Error('The renderer is not ready.'));
     return renderer.sampleFrame();
+  },
+  get timeScale() {
+    return state.t !== null ? 0 : timeScale;
+  },
+  setTimeScale(scale: number) {
+    if (!Number.isFinite(scale) || scale < 0) return;
+    if (scale === 0) {
+      timeScale = 0;
+    } else {
+      lastNonZeroTimeScale = scale;
+      timeScale = scale;
+      if (state.t !== null) {
+        state.t = null;
+        simClockInitialized = false;
+        persist();
+      }
+    }
+    syncTimeScaleHud?.();
+  },
+  get catalog() {
+    const s = DEFAULT_CATALOG_REGISTRY.summary();
+    return {
+      ...s,
+      intergalactic: DEFAULT_CATALOG_REGISTRY.allIntergalacticObjects().map((o) => ({
+        address: o.addressStr,
+        name: o.entry.name,
+      })),
+      milkyWayLandmarks: DEFAULT_CATALOG_REGISTRY.nodesInGalaxy(V2_HOME_GALAXY_ADDRESS).map(
+        (n) => ({
+          address: n.addressStr,
+          name: n.entry.name,
+          kind: n.entry.kind,
+        }),
+      ),
+    };
+  },
+  get world() {
+    return {
+      status: getWorldStatusSummary(),
+      regions: ACTIVE_WORLD_CACHE.listRegions(),
+      civilizations: ACTIVE_WORLD_CACHE.listCivilizations(),
+      connections: ACTIVE_WORLD_CACHE.connectionsFrom(state.address),
+      networks: ACTIVE_WORLD_CACHE.listNetworks(),
+    };
   },
 };
 
@@ -677,7 +783,31 @@ function compassEntries(
       }
     }
 
-    // Surface Sol (in Milky Way) plus one nearby sample of each phenomenon kind.
+    // Surface active Layer 2 connections (wormholes, supergates, conduits) from this address.
+    for (const conn of ACTIVE_WORLD_CACHE.connectionsFrom(address)) {
+      const destParsed = parseAddress(conn.toAddress);
+      const fromParsed = parseAddress(conn.fromAddress);
+      const destAddr =
+        destParsed.address && !sameAddress(destParsed.address, address)
+          ? destParsed.address
+          : fromParsed.address;
+      if (!destAddr || sameAddress(destAddr, address)) continue;
+      const destRoot = rootPosition(state.seed, destAddr);
+      const curRoot = rootPosition(state.seed, address);
+      const offset =
+        destRoot && curRoot
+          ? { x: destRoot.x - curRoot.x, y: destRoot.y - curRoot.y, z: destRoot.z - curRoot.z }
+          : { x: 0, y: 0, z: -LY_M };
+      entries.push({
+        address: destAddr,
+        label: conn.name,
+        distanceM: Math.hypot(offset.x, offset.y, offset.z),
+        offset,
+        note: conn.kind,
+      });
+    }
+
+    // Surface Sol (in Milky Way) plus nearby real catalog landmarks and procedural samples.
     if (sameAddress(v2Obj, V2_HOME_GALAXY_ADDRESS) && !sameAddress(address, V2_SOL_ADDRESS)) {
       const solDist = Math.hypot(origin.x, origin.y, origin.z) || LY_M;
       entries.push({
@@ -687,6 +817,34 @@ function compassEntries(
         offset: { x: -origin.x, y: -origin.y, z: -origin.z },
         note: 'home star',
       });
+    }
+
+    const landmarkChoices: CompassEntry[] = [];
+    for (let i = 1; i < galaxy.stars.length; i += 1) {
+      const star = galaxy.stars[i]!;
+      if (!star.landmark || sameAddress(star.address, address)) continue;
+      const kind = classifyNode(state.seed, star.address);
+      const offset = {
+        x: star.x - origin.x,
+        y: star.y - origin.y,
+        z: star.z - origin.z,
+      };
+      landmarkChoices.push({
+        address: star.address,
+        label: v2NodeName(state.seed, star.address, kind),
+        distanceM: Math.hypot(offset.x, offset.y, offset.z),
+        offset,
+        note: kind,
+      });
+    }
+    landmarkChoices.sort((a, b) => a.distanceM - b.distanceM);
+    const surfacedIds = new Set(entries.map((e) => formatAddress(e.address)));
+    for (const lm of landmarkChoices.slice(0, 3)) {
+      const key = formatAddress(lm.address);
+      if (!surfacedIds.has(key)) {
+        surfacedIds.add(key);
+        entries.push(lm);
+      }
     }
 
     const wanted: NodeKind[] = [
@@ -701,6 +859,7 @@ function compassEntries(
     for (let i = 1; i < galaxy.stars.length && found.size < wanted.length + 1; i += 1) {
       const star = galaxy.stars[i]!;
       if (sameAddress(star.address, address)) continue;
+      if (surfacedIds.has(formatAddress(star.address))) continue;
       const kind = classifyNode(state.seed, star.address);
       if (kind === 'star-system') continue;
       const slotKey = isSmbhAddress(star.address) ? 'smbh' : kind;
@@ -1071,7 +1230,7 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
           })();
         if (curStar) {
           const curRecipe = galaxyRecipe(state.seed, currentObj);
-          const spinTimeNow = getVisualSpinTimeS(state.t !== null);
+          const spinTimeNow = getGalaxySpinTimeS();
           const pos = rotateGalacticPosition(
             curStar,
             currentGalaxy.centre,
@@ -1114,7 +1273,7 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
         }
         if (trackedStar) {
           const recipeNow = v2IsGalaxy ? galaxyRecipe(state.seed, currentObj) : null;
-          const spinTimeNow = recipeNow ? getVisualSpinTimeS(state.t !== null) : 0;
+          const spinTimeNow = recipeNow ? getGalaxySpinTimeS() : 0;
           const pos =
             recipeNow && spinTimeNow !== 0
               ? rotateGalacticPosition(
@@ -1177,18 +1336,26 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
       const simScale = FLIGHT_SIM_SECONDS_PER_REAL_SECOND;
       const arrivalCam = arrivalCamera(state.seed, address);
       const endDistM = Math.max(1, orbitDistance(arrivalCam));
-      const targetDesc =
-        resolveV2Phenomenon(state.seed, address) ??
-        (isV2Address(address) &&
-        v2KindOf(address) === 'node' &&
-        classifyNode(state.seed, address) === 'star-system'
-          ? approachDescriptorForStarSystem(state.seed, address)
-          : null);
+      const destIsStarSystem = isV2Address(address)
+        ? v2KindOf(address) === 'node' && classifyNode(state.seed, address) === 'star-system'
+        : hasSystemScene(address);
+      const approachSys = destIsStarSystem ? resolveSystem(state.seed, address) : null;
+      const targetDesc = approachSys ? null : resolveV2Phenomenon(state.seed, address);
       const flightOrigin: RootPosition = {
         x: renderOrigin.x + currentNodeOffset.x,
         y: renderOrigin.y + currentNodeOffset.y,
         z: renderOrigin.z + currentNodeOffset.z,
       };
+      if (approachSys) {
+        renderer?.setApproachSystem?.({
+          system: approachSys,
+          offsetM: {
+            x: targetRoot.x - flightOrigin.x,
+            y: targetRoot.y - flightOrigin.y,
+            z: targetRoot.z - flightOrigin.z,
+          },
+        });
+      }
       let forcedApproach: ApproachPhenomenon | null = targetDesc
         ? {
             desc: targetDesc,
@@ -1197,6 +1364,7 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
               y: targetRoot.y - flightOrigin.y,
               z: targetRoot.z - flightOrigin.z,
             },
+            alwaysVisible: true,
           }
         : null;
       syncNearbyPhenomena?.(forcedApproach, address);
@@ -1221,7 +1389,9 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
       const startYaw = state.camera.yaw;
       const startPitch = state.camera.pitch;
       const trackedRecipe =
-        trackedStar && currentObj && v2IsGalaxy ? galaxyRecipe(state.seed, currentObj) : null;
+        trackedStar && currentObj && v2IsGalaxy && galaxySpinActive
+          ? galaxyRecipe(state.seed, currentObj)
+          : null;
       const trackedNormal = trackedRecipe ? galaxyDiscBasis(trackedRecipe.orientation).normal : null;
 
       const tick = (now: number): void => {
@@ -1238,48 +1408,27 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
             currentGalaxy.centre,
             trackedNormal,
             currentGalaxy.radius,
-            getVisualSpinTimeS(state.t !== null),
+            getGalaxySpinTimeS(),
           );
           const liveTarget: RootPosition = {
             x: renderOrigin.x + rotPos.x,
             y: renderOrigin.y + rotPos.y,
             z: renderOrigin.z + rotPos.z,
           };
-          const prevTarget = activeFlight.state.targetRootPos;
-          const rawCur = activeFlight.state.currentRootPos;
-          const rawDist = Math.hypot(
-            liveTarget.x - rawCur.x,
-            liveTarget.y - rawCur.y,
-            liveTarget.z - rawCur.z,
+          activeFlight.state = trackMovingTarget(
+            activeFlight.state,
+            liveTarget,
+            activeFlight.elapsedWallS > SLEW_DURATION_S,
           );
-          // Match galactic orbital drift inside the braking envelope so final approach closes cleanly.
-          const brakeLock =
-            rawDist <= endDistM * 50
-              ? Math.max(0, Math.min(1, 1 - rawDist / (endDistM * 50)))
-              : 0;
-          const cur: RootPosition =
-            brakeLock > 0
-              ? {
-                  x: rawCur.x + (liveTarget.x - prevTarget.x) * brakeLock,
-                  y: rawCur.y + (liveTarget.y - prevTarget.y) * brakeLock,
-                  z: rawCur.z + (liveTarget.z - prevTarget.z) * brakeLock,
-                }
-              : rawCur;
-          const distLeft = Math.hypot(
-            liveTarget.x - cur.x,
-            liveTarget.y - cur.y,
-            liveTarget.z - cur.z,
-          );
-          if (distLeft > 0) {
-            activeFlight.state = {
-              ...activeFlight.state,
-              startRootPos: { ...cur },
-              targetRootPos: liveTarget,
-              totalDistanceM: distLeft,
-              traveledM: 0,
-              remainingM: distLeft,
-              progress: 0,
-            };
+          if (approachSys) {
+            renderer?.setApproachSystem?.({
+              system: approachSys,
+              offsetM: {
+                x: liveTarget.x - flightOrigin.x,
+                y: liveTarget.y - flightOrigin.y,
+                z: liveTarget.z - flightOrigin.z,
+              },
+            });
           }
           if (forcedApproach) {
             forcedApproach = {
@@ -1289,9 +1438,10 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
                 y: liveTarget.y - flightOrigin.y,
                 z: liveTarget.z - flightOrigin.z,
               },
+              alwaysVisible: true,
             };
           }
-          const aimed = aimToward(cur, liveTarget);
+          const aimed = aimToward(activeFlight.state.currentRootPos, liveTarget);
           activeFlight.targetYaw = aimed.yaw;
           activeFlight.targetPitch = aimed.pitch;
         }
@@ -1377,14 +1527,15 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
           nextFlight.remainingM <= endDistM ||
           remToOrbitM <= endDistM * 0.04
         ) {
-          cancelActiveFlightLoop();
+          cancelActiveFlightLoop(false, Boolean(approachSys));
           hud.setFlight(null);
           const clock = advanceClock(state, nextFlight.elapsedSimS);
           clearPendingMask();
 
-          const arrivedCam = targetDesc
-            ? orbitTo(state.camera.yaw, state.camera.pitch, endDistM, arrivalCam.target)
-            : arrivalCam;
+          const arrivedCam =
+            targetDesc || approachSys
+              ? orbitTo(state.camera.yaw, state.camera.pitch, endDistM, arrivalCam.target)
+              : arrivalCam;
           const next: UrlState = {
             ...state,
             address: nextFlight.to,
@@ -1454,28 +1605,76 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
             }
           }
         },
+        selectTimeScale: (scale) => {
+          if (scale === 0) {
+            timeScale = 0;
+            syncTimeScaleHud?.();
+            notice('time paused');
+            return;
+          }
+          lastNonZeroTimeScale = scale;
+          timeScale = scale;
+          if (state.t !== null) {
+            state.t = null;
+            simClockInitialized = false;
+            persist();
+          }
+          syncTimeScaleHud?.();
+          notice(`time speed: ${formatTimeScaleLabel(scale)}`);
+        },
         stopFlight: () => {
           interruptActiveFlight();
+        },
+        onToggleCollapse: (nextCollapsed) => {
+          hudCollapsed = nextCollapsed;
+          try {
+            localStorage.setItem('cairn:hud-collapsed', nextCollapsed ? '1' : '0');
+          } catch {
+            // Ignore private-browsing storage errors.
+          }
         },
       },
       travelMask?.departureAddress,
     );
+    syncTimeScaleHud = () => {
+      const paused = state.t !== null || timeScale === 0;
+      hud.setTimeScales?.(TIME_SCALE_OPTIONS, paused ? 0 : timeScale);
+    };
     hud.setDrives(driveOptions, selectedDriveId);
+    syncTimeScaleHud();
+    hud.setCollapsed?.(hudCollapsed);
     notice = (text) => hud.notice(text);
-    hud.setStatus('acquiring GPU device');
+    hud.setStatus(retirePrevious ? 'ready' : 'loading universe catalogs');
 
     // The probe is a debug scene, so it is built once at boot: its marker offsets never change.
     const probe = state.precision ? createPrecisionProbe() : null;
 
-    // The system is resolved from the address alone (ADR-0005): an authored node (spec §3.6) wins,
-    // otherwise the generator does. A shared link reproduces either one exactly; nothing is cached.
-    //
-    // **Not every address is a star.** A sector is a wedge of the disc, and `generateSystem` is
-    // total, so resolving one there invented a whole planetary system for a place that has none.
-    // `hasSystemScene` is the ladder's answer; the sector's scene is the galaxy it slices, which
-    // `galaxy` below supplies even when `system` is null.
     const v2Mode = isV2Address(state.address);
     const v2Obj = v2Mode ? v2ObjectOf(state.address) : null;
+    if (!probe) {
+      await Promise.all([
+        DEFAULT_CATALOG_REGISTRY.loadIntergalacticCatalog(),
+        initWorldStore(),
+      ]);
+      if (v2Mode && v2Obj) {
+        const igPos = objectPositionV2(state.seed, v2Obj) ?? { x: 0, y: 0, z: 0 };
+        const cell = cellCoordsForPosition(igPos, LOCAL_CELL_SIZE_M);
+        await Promise.all([
+          DEFAULT_CATALOG_REGISTRY.loadGalaxyCatalog(v2Obj),
+          hydrateWorldForGalaxy(v2Obj, cell),
+        ]);
+      } else {
+        await hydrateWorldForGalaxy(null, { cx: 0, cy: 0, cz: 0 });
+      }
+      if (disposed || attempt !== bootGeneration) {
+        throw new Error('App was superseded while loading universe data.');
+      }
+    }
+
+    hud.setStatus(retirePrevious ? 'ready' : 'acquiring GPU device');
+
+    // The system is resolved from the address alone (ADR-0005): an authored node (spec §3.6) wins,
+    // otherwise catalog/generator does. A shared link reproduces any layer cleanly.
     const v2IsGalaxy = Boolean(v2Obj && classifyIntergalactic(state.seed, v2Obj) === 'galaxy');
     const phenomenon = !probe && v2Mode ? resolveV2Phenomenon(state.seed, state.address) : null;
     const systemAllowed = v2Mode
@@ -1485,10 +1684,19 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
     const system = probe || !systemAllowed ? null : resolveSystem(state.seed, state.address);
     const v2Recipe: GalaxyRecipe | null =
       !probe && v2Obj && v2IsGalaxy ? galaxyRecipe(state.seed, v2Obj) : null;
+    // Lock stars to the co-moving galactic frame inside star systems & phenomena so interior or
+    // background stars never drift away when warping time speed (`1yr/s` etc.).
+    const galaxySpinActive = Boolean(v2Recipe && !system && !phenomenon);
+    const getGalaxySpinTimeS = (): number =>
+      galaxySpinActive ? getVisualSpinTimeS(state.t === null) : 0;
     let galaxy = !probe
       ? v2Obj
         ? v2IsGalaxy
-          ? generateGalaxyV2(state.seed, v2Obj, GALAXY_TIER)
+          ? mergeGalaxyExternalNodes(
+              generateGalaxyV2(state.seed, v2Obj, GALAXY_TIER),
+              v2Obj,
+              state.seed,
+            )
           : null
         : state.address.levels.length >= GALAXY_DEPTH
           ? generateGalaxy(state.seed, state.address, GALAXY_TIER)
@@ -1593,8 +1801,8 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
     ) {
       const curStar = galaxy.stars.find((s) => sameAddress(s.address, state.address));
       if (curStar) {
-        if (v2Recipe) {
-          const spinTimeS = getVisualSpinTimeS(state.t !== null);
+        if (v2Recipe && galaxySpinActive) {
+          const spinTimeS = getGalaxySpinTimeS();
           const pos = rotateGalacticPosition(
             curStar,
             galaxy.centre,
@@ -1617,9 +1825,10 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
       readonly x: number;
       readonly y: number;
       readonly z: number;
+      readonly landmark?: boolean;
       desc?: V2PhenomenonDescriptor | null;
     }
-    const galaxyPhenomena: IndexedPhenomenon[] = [];
+    const rawGalaxyPhenomena: IndexedPhenomenon[] = [];
     if (v2Mode && galaxy) {
       for (let i = 1; i < galaxy.stars.length; i += 1) {
         const star = galaxy.stars[i]!;
@@ -1627,9 +1836,17 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
         if (sameAddress(star.address, state.address)) continue;
         const kind = classifyNode(state.seed, star.address);
         if (kind === 'star-system') continue;
-        galaxyPhenomena.push({ address: star.address, kind, x: star.x, y: star.y, z: star.z });
+        rawGalaxyPhenomena.push({
+          address: star.address,
+          kind,
+          x: star.x,
+          y: star.y,
+          z: star.z,
+          landmark: Boolean(star.landmark),
+        });
       }
     }
+    const galaxyPhenomena = deduplicateStaticNebulae(rawGalaxyPhenomena, 95 * LY_M);
 
     const phenomCount = galaxyPhenomena.length;
     const phenomDiscNormal = v2Recipe ? galaxyDiscBasis(v2Recipe.orientation).normal : null;
@@ -1707,9 +1924,6 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
     let lastSyncSpinTimeS = 0;
     let lastSyncForcedAddr: Address | null = null;
     const syncCandidates: Array<{ item: IndexedPhenomenon; distSq: number; rx: number; ry: number; rz: number }> = [];
-    const acceptedNebulaeX: number[] = [];
-    const acceptedNebulaeY: number[] = [];
-    const acceptedNebulaeZ: number[] = [];
 
     syncNearbyPhenomena = (
       forced: ApproachPhenomenon | null = null,
@@ -1723,10 +1937,10 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
         return;
       }
 
-      const anchorX = activeFlight ? nodeOffsetM.x + state.camera.x : nodeOffsetM.x;
-      const anchorY = activeFlight ? nodeOffsetM.y + state.camera.y : nodeOffsetM.y;
-      const anchorZ = activeFlight ? nodeOffsetM.z + state.camera.z : nodeOffsetM.z;
-      const spinTimeS = v2Recipe ? getVisualSpinTimeS(state.t !== null) : 0;
+      const anchorX = nodeOffsetM.x + state.camera.x;
+      const anchorY = nodeOffsetM.y + state.camera.y;
+      const anchorZ = nodeOffsetM.z + state.camera.z;
+      const spinTimeS = getGalaxySpinTimeS();
 
       if (
         forced === null &&
@@ -1736,7 +1950,7 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
         anchorX === lastSyncAnchorX &&
         anchorY === lastSyncAnchorY &&
         anchorZ === lastSyncAnchorZ &&
-        Math.abs(spinTimeS - lastSyncSpinTimeS) < 2.0
+        Math.abs(spinTimeS - lastSyncSpinTimeS) < (galaxySpinActive ? 0.25 : 2.0)
       ) {
         return;
       }
@@ -1810,54 +2024,53 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
       const out: ApproachPhenomenon[] = [];
       const pickable: PickablePhenomenon[] = [];
       if (forced) out.push(forced);
-      const maxExtra = 15;
-      const minNebulaSepSq = (95 * LY_M) ** 2;
-      acceptedNebulaeX.length = 0;
-      acceptedNebulaeY.length = 0;
-      acceptedNebulaeZ.length = 0;
-      for (let i = 0; i < syncCandidates.length && out.length < maxExtra + (forced ? 1 : 0); i += 1) {
+      const maxExtra = 128;
+      let truncatedDistM: number | null = null;
+      const accepted: Array<{
+        desc: V2PhenomenonDescriptor;
+        item: IndexedPhenomenon;
+        offsetM: { x: number; y: number; z: number };
+      }> = [];
+      for (let i = 0; i < syncCandidates.length; i += 1) {
         const c = syncCandidates[i]!;
-        if (c.item.kind === 'nebula') {
-          let tooClose = false;
-          for (let j = 0; j < acceptedNebulaeX.length; j += 1) {
-            const nx = c.rx - acceptedNebulaeX[j]!;
-            const ny = c.ry - acceptedNebulaeY[j]!;
-            const nz = c.rz - acceptedNebulaeZ[j]!;
-            if (nx * nx + ny * ny + nz * nz < minNebulaSepSq) {
-              tooClose = true;
-              break;
-            }
-          }
-          if (tooClose) continue;
-        }
         if (c.item.desc === undefined) {
           c.item.desc = resolveV2Phenomenon(state.seed, c.item.address);
         }
         const desc = c.item.desc;
         if (!desc) continue;
-        if (Math.sqrt(c.distSq) >= Math.min(desc.radiusM * 600, maxFlybyM)) continue;
-        if (c.item.kind === 'nebula') {
-          acceptedNebulaeX.push(c.rx);
-          acceptedNebulaeY.push(c.ry);
-          acceptedNebulaeZ.push(c.rz);
+        const distM = Math.sqrt(c.distSq);
+        if (distM >= Math.min(desc.radiusM * 600, maxFlybyM)) continue;
+        if (accepted.length >= maxExtra) {
+          truncatedDistM = distM;
+          break;
         }
-        const offsetM = {
-          x: c.rx - nodeOffsetM.x,
-          y: c.ry - nodeOffsetM.y,
-          z: c.rz - nodeOffsetM.z,
-        };
-        out.push({
+        accepted.push({
           desc,
-          offsetM,
-          maxVisibleDistM: maxFlybyM,
+          item: c.item,
+          offsetM: {
+            x: c.rx - nodeOffsetM.x,
+            y: c.ry - nodeOffsetM.y,
+            z: c.rz - nodeOffsetM.z,
+          },
+        });
+      }
+      const poolHorizonM =
+        truncatedDistM !== null ? Math.min(maxFlybyM, truncatedDistM) : maxFlybyM;
+      for (let i = 0; i < accepted.length; i += 1) {
+        const entry = accepted[i]!;
+        out.push({
+          desc: entry.desc,
+          offsetM: entry.offsetM,
+          unrotatedPosM: { x: entry.item.x, y: entry.item.y, z: entry.item.z },
+          maxVisibleDistM: poolHorizonM,
         });
         pickable.push({
-          address: desc.address,
-          kind: c.item.kind,
-          name: desc.name,
-          subtitle: desc.subtitle,
-          offsetM,
-          radiusM: desc.radiusM,
+          address: entry.desc.address,
+          kind: entry.item.kind,
+          name: entry.desc.name,
+          subtitle: entry.desc.subtitle,
+          offsetM: entry.offsetM,
+          radiusM: entry.desc.radiusM,
         });
       }
       currentPickablePhenomena = pickable;
@@ -1941,8 +2154,9 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
             onMidpoint: () => hud.setAddress(state.address),
           }
         : null,
-      getTime: () => clockSeconds(state, Date.now()),
-      getSpinTime: () => getVisualSpinTimeS(state.t !== null),
+      getTime: () => getEffectiveClockSeconds(state),
+      getSpinTime: () => getVisualSpinTimeS(state.t === null),
+      galaxySpinEnabled: galaxySpinActive,
       onReadyToPresent: () => {
         retireNow();
         if (
@@ -1962,8 +2176,11 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
         if (probe) hud.setPrecision(created.precisionReport(), state.precision);
       },
       onStats: (stats) => {
+        if (galaxySpinActive && !activeFlight) {
+          syncNearbyPhenomena?.(null, null);
+        }
         hud.setFps(stats.fps);
-        hud.setClock(stats.time, state.t !== null);
+        hud.setClock(stats.time, state.t !== null || timeScale === 0);
         syncHudPerf(created.perfStats());
         diagnosticsPanel?.setFpsBadge(stats.fps);
         // The probe's pixel spread depends on the canvas size, so it is refreshed with the
@@ -2093,9 +2310,18 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
       } else if (event.key === 'Escape') {
         if (created.isMaskActive()) created.interruptMask();
       } else if (event.key.toLowerCase() === 'p') {
-        state.t = state.t === null ? clockSeconds(state, Date.now()) : null;
+        if (state.t === null) {
+          state.t = getEffectiveClockSeconds(state);
+          simClockInitialized = false;
+        } else {
+          state.t = null;
+          if (timeScale === 0) timeScale = lastNonZeroTimeScale || 1;
+          simClockInitialized = false;
+        }
         persist();
-        hud.setClock(clockSeconds(state, Date.now()), state.t !== null);
+        const paused = state.t !== null || timeScale === 0;
+        syncTimeScaleHud?.();
+        hud.setClock(getEffectiveClockSeconds(state), paused);
       } else if (event.key.toLowerCase() === 'r') {
         if (created.isMaskActive()) created.interruptMask();
         // Reset means "the framing this scene opens with", not "the origin" — the origin is
@@ -2106,8 +2332,17 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
         Object.assign(state.camera, home);
         persist();
         hud.setCamera(state.camera);
+        syncNearbyPhenomena?.(null, null);
       } else if (event.key.toLowerCase() === 'f') {
         toggleFullscreen();
+      } else if (event.key.toLowerCase() === 'h') {
+        hudCollapsed = !hudCollapsed;
+        hud.setCollapsed?.(hudCollapsed);
+        try {
+          localStorage.setItem('cairn:hud-collapsed', hudCollapsed ? '1' : '0');
+        } catch {
+          // Ignore private-browsing storage errors.
+        }
       } else if (event.key === 'F9') {
         created.resetPerf();
         syncHudPerf(created.perfStats());
@@ -2160,7 +2395,7 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
           canvas.height,
           x,
           y,
-          v2Recipe ? getVisualSpinTimeS(state.t !== null) : 0,
+          getGalaxySpinTimeS(),
           nodeOffsetM,
           14,
           currentPickablePhenomena,
@@ -2169,7 +2404,7 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
       }
       if (nodeHit) {
         best = {
-          text: `${nodeHit.name} · ${nodeHit.subtitle} · click to travel`,
+          text: `${nodeHit.name} · ${nodeHit.subtitle} · Ctrl+click to travel`,
           distance: 0,
         };
         canvas.style.cursor = 'pointer';
@@ -2184,7 +2419,7 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
             const norm = distance / hit.radiusPx;
             if (!best || norm < best.distance) {
               best = {
-                text: `${hit.name} · ${hit.subtitle} · click to travel`,
+                text: `${hit.name} · ${hit.subtitle} · Ctrl+click to travel`,
                 distance: norm,
               };
             }
@@ -2234,17 +2469,22 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
     let clickDownX = 0;
     let clickDownY = 0;
     let clickTracking = false;
+    let clickWithCtrl = false;
 
     const onPointerDown = (event: PointerEvent): void => {
       if (event.button !== 0) return;
       clickDownX = event.clientX;
       clickDownY = event.clientY;
       clickTracking = true;
+      clickWithCtrl = event.ctrlKey;
     };
 
     const onPointerUp = (event: PointerEvent): void => {
       if (!clickTracking || event.button !== 0) return;
+      const ctrlHeld = event.ctrlKey || clickWithCtrl;
       clickTracking = false;
+      clickWithCtrl = false;
+      if (!ctrlHeld) return;
       if (Math.hypot(event.clientX - clickDownX, event.clientY - clickDownY) >= 5) return;
 
       const dpr = renderPixelRatio();
@@ -2263,7 +2503,7 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
               canvas.height,
               x,
               y,
-              v2Recipe ? getVisualSpinTimeS(state.t !== null) : 0,
+              getGalaxySpinTimeS(),
               nodeOffsetM,
               14,
               currentPickablePhenomena,
@@ -2297,6 +2537,7 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
 
     const onPointerLeave = (): void => {
       clickTracking = false;
+      clickWithCtrl = false;
       if (pickRafId !== 0) {
         cancelAnimationFrame(pickRafId);
         pickRafId = 0;
@@ -2330,6 +2571,7 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
         canvas.removeEventListener('pointerleave', onPointerLeave);
         canvas.style.cursor = '';
         hud.setFieldLabel(null);
+        syncTimeScaleHud = null;
         controls?.dispose();
         created.dispose();
         if (renderer === created) renderer = null;
@@ -2352,6 +2594,7 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
  * older init that finishes late throws at its next checkpoint instead of installing a stale scene.
  */
 async function start(): Promise<void> {
+  simClockInitialized = false;
   const attempt = ++bootGeneration;
   const previous = app;
   app = null;

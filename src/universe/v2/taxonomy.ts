@@ -8,6 +8,8 @@
 import { formatAddress, type Address } from '../../frame/address';
 import { fnv1a32 } from '../../lib/hash';
 import { createRng } from '../../lib/random';
+import { DEFAULT_CATALOG_REGISTRY } from '../catalog';
+import { ACTIVE_WORLD_CACHE } from '../persistence';
 import {
   SUPER_CELL_STRIDE,
   V2_SOL_ADDRESS_STR,
@@ -100,6 +102,10 @@ export function isSuperCellHeroAddress(address: Address): boolean {
 
 export function classifyIntergalactic(seed: string, objectAddress: Address): IntergalacticKind {
   const obj = v2ObjectOf(objectAddress) ?? objectAddress;
+  const authored = ACTIVE_WORLD_CACHE.intergalacticByAddress(obj);
+  if (authored) return authored.kind as IntergalacticKind;
+  const catalog = DEFAULT_CATALOG_REGISTRY.intergalacticByAddress(obj);
+  if (catalog) return catalog.entry.kind;
   if (isSuperCellHeroAddress(obj)) return 'galaxy';
 
   const rng = createRng(fnv1a32(`${seed}|${formatAddress(obj)}|ig-kind|v2`));
@@ -111,6 +117,10 @@ export function classifyIntergalactic(seed: string, objectAddress: Address): Int
 }
 
 export function classifyNode(seed: string, nodeAddress: Address): NodeKind {
+  const authored = ACTIVE_WORLD_CACHE.nodeByAddr(nodeAddress);
+  if (authored) return authored.kind as NodeKind;
+  const catalog = DEFAULT_CATALOG_REGISTRY.nodeByAddress(nodeAddress);
+  if (catalog) return catalog.entry.kind;
   if (formatAddress(nodeAddress) === V2_SOL_ADDRESS_STR) return 'star-system';
   if (isSmbhAddress(nodeAddress)) return 'black-hole';
 

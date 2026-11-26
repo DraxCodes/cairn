@@ -397,17 +397,17 @@ export function writeV2BodyFrame(
 
     if (obj.kind === 'galaxy') {
       const apparentRadiusPx = (prep.radiusM / distanceM) * focalPx;
-      // Enforce a subtle minimum angular size so distant galaxies remain visible glowing smudges
-      // rather than collapsing below sub-pixel visibility.
-      const minPx = isDeep ? 2.6 : 3.4;
+      // Enforce a subtle minimum angular size so distant galaxies remain visible pinpoint/miniature
+      // gems rather than collapsing below sub-pixel visibility or turning into oversized blurs.
+      const minPx = isDeep ? 1.5 : 2.1;
       const minRadiusM = minPx * distanceM * invFocalPx;
       const effectiveRadiusM = prep.radiusM > minRadiusM ? prep.radiusM : minRadiusM;
       const radiusUnits = effectiveRadiusM * invScaleM;
       const discU = prep.discU!;
       const discV = prep.discV!;
 
-      // Keep distant galaxies below `ceil_lum 0.79` while reading brightly in the open sky.
-      const brightness = isDeep ? 0.24 : Math.min(0.42, 0.22 + apparentRadiusPx * 0.004);
+      // Keep distant galaxies subtle and crisp while letting large nearby neighbors shine cleanly.
+      const brightness = isDeep ? 0.16 : Math.min(0.42, 0.18 + apparentRadiusPx * 0.0045);
 
       packBodyInstance(
         out,
