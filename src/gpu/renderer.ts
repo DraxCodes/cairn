@@ -136,6 +136,8 @@ export interface RendererOptions {
   /** Optional active tier mask playing across a committed travel arrival. */
   travelMask?: TravelMaskOptions | null;
   getTime(): number;
+  /** Called once all GPU pipelines are built and the new renderer is ready to take over the canvas. */
+  onReadyToPresent?(): void;
   onFirstFrame(): void;
   onStats(stats: RenderStats): void;
   onPipeline(generation: number, error: string | null): void;
@@ -175,6 +177,12 @@ export interface RendererHandle {
   /** Debug only: stall the next N frames so the watchdog's tier drop can be observed. */
   forceSlowFrames(frames: number): void;
   setPhenomenonOpacity?(opacity: number): void;
+  setApproachTarget?(
+    target: {
+      desc: V2PhenomenonDescriptor;
+      offsetM: { x: number; y: number; z: number };
+    } | null,
+  ): void;
   dispose(): void;
 }
 
@@ -430,6 +438,17 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     layout: phenomenonLayout,
     entries: [{ binding: 0, resource: { buffer: phenomenonUniform } }],
   });
+  const targetPhenomParams = new Float32Array(PHENOMENON_FLOATS);
+  const targetPhenomUniform = device.createBuffer({
+    label: 'approach target phenomenon params',
+    size: PHENOMENON_BYTES,
+    usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+  });
+  const targetPhenomBindGroup = device.createBindGroup({
+    label: 'approach target phenomenon params',
+    layout: phenomenonLayout,
+    entries: [{ binding: 0, resource: { buffer: targetPhenomUniform } }],
+  });
   let phenomenonPipeline = await buildPhenomenonPipeline(
     device,
     format,
@@ -551,6 +570,11 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
   let lastV2SkyKey = '';
   let lastV2Sky: V2SkySelection | null = null;
   let phenomenonOpacity = options.phenomenonOpacity ?? 1;
+  let approachTarget: {
+    desc: V2PhenomenonDescriptor;
+    offsetM: { x: number; y: number; z: number };
+  } | null = null;
+  let approachTargetVisible = false;
   /** The selection and its samples, kept across an orbit: only the packing depends on yaw/pitch. */
   let lastFieldSelection: FieldSelection | null = null;
   let lastFieldSamples: readonly FieldInstance[] = [];
@@ -813,11 +837,38 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
   }
 
   function writePhenomenon(time: number, width: number, height: number): void {
-    const phenom = options.phenomenon ?? null;
-    if (!phenom || options.precision) return;
+    approachTargetVisible = false;
+    if (options.precision) return;
     const aspect = width / Math.max(1, height);
-    writePhenomenonUniform(phenomenonParams, phenom, camera, aspect, time, phenomenonOpacity);
-    device.queue.writeBuffer(phenomenonUniform, 0, phenomenonParams);
+    const phenom = options.phenomenon ?? null;
+    if (phenom) {
+      writePhenomenonUniform(phenomenonParams, phenom, camera, aspect, time, phenomenonOpacity);
+      device.queue.writeBuffer(phenomenonUniform, 0, phenomenonParams);
+    }
+    if (approachTarget) {
+      const dx = approachTarget.offsetM.x - camera.x;
+      const dy = approachTarget.offsetM.y - camera.y;
+      const dz = approachTarget.offsetM.z - camera.z;
+      const dist = Math.hypot(dx, dy, dz);
+      const basis = cameraBasis(camera.yaw, camera.pitch);
+      const forwardDot = dx * basis.forward.x + dy * basis.forward.y + dz * basis.forward.z;
+      if (
+        dist < approachTarget.desc.radiusM * 600 &&
+        forwardDot > -approachTarget.desc.radiusM * 3
+      ) {
+        writePhenomenonUniform(
+          targetPhenomParams,
+          approachTarget.desc,
+          camera,
+          aspect,
+          time,
+          1,
+          approachTarget.offsetM,
+        );
+        device.queue.writeBuffer(targetPhenomUniform, 0, targetPhenomParams);
+        approachTargetVisible = true;
+      }
+    }
   }
 
   function writeScene(
@@ -1167,6 +1218,12 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     if (options.phenomenon && !options.precision) {
       pass.setPipeline(phenomenonPipeline);
       pass.setBindGroup(0, phenomenonBindGroup);
+      pass.draw(6);
+    }
+
+    if (approachTargetVisible && !options.precision) {
+      pass.setPipeline(phenomenonPipeline);
+      pass.setBindGroup(0, targetPhenomBindGroup);
       pass.draw(6);
     }
 
@@ -1657,6 +1714,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     galaxyUniform.destroy();
     v2BodyUniform.destroy();
     phenomenonUniform.destroy();
+    targetPhenomUniform.destroy();
     maskUniform.destroy();
     galaxyInstanceBuffer.destroy();
     v2BodyBuffer.destroy();
@@ -1667,6 +1725,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     if (activeReload && activeReload.sky === reloadSky) activeReload = null;
   }
 
+  options.onReadyToPresent?.();
   raf = requestAnimationFrame(render);
 
   return {
@@ -1698,6 +1757,9 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     },
     setPhenomenonOpacity(opacity: number) {
       phenomenonOpacity = Math.max(0, Math.min(1, opacity));
+    },
+    setApproachTarget(target) {
+      approachTarget = target;
     },
     sampleFrame,
     captureSnapshot,

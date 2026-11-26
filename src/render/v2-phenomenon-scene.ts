@@ -25,7 +25,7 @@ import {
   type NebulaMorphology,
   type Rgb,
 } from '../universe/v2';
-import { cameraBasis, multiply, reverseZProjection, viewFromBasis } from './camera';
+import { cameraBasis, multiply, reverseZProjection, viewFromBasis, type Vec3 } from './camera';
 
 export type PhenomenonKind =
   | 'nebula'
@@ -245,6 +245,7 @@ export function writePhenomenonUniform(
   aspect: number,
   time: number,
   opacity: number = 1,
+  centerOffsetM: Vec3 = { x: 0, y: 0, z: 0 },
 ): void {
   const scaleM = Math.max(desc.radiusM, 1);
   const basis = cameraBasis(camera.yaw, camera.pitch);
@@ -252,10 +253,10 @@ export function writePhenomenonUniform(
 
   out.set(viewProj, 0);
 
-  // camera_pos_radius: camera in display units (radius === 1.0)
-  out[16] = camera.x / scaleM;
-  out[17] = camera.y / scaleM;
-  out[18] = camera.z / scaleM;
+  // camera_pos_radius: camera relative to phenomenon centre, in display units (radius === 1.0)
+  out[16] = (camera.x - centerOffsetM.x) / scaleM;
+  out[17] = (camera.y - centerOffsetM.y) / scaleM;
+  out[18] = (camera.z - centerOffsetM.z) / scaleM;
   out[19] = 1.0;
 
   // camera_right_kind

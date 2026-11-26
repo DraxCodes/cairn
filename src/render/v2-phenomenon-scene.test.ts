@@ -109,4 +109,25 @@ describe('v2-phenomenon-scene', () => {
       expect(buf[27]).toBe(code);
     }
   });
+
+  it('offsets the phenomenon centre when packing approach uniforms', () => {
+    const desc = resolveV2Phenomenon('ugb-0', findNodeOfKind('nebula'))!;
+    const offset = { x: desc.radiusM * 50, y: -desc.radiusM * 12, z: desc.radiusM * 8 };
+    const cam = {
+      x: offset.x + desc.radiusM * 4,
+      y: offset.y + desc.radiusM * 1.5,
+      z: offset.z - desc.radiusM * 3,
+      yaw: 0.2,
+      pitch: -0.1,
+      target: { x: 0, y: 0, z: 0 },
+    };
+    const buf = new Float32Array(PHENOMENON_FLOATS);
+    writePhenomenonUniform(buf, desc, cam, 16 / 9, 42, 0.75, offset);
+
+    expect(buf[16]).toBeCloseTo(4, 4);
+    expect(buf[17]).toBeCloseTo(1.5, 4);
+    expect(buf[18]).toBeCloseTo(-3, 4);
+    expect(buf[19]).toBe(1);
+    expect(buf[35]).toBeCloseTo(0.75, 5);
+  });
 });
