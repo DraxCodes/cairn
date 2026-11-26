@@ -99,6 +99,31 @@ export function approachDistance(startDistM: number, endDistM: number, t: number
   return startDistM * Math.pow(endDistM / startDistM, easeOut);
 }
 
+/**
+ * Two-stage per-frame advance ceiling for continuous destination approach:
+ * 1. In cruise outside `outerZoneM` (star-system LOD reveal distance), cap advance so the camera
+ *    enters the outer approach envelope without skipping past the slow reveal band.
+ * 2. Inside `(brakeZoneM, outerZoneM]`, decelerate geometrically so planets, belts, rings, and
+ *    comets fade in early and expand smoothly over ~0.65 s instead of popping in one warp frame.
+ * 3. Inside `brakeZoneM` (`25 * endDistM`), settle smoothly down to orbital parking distance.
+ */
+export function computeApproachStepAdvanceM(
+  prevRemToOrbitM: number,
+  endDistM: number,
+  outerApproachM: number,
+  dt: number,
+): number {
+  const brakeZoneM = endDistM * 25;
+  const outerZoneM = Math.max(brakeZoneM, outerApproachM);
+  if (prevRemToOrbitM <= brakeZoneM) {
+    return Math.max(endDistM * 0.25 * dt, prevRemToOrbitM * Math.min(0.65, 2.0 * dt));
+  }
+  if (prevRemToOrbitM <= outerZoneM) {
+    return prevRemToOrbitM * Math.min(0.55, 3.0 * dt);
+  }
+  return Math.max(outerZoneM * 0.4, prevRemToOrbitM - outerZoneM * 0.96);
+}
+
 /** Simulation seconds elapsed per real wall-clock second during continuous flight (1 sim day / s). */
 export const FLIGHT_SIM_SECONDS_PER_REAL_SECOND = 86_400;
 

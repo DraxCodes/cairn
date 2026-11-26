@@ -8,6 +8,7 @@ import {
   V2_SOL_ADDRESS,
   approachDistance,
   changeFlightDrive,
+  computeApproachStepAdvanceM,
   createDriveRegistry,
   slewAngles,
   startFlight,
@@ -267,5 +268,37 @@ describe('v2 interruptible continuous flight', () => {
 
     expect(flight.arrived).toBe(true);
     expect(flight.remainingM).toBe(0);
+  });
+
+  it('uses two-stage deceleration to enter the outer star-system reveal band smoothly without skipping to brakeZoneM', () => {
+    const AU_M = 1.495_978_707e11;
+    const scaleM = 30.07 * AU_M;
+    const endDistM = 2.23 * scaleM;
+    const brakeZoneM = endDistM * 25;
+    const outerApproachM = 420 * scaleM;
+    const dt = 1 / 60;
+
+    // 1. From far cruise, single step enters outerApproachM near 0.96x instead of jumping straight into ~47 * scaleM.
+    const cruiseRem = 5_000 * scaleM;
+    const advCruise = computeApproachStepAdvanceM(cruiseRem, endDistM, outerApproachM, dt);
+    const nextRem = cruiseRem - advCruise;
+    expect(nextRem).toBeCloseTo(outerApproachM * 0.96, -8);
+    expect(nextRem).toBeGreaterThan(brakeZoneM * 6);
+
+    // 2. Inside (brakeZoneM, outerApproachM], steps smoothly rather than collapsing in 1 frame.
+    let rem = nextRem;
+    let stepsInRevealBand = 0;
+    while (rem > brakeZoneM && stepsInRevealBand < 200) {
+      rem -= computeApproachStepAdvanceM(rem, endDistM, outerApproachM, dt);
+      stepsInRevealBand += 1;
+    }
+    expect(stepsInRevealBand).toBeGreaterThanOrEqual(20);
+    expect(rem).toBeLessThanOrEqual(brakeZoneM);
+
+    // 3. Inside brakeZoneM, asymptotic settling converges below arrival tolerance.
+    for (let i = 0; i < 600 && rem > endDistM * 0.005; i += 1) {
+      rem -= computeApproachStepAdvanceM(rem, endDistM, outerApproachM, dt);
+    }
+    expect(rem).toBeLessThanOrEqual(endDistM * 0.005);
   });
 });

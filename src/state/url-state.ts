@@ -64,6 +64,8 @@ export interface UrlState {
    * precision probe with the two coordinate paths, so the negative control is reproducible.
    */
   precision: PrecisionMode | null;
+  /** Optional focused body slug inside a star system (`?focus=saturn`, `?focus=titan`). */
+  focus?: string | null;
 }
 
 export interface ParsedUrlState {
@@ -86,6 +88,7 @@ export const DEFAULT_CAMERA: Readonly<Camera> = Object.freeze({
 });
 
 const SEED_PATTERN = /^[A-Za-z0-9._-]{1,64}$/;
+const FOCUS_PATTERN = /^[a-z0-9-]{1,40}$/;
 const ISO_PATTERN =
   /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})$/;
 
@@ -120,6 +123,7 @@ export function defaultState(): UrlState {
     camera: { ...DEFAULT_CAMERA, target: { ...DEFAULT_CAMERA.target } },
     cameraExplicit: false,
     precision: null,
+    focus: null,
   };
 }
 
@@ -230,6 +234,15 @@ export function parseUrlState(search: string): ParsedUrlState {
     }
   }
 
+  if (params.has('focus')) {
+    const raw = (params.get('focus') ?? '').trim();
+    if (FOCUS_PATTERN.test(raw)) {
+      state.focus = raw;
+    } else if (raw !== '') {
+      issues.push(`focus "${raw}" must match ${FOCUS_PATTERN.source}; clearing focus.`);
+    }
+  }
+
   return { state, issues };
 }
 
@@ -299,6 +312,9 @@ export function urlForState(state: UrlState, pathname: string): string {
 
   if (state.precision !== null) {
     params.set('precision', state.precision);
+  }
+  if (state.focus) {
+    params.set('focus', state.focus);
   }
 
   // `:`, `,` and `/` are legal in a query string and make a shared coordinate readable.

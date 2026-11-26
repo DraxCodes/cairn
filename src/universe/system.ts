@@ -5,20 +5,22 @@
  * (ADR-0005): **structure** from the address alone, **state** from `t`, both pure, both cached by
  * the caller. Nothing here touches the DOM or the GPU.
  *
- * Plain-language model: a star in the middle, planets on circles around it. The circles are
- * real — their radii, periods and phases are physical — but the *picture* exaggerates the planet
- * sizes and compresses the orbit spacing, because at true scale a planet is a fraction of a pixel
- * from any viewpoint that shows an orbit. ADR-0002's "density dial": truthful structure, legible
- * population. The exaggeration is reported, not hidden.
+ * Orbits are 3D inclined & eccentric Keplerian ellipses evaluated analytically in double precision.
+ * In default `'orrery'` mode, radial distances are compressed via `r^0.55` (preserving 3D unit
+ * direction) and body radii are exaggerated for legibility; `'true'` mode shows unwarped 1:1
+ * orbital geometry.
  */
 
 import { type Address } from '../frame/address';
 import { fnv1a32 } from '../lib/hash';
 import { createRng } from '../lib/random';
+import { keplerPosition, type OrbitalElements, type Vec3 } from './kepler';
 import { contentKey } from './levels';
 
+export type { OrbitalElements, Vec3 };
+
 /** Bumped whenever the generator's output would change. Old links must break loudly (ADR-0005). */
-export const SYSTEM_VERSION = 2;
+export const SYSTEM_VERSION = 3;
 
 /** Astronomical unit, metres (IAU 2012). */
 export const AU_M = 1.495_978_707e11;
@@ -26,6 +28,8 @@ export const AU_M = 1.495_978_707e11;
 export const EARTH_RADIUS_M = 6.371e6;
 /** One solar mass: `G·M`, m³/s². */
 export const GM_SUN = 1.327_124_400_18e20;
+/** One Earth mass: `G·M`, m³/s². */
+export const GM_EARTH = 3.986_004_418e14;
 
 export type StarClass = 'M' | 'K' | 'G' | 'F' | 'A';
 
@@ -38,6 +42,9 @@ export interface Star {
 }
 
 export type PlanetClass = 'rock' | 'super-earth' | 'ice' | 'gas' | 'ocean';
+export type MoonClass = 'rock' | 'ice' | 'volcanic' | 'haze';
+export type BodySurfaceClass = PlanetClass | MoonClass | 'asteroid';
+export type OrbitScaleMode = 'orrery' | 'true';
 
 /**
  * The class as the shader receives it. These numbers are a GPU ABI: changing one changes what
@@ -52,20 +59,55 @@ export const PLANET_CLASS_ID: Readonly<Record<PlanetClass, number>> = Object.fre
   ocean: 4,
 });
 
-export interface Planet {
-  /** Stable order index, 0-based. Display name is `b`, `c`, … (exoplanet convention). */
+export const BODY_SURFACE_CLASS_ID: Readonly<Record<BodySurfaceClass, number>> = Object.freeze({
+  rock: 0,
+  'super-earth': 1,
+  ice: 2,
+  gas: 3,
+  ocean: 4,
+  volcanic: 5,
+  haze: 6,
+  asteroid: 7,
+});
+
+export interface RingSystem {
+  readonly innerRadiusRatio: number;
+  readonly outerRadiusRatio: number;
+  readonly color: readonly [number, number, number];
+  readonly opacity: number;
+  readonly seed: number;
+  /** 1 = prominent multi-band (Saturn), 0 = subtle outer-giant ringlets. */
+  readonly style: 0 | 1;
+}
+
+export interface Moon extends OrbitalElements {
+  readonly id: string;
+  readonly name: string;
+  readonly parentId: string;
+  readonly class: MoonClass;
+  /** Real body radius, metres. */
+  readonly radiusM: number;
+  readonly spinPeriodS: number;
+  readonly tiltRad: number;
+  readonly atmosphere: number;
+  readonly hue: number;
+  readonly surfaceSeed: number;
+  /** When true (e.g. Earth's Moon), orbit is referenced to the ecliptic rather than parent equator. */
+  readonly eclipticReference?: boolean;
+}
+
+export interface Planet extends OrbitalElements {
+  /** Stable slug id for URL `?focus=` targeting (e.g. `earth`, `saturn`, `b`). */
+  readonly id: string;
+  /** Stable order index, 0-based. */
   readonly index: number;
   readonly name: string;
   readonly class: PlanetClass;
-  /** Real orbital radius, metres. */
-  readonly semiMajorAxisM: number;
   /** Real body radius, metres. */
   readonly radiusM: number;
-  /** True anomaly at `t = 0`, radians. */
+  /** Mean longitude at `t = 0`, radians (`Ω + ω + M0`). */
   readonly phaseRad: number;
-  /** Keplerian period, seconds. */
-  readonly orbitalPeriodS: number;
-  /** Rotation period about its own axis, seconds. Signed: negative orbits retrograde. */
+  /** Rotation period about its own axis, seconds. Signed: negative rotates retrograde. */
   readonly spinPeriodS: number;
   /** Axial tilt, radians. */
   readonly tiltRad: number;
@@ -77,27 +119,127 @@ export interface Planet {
   readonly surfaceSeed: number;
   /**
    * Rendered radius as a fraction of the *rendered* orbit radius. This is the orrery
-   * exaggeration: a real radius this small would be sub-pixel (see the brief).
+   * exaggeration: a real radius this small would be sub-pixel.
    */
   readonly sizeFraction: number;
+  readonly rings?: RingSystem | null;
+  readonly moons: readonly Moon[];
+}
+
+export interface DwarfPlanet extends OrbitalElements {
+  readonly id: string;
+  readonly index: number;
+  readonly name: string;
+  readonly class: PlanetClass;
+  readonly radiusM: number;
+  readonly phaseRad: number;
+  readonly spinPeriodS: number;
+  readonly tiltRad: number;
+  readonly atmosphere: number;
+  readonly hue: number;
+  readonly surfaceSeed: number;
+  readonly sizeFraction: number;
+  readonly rings?: RingSystem | null;
+  readonly moons: readonly Moon[];
+}
+
+export interface Comet extends OrbitalElements {
+  readonly id: string;
+  readonly name: string;
+  readonly radiusM: number;
+  readonly tailTint: readonly [number, number, number];
+  readonly dustTint: readonly [number, number, number];
+}
+
+export interface MinorBodyBelt {
+  readonly id: string;
+  readonly name: string;
+  readonly kind: 'asteroid' | 'kuiper' | 'trojan';
+  readonly innerAu: number;
+  readonly outerAu: number;
+  readonly maxInclinationRad: number;
+  readonly count: number;
+  readonly color: readonly [number, number, number];
+  readonly seed: number;
+  /** Host planet index for Trojan swarms (e.g. Jupiter = 4). */
+  readonly hostPlanetIndex?: number;
 }
 
 export interface StarSystem {
   readonly version: number;
   readonly star: Star;
   readonly planets: readonly Planet[];
+  readonly dwarfPlanets?: readonly DwarfPlanet[];
+  readonly comets?: readonly Comet[];
+  readonly belts?: readonly MinorBodyBelt[];
 }
 
-export interface Vec3 {
-  readonly x: number;
-  readonly y: number;
-  readonly z: number;
-}
-
-/** `T = 2π√(a³/GM)`, Kepler's third law for a one-solar-mass primary. */
-export function orbitalPeriodSeconds(semiMajorAxisM: number): number {
+/** `T = 2π√(a³/GM)`, Kepler's third law for a primary of gravitational parameter `gm` (default Sun). */
+export function orbitalPeriodSeconds(semiMajorAxisM: number, gm = GM_SUN): number {
   if (semiMajorAxisM <= 0) throw new Error('semi-major axis must be positive');
-  return 2 * Math.PI * Math.sqrt((semiMajorAxisM * semiMajorAxisM * semiMajorAxisM) / GM_SUN);
+  return 2 * Math.PI * Math.sqrt((semiMajorAxisM * semiMajorAxisM * semiMajorAxisM) / gm);
+}
+
+/** Rough `G·M` estimate for procedural planets so procedural moon periods scale physically. */
+export function estimatePlanetGm(planetClass: PlanetClass, radiusM: number): number {
+  const densityKgM3 =
+    planetClass === 'gas'
+      ? 1100
+      : planetClass === 'ice'
+        ? 1600
+        : planetClass === 'ocean'
+          ? 4200
+          : 5200;
+  const earthDensity = 5514;
+  const massRatio = (densityKgM3 / earthDensity) * (radiusM / EARTH_RADIUS_M) ** 3;
+  return Math.max(0.01, massRatio) * GM_EARTH;
+}
+
+/**
+ * Build a minimal circular coplanar `Planet` record from legacy/catalog specs while populating
+ * the full 3D Keplerian fields (`id`, `moons`, orbital elements).
+ */
+export function buildCatalogPlanet(spec: {
+  readonly index: number;
+  readonly name: string;
+  readonly class: PlanetClass;
+  readonly semiMajorAxisM: number;
+  readonly radiusM: number;
+  readonly phaseRad: number;
+  readonly spinPeriodS: number;
+  readonly tiltRad: number;
+  readonly atmosphere: number;
+  readonly hue: number;
+  readonly surfaceSeed: number;
+}): Planet {
+  const slug =
+    spec.name
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '') || `planet-${spec.index}`;
+  return {
+    id: slug,
+    index: spec.index,
+    name: spec.name,
+    class: spec.class,
+    semiMajorAxisM: spec.semiMajorAxisM,
+    radiusM: spec.radiusM,
+    eccentricity: 0,
+    inclinationRad: 0,
+    ascendingNodeRad: 0,
+    argPeriapsisRad: 0,
+    meanAnomalyAtEpochRad: spec.phaseRad,
+    phaseRad: spec.phaseRad,
+    orbitalPeriodS: orbitalPeriodSeconds(spec.semiMajorAxisM),
+    spinPeriodS: spec.spinPeriodS,
+    tiltRad: spec.tiltRad,
+    atmosphere: spec.atmosphere,
+    hue: spec.hue,
+    surfaceSeed: spec.surfaceSeed,
+    sizeFraction: SIZE_FRACTION[spec.class],
+    rings: null,
+    moons: [],
+  };
 }
 
 /**
@@ -105,120 +247,352 @@ export function orbitalPeriodSeconds(semiMajorAxisM: number): number {
  * same system, on any machine, in any order of evaluation.
  */
 export function generateSystem(seed: string, address: Address): StarSystem {
-  // **The sector rung is transparent to content** (ADR-0023): `v1/4.<sector>.-2.7` keys on exactly
-  // the string the same system used before the insertion (`v1/4.-2.7`). Without this, every
-  // procedural system's planets and star would re-roll the moment sectors appeared in the address,
-  // and the layer-2 captures — which are of a system, not a galaxy — would all become invalid. It
-  // is the same mechanic as `placementKey`, one rung down: identity is the address *without* the
-  // sector, so a sector is a filing cabinet, not a parent that changes its contents.
+  // The sector rung is transparent to content (ADR-0023).
   const key = contentKey(seed, address, 'system', SYSTEM_VERSION);
   const rng = createRng(fnv1a32(key));
 
   const starClass = rng.pick<StarClass>(['M', 'M', 'M', 'M', 'K', 'K', 'K', 'G', 'G', 'F', 'A']);
   const star = starProfile(starClass);
 
-  // Spacing is generated as a geometric progression so gaps never collide, then sorted. A real
-  // system's ratios vary wildly; 1.35–2.1 keeps the orrery readable without lookalike systems.
+  // Spacing is generated as a geometric progression so gaps never collide, then sorted.
   const count = rng.int(3, 9);
   const semiMajorAxisM: number[] = [];
   let axis = rng.range(0.18, 0.55) * AU_M;
   for (let index = 0; index < count; index += 1) {
     semiMajorAxisM.push(axis);
-    axis *= rng.range(1.35, 2.1);
+    axis *= rng.range(1.38, 2.08);
   }
 
+  const DEG = Math.PI / 180;
   const planets: Planet[] = semiMajorAxisM.map((semiMajor, index) => {
-    // Rocky close in, giants far out, with a chance of an ice world migrating inward.
     const fraction = count === 1 ? 0 : index / (count - 1);
     const planetClass = pickClass(rng, fraction, semiMajor);
     const radiusM = planetRadius(rng, planetClass);
+    const id = String.fromCharCode(98 + index); // b, c, d, ...
+    const eccentricity =
+      planetClass === 'rock' ? rng.range(0.008, 0.14) : rng.range(0.004, 0.075);
+    const inclinationRad = rng.range(0.35, 6.2) * DEG;
+    const ascendingNodeRad = rng.range(0, Math.PI * 2);
+    const argPeriapsisRad = rng.range(0, Math.PI * 2);
+    const meanAnomalyAtEpochRad = rng.range(0, Math.PI * 2);
+    const phaseRad = (ascendingNodeRad + argPeriapsisRad + meanAnomalyAtEpochRad) % (Math.PI * 2);
+
+    const hasRings =
+      (planetClass === 'gas' && rng.chance(0.38)) || (planetClass === 'ice' && rng.chance(0.25));
+    const rings: RingSystem | null = hasRings
+      ? {
+          innerRadiusRatio: rng.range(1.26, 1.48),
+          outerRadiusRatio: rng.range(1.92, 2.45),
+          color:
+            planetClass === 'gas'
+              ? [rng.range(0.72, 0.88), rng.range(0.66, 0.80), rng.range(0.56, 0.68)]
+              : [rng.range(0.55, 0.72), rng.range(0.68, 0.82), rng.range(0.78, 0.90)],
+          opacity: planetClass === 'gas' ? rng.range(0.45, 0.85) : rng.range(0.2, 0.45),
+          seed: rng.next(),
+          style: planetClass === 'gas' && rng.chance(0.65) ? 1 : 0,
+        }
+      : null;
+
+    const moons = generateProceduralMoons(rng, id, planetClass, radiusM, rings);
 
     return {
+      id,
       index,
-      name: String.fromCharCode(98 + index), // b, c, d, …
+      name: id,
       class: planetClass,
       semiMajorAxisM: semiMajor,
       radiusM,
-      phaseRad: rng.range(0, Math.PI * 2),
+      eccentricity,
+      inclinationRad,
+      ascendingNodeRad,
+      argPeriapsisRad,
+      meanAnomalyAtEpochRad,
+      phaseRad,
       orbitalPeriodS: orbitalPeriodSeconds(semiMajor),
       spinPeriodS: rng.range(6 * 3600, 72 * 3600) * (rng.chance(0.12) ? -1 : 1),
-      tiltRad: rng.range(0, 0.45),
+      tiltRad: rng.range(0.02, 0.55),
       atmosphere: atmosphereFor(rng, planetClass),
       hue: rng.next(),
       surfaceSeed: rng.next(),
       sizeFraction: SIZE_FRACTION[planetClass],
+      rings,
+      moons,
     };
   });
 
-  return { version: SYSTEM_VERSION, star, planets };
+  // Procedural belts: look for a wide inter-planet gap for an inner belt, plus an outer Kuiper belt.
+  const belts: MinorBodyBelt[] = [];
+  let asteroidGapIndex = -1;
+  let bestGapRatio = 1.65;
+  for (let i = 1; i < planets.length; i += 1) {
+    const ratio = planets[i]!.semiMajorAxisM / planets[i - 1]!.semiMajorAxisM;
+    if (ratio > bestGapRatio) {
+      bestGapRatio = ratio;
+      asteroidGapIndex = i;
+    }
+  }
+  if (asteroidGapIndex > 0) {
+    const innerAu = (planets[asteroidGapIndex - 1]!.semiMajorAxisM / AU_M) * 1.18;
+    const outerAu = (planets[asteroidGapIndex]!.semiMajorAxisM / AU_M) * 0.85;
+    if (outerAu > innerAu * 1.15) {
+      belts.push({
+        id: 'procedural-asteroid-belt',
+        name: 'Inner Debris Belt',
+        kind: 'asteroid',
+        innerAu,
+        outerAu,
+        maxInclinationRad: 12 * DEG,
+        count: 650,
+        color: [0.64, 0.58, 0.52],
+        seed: rng.next(),
+      });
+    }
+  }
+
+  const outermost = planets[planets.length - 1]!;
+  const outermostAu = outermost.semiMajorAxisM / AU_M;
+  belts.push({
+    id: 'procedural-outer-belt',
+    name: 'Outer Ice Belt',
+    kind: 'kuiper',
+    innerAu: outermostAu * 1.08,
+    outerAu: outermostAu * 1.68,
+    maxInclinationRad: 20 * DEG,
+    count: 850,
+    color: [0.56, 0.66, 0.78],
+    seed: rng.next(),
+  });
+
+  const dwarfCount = rng.int(1, 2);
+  const dwarfPlanets: DwarfPlanet[] = [];
+  for (let d = 0; d < dwarfCount; d += 1) {
+    const semiMajor = outermost.semiMajorAxisM * rng.range(1.18 + d * 0.25, 1.55 + d * 0.45);
+    const dClass: PlanetClass = rng.chance(0.25) ? 'rock' : 'ice';
+    const dAxisM = semiMajor;
+    const dRadiusM = rng.range(0.08, 0.2) * EARTH_RADIUS_M;
+    const asc = rng.range(0, Math.PI * 2);
+    const argP = rng.range(0, Math.PI * 2);
+    const m0 = rng.range(0, Math.PI * 2);
+    dwarfPlanets.push({
+      id: `dwarf-${d + 1}`,
+      index: d,
+      name: `${String.fromCharCode(98 + count + d)}-dwarf`,
+      class: dClass,
+      semiMajorAxisM: dAxisM,
+      radiusM: dRadiusM,
+      eccentricity: rng.range(0.12, 0.36),
+      inclinationRad: rng.range(11, 36) * DEG,
+      ascendingNodeRad: asc,
+      argPeriapsisRad: argP,
+      meanAnomalyAtEpochRad: m0,
+      phaseRad: (asc + argP + m0) % (Math.PI * 2),
+      orbitalPeriodS: orbitalPeriodSeconds(dAxisM),
+      spinPeriodS: rng.range(5 * 3600, 48 * 3600),
+      tiltRad: rng.range(0.1, 1.2),
+      atmosphere: 0.04,
+      hue: rng.next(),
+      surfaceSeed: rng.next(),
+      sizeFraction: 0.0038,
+      rings: null,
+      moons: [],
+    });
+  }
+
+  const cometAxisM = outermost.semiMajorAxisM * rng.range(0.55, 1.4);
+  const comets: Comet[] = [
+    {
+      id: 'comet-1',
+      name: 'C/1',
+      semiMajorAxisM: cometAxisM,
+      eccentricity: rng.range(0.72, 0.93),
+      inclinationRad: rng.range(24, 148) * DEG,
+      ascendingNodeRad: rng.range(0, Math.PI * 2),
+      argPeriapsisRad: rng.range(0, Math.PI * 2),
+      meanAnomalyAtEpochRad: rng.range(0.05, 1.2),
+      orbitalPeriodS: orbitalPeriodSeconds(cometAxisM),
+      radiusM: 8_000,
+      tailTint: [0.48, 0.74, 1.0],
+      dustTint: [0.95, 0.86, 0.70],
+    },
+  ];
+
+  return { version: SYSTEM_VERSION, star, planets, dwarfPlanets, comets, belts };
+}
+
+function generateProceduralMoons(
+  rng: ReturnType<typeof createRng>,
+  parentId: string,
+  planetClass: PlanetClass,
+  planetRadiusM: number,
+  rings: RingSystem | null,
+): Moon[] {
+  const moonCount =
+    planetClass === 'gas'
+      ? rng.int(2, 5)
+      : planetClass === 'ice'
+        ? rng.int(1, 3)
+        : planetClass === 'ocean' || planetClass === 'super-earth'
+          ? rng.int(0, 2)
+          : rng.chance(0.35)
+            ? 1
+            : 0;
+  if (moonCount === 0) return [];
+
+  const gm = estimatePlanetGm(planetClass, planetRadiusM);
+  const startFactor = rings ? rings.outerRadiusRatio + 0.8 : 2.6;
+  let orbitM = planetRadiusM * rng.range(startFactor, startFactor + 1.4);
+  const moons: Moon[] = [];
+  const DEG = Math.PI / 180;
+
+  for (let i = 0; i < moonCount; i += 1) {
+    const mClass: MoonClass =
+      planetClass === 'gas'
+        ? rng.pick<MoonClass>(['rock', 'ice', 'volcanic', 'haze'])
+        : planetClass === 'ice'
+          ? rng.pick<MoonClass>(['ice', 'rock'])
+          : 'rock';
+    const radiusM = planetRadiusM * rng.range(0.035, 0.14);
+    const incDeg = rng.chance(0.15) ? rng.range(135, 168) : rng.range(0.2, 7.5);
+    moons.push({
+      id: `${parentId}-${i + 1}`,
+      name: `${parentId}-${i + 1}`,
+      parentId,
+      class: mClass,
+      semiMajorAxisM: orbitM,
+      radiusM,
+      eccentricity: rng.range(0.001, 0.045),
+      inclinationRad: incDeg * DEG,
+      ascendingNodeRad: rng.range(0, Math.PI * 2),
+      argPeriapsisRad: rng.range(0, Math.PI * 2),
+      meanAnomalyAtEpochRad: rng.range(0, Math.PI * 2),
+      orbitalPeriodS: orbitalPeriodSeconds(orbitM, gm),
+      spinPeriodS: orbitalPeriodSeconds(orbitM, gm),
+      tiltRad: rng.range(0, 0.15),
+      atmosphere: mClass === 'haze' ? 0.72 : 0,
+      hue: rng.next(),
+      surfaceSeed: rng.next(),
+    });
+    orbitM *= rng.range(1.5, 2.2);
+  }
+  return moons;
 }
 
 /**
- * State: where a planet is at `t`. Closed form, so a million years costs one evaluation — this is
- * ADR-0004's "never simulated forward". Orbits are circular and coplanar in the `xz` plane.
+ * State: where a body is at `t` in real 3D metres (closed-form Keplerian ellipse).
  */
-export function planetPosition(planet: Planet, tSeconds: number): Vec3 {
-  const angle = planet.phaseRad + (2 * Math.PI * tSeconds) / planet.orbitalPeriodS;
-  return {
-    x: planet.semiMajorAxisM * Math.cos(angle),
-    y: 0,
-    z: planet.semiMajorAxisM * Math.sin(angle),
-  };
+export function planetPosition(planet: OrbitalElements, tSeconds: number): Vec3 {
+  return keplerPosition(planet, tSeconds);
+}
+
+/** Orrery radial compression exponent (`r^0.46`) expanding inner-to-mid orbits around an enlarged star. */
+export const ORRERY_ORBIT_EXPONENT = 0.46;
+
+/**
+ * Map a real distance in metres to system display units (`1 unit = outermost major planet`).
+ * `'orrery'` applies `r^0.46` compression so inner planets remain legible around the star;
+ * `'true'` returns linear unwarped proportions.
+ */
+export function mapOrbitRadiusUnits(
+  realDistanceM: number,
+  scaleM: number,
+  mode: OrbitScaleMode = 'orrery',
+): number {
+  if (!(scaleM > 0) || !(realDistanceM > 0)) return 0;
+  const ratio = realDistanceM / scaleM;
+  return mode === 'true' ? ratio : ratio ** ORRERY_ORBIT_EXPONENT;
 }
 
 /**
- * The orrery's horizontal position: `a^0.55`, normalised so the outermost planet sits at 1.
- * Monotone in the real radius, so ordering is preserved; the ratio is deliberately flattened so
- * an inner planet is not a dot inside an outer planet's orbit.
+ * The orrery's radial scale for a planet's semi-major axis (`a^0.55` in `'orrery'` mode,
+ * `a / outermost.a` in `'true'` mode).
  */
-export function displayOrbitRadius(planet: Planet, system: StarSystem): number {
+export function displayOrbitRadius(
+  planet: Pick<OrbitalElements, 'semiMajorAxisM'>,
+  system: StarSystem,
+  mode: OrbitScaleMode = 'orrery',
+): number {
   const outermost = system.planets[system.planets.length - 1];
   if (!outermost) return 0;
-  return (planet.semiMajorAxisM / outermost.semiMajorAxisM) ** 0.55;
+  return mapOrbitRadiusUnits(planet.semiMajorAxisM, outermost.semiMajorAxisM, mode);
+}
+
+/**
+ * Nearest neighbour gap (in display units) for `planet` under the given `mode`.
+ */
+export function nearestPlanetGapUnits(
+  planet: Planet,
+  system: StarSystem,
+  mode: OrbitScaleMode = 'orrery',
+): number {
+  const orbit = displayOrbitRadius(planet, system, mode);
+  let nearestGap = Infinity;
+  for (const other of system.planets) {
+    if (other.index === planet.index) continue;
+    nearestGap = Math.min(nearestGap, Math.abs(displayOrbitRadius(other, system, mode) - orbit));
+  }
+  return nearestGap;
 }
 
 /**
  * Rendered radius in the same normalised units as `displayOrbitRadius`.
  *
- * Deliberately **not** multiplied by the planet's own orbit radius. Doing that made the inner
- * worlds sub-pixel (an inner orbit is 0.12 units, so a 0.010 fraction of it is 0.0012 — under one
- * pixel at any sensible zoom). A fixed fraction of the frame keeps every body legible.
- *
- * The class size is then clamped against the gap to the nearest neighbour: `a^0.55` compresses
- * the inner orbits, so two adjacent worlds can be closer together than the sum of their drawn
- * radii, and overlapping discs read as a rendering bug rather than as two planets.
+ * Clamped against the gap to the nearest neighbour so adjacent worlds never overlap in the
+ * compressed orrery overview (or inside inner orbits in `'true'` mode).
  */
-export function displayBodyRadius(planet: Planet, system: StarSystem): number {
-  const orbit = displayOrbitRadius(planet, system);
-  let nearestGap = Infinity;
-  for (const other of system.planets) {
-    if (other.index === planet.index) continue;
-    nearestGap = Math.min(nearestGap, Math.abs(displayOrbitRadius(other, system) - orbit));
-  }
+export function displayBodyRadius(
+  planet: Planet,
+  system: StarSystem,
+  mode: OrbitScaleMode = 'orrery',
+): number {
+  const nearestGap = nearestPlanetGapUnits(planet, system, mode);
   if (!Number.isFinite(nearestGap)) return planet.sizeFraction;
-  return Math.min(planet.sizeFraction, nearestGap * 0.38);
+  const maxByOrbit =
+    mode === 'true'
+      ? displayOrbitRadius(planet, system, 'true') * 0.32
+      : Infinity;
+  return Math.min(planet.sizeFraction, nearestGap * 0.38, maxByOrbit);
 }
 
 /**
- * Where a planet is drawn at `t`, **in metres but on the compressed orbit**: the angle is the
- * real one from `planetPosition`, the radius is the orrery's. Returning metres keeps one unit
- * system in the scene assembler — the only place the orrery compression lives is the radius.
+ * Where any heliocentric body (`Planet`, `DwarfPlanet`, `Comet`) is drawn at `t`, in metres.
+ * Preserves exact 3D direction from `keplerPosition` while applying the active radial compression
+ * (`'orrery'` or `'true'`).
  */
-export function displayPosition(planet: Planet, system: StarSystem, tSeconds: number): Vec3 {
+export function bodyDisplayPosition(
+  elements: OrbitalElements,
+  system: StarSystem,
+  tSeconds: number,
+  mode: OrbitScaleMode = 'orrery',
+): Vec3 {
   const outermost = system.planets[system.planets.length - 1];
   if (!outermost) return { x: 0, y: 0, z: 0 };
-  const radiusM = displayOrbitRadius(planet, system) * outermost.semiMajorAxisM;
-  const angle = planet.phaseRad + (2 * Math.PI * tSeconds) / planet.orbitalPeriodS;
+  const real = keplerPosition(elements, tSeconds);
+  if (mode === 'true') return real;
+  const r = Math.hypot(real.x, real.y, real.z);
+  if (r <= 0) return { x: 0, y: 0, z: 0 };
+  const dispUnits = mapOrbitRadiusUnits(r, outermost.semiMajorAxisM, 'orrery');
+  const factor = (dispUnits * outermost.semiMajorAxisM) / r;
   return {
-    x: radiusM * Math.cos(angle),
-    y: 0,
-    z: radiusM * Math.sin(angle),
+    x: real.x * factor,
+    y: real.y * factor,
+    z: real.z * factor,
   };
+}
+
+/**
+ * Where a planet is drawn at `t`, in metres on the active display orbit.
+ */
+export function displayPosition(
+  planet: Planet,
+  system: StarSystem,
+  tSeconds: number,
+  mode: OrbitScaleMode = 'orrery',
+): Vec3 {
+  return bodyDisplayPosition(planet, system, tSeconds, mode);
 }
 
 /** How many times larger than reality the body is drawn. This is the number the HUD prints. */
 export function exaggerationFactor(planet: Planet, system: StarSystem): number {
-  // Normalised units back to metres: the outermost orbit maps to its real semi-major axis.
   const outermost = system.planets[system.planets.length - 1];
   if (!outermost || outermost.semiMajorAxisM === 0) return 0;
   const metresPerUnit = outermost.semiMajorAxisM;
@@ -227,9 +601,7 @@ export function exaggerationFactor(planet: Planet, system: StarSystem): number {
 }
 
 /**
- * One line for the HUD, naming what the picture exaggerates. If this line is missing, nobody can
- * tell an orrery from a true-scale render — which is exactly the confusion the readout exists to
- * prevent.
+ * One line for the HUD, naming what the picture exaggerates.
  */
 export function describeSystem(system: StarSystem): string {
   const count = system.planets.length;
@@ -237,22 +609,19 @@ export function describeSystem(system: StarSystem): string {
   const low = Math.round(Math.min(...factors));
   const high = Math.round(Math.max(...factors));
   const body = low === high ? `${low}` : `${low}–${high}`;
-  // Short on purpose: the HUD row is one line and clipped, and a clipped readout that loses the
-  // word "real" would read as a measurement rather than a disclaimer.
   return `${system.star.class}-type · ${count} ${count === 1 ? 'planet' : 'planets'} · ×${body} real`;
 }
 
 /**
- * Rendered radius as a fraction of the frame, by class. Exported for the same reason as
- * `starProfile`: authored content (spec §3.6) must draw a gas giant at the generator's size, not
- * at a second copy of the number that can drift.
+ * Rendered radius as a fraction of the frame, by class.
+ * Kept strictly below `STAR_CORE_RADIUS` so no planet ever out-scales its host star.
  */
 export const SIZE_FRACTION: Readonly<Record<PlanetClass, number>> = Object.freeze({
-  rock: 0.010,
-  'super-earth': 0.013,
-  ocean: 0.011,
-  ice: 0.020,
-  gas: 0.030,
+  rock: 0.0055,
+  'super-earth': 0.0085,
+  ocean: 0.0068,
+  ice: 0.0135,
+  gas: 0.020,
 });
 
 function pickClass(
@@ -260,13 +629,9 @@ function pickClass(
   fraction: number,
   semiMajorAxisM: number,
 ): PlanetClass {
-  // A world can only hold surface water where the star does not boil or freeze it. Placing oceans
-  // in the temperate band is not decoration: it is the same rule that makes the inner planets
-  // rock and the outer ones ice, applied to one more observable.
   const axisAU = semiMajorAxisM / AU_M;
   if (axisAU > 0.7 && axisAU < 1.9 && rng.chance(0.55)) return 'ocean';
 
-  // Close in: rock dominates. Far out: gas and ice dominate. Encode ordering, not a table.
   if (fraction < 0.34) {
     const roll = rng.next();
     if (roll < 0.7) return 'rock';
@@ -288,7 +653,6 @@ function planetRadius(rng: ReturnType<typeof createRng>, planetClass: PlanetClas
     case 'rock':
       return rng.range(0.28, 1.35) * EARTH_RADIUS_M;
     case 'ocean':
-      // Terrestrial, but water-rich worlds run a little larger than bare rock.
       return rng.range(0.85, 1.6) * EARTH_RADIUS_M;
     case 'super-earth':
       return rng.range(1.35, 2.6) * EARTH_RADIUS_M;
@@ -304,7 +668,6 @@ function atmosphereFor(rng: ReturnType<typeof createRng>, planetClass: PlanetCla
     case 'rock':
       return rng.chance(0.45) ? rng.range(0.05, 0.3) : 0;
     case 'ocean':
-      // A surface ocean needs an atmosphere to exist; this is the one class where it is a rule.
       return rng.range(0.55, 0.9);
     case 'super-earth':
       return rng.range(0.2, 0.6);
@@ -316,11 +679,9 @@ function atmosphereFor(rng: ReturnType<typeof createRng>, planetClass: PlanetCla
 }
 
 /**
- * The star's presentation for a spectral class. Exported so authored content (spec §3.6) uses the
- * *same* definition as the generator rather than restating a colour and drifting from it.
+ * The star's presentation for a spectral class.
  */
 export function starProfile(starClass: StarClass): Star {
-  // Approximate main-sequence values. Colour is linear RGB, already in the shader's space.
   switch (starClass) {
     case 'M':
       return {

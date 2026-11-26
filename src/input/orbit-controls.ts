@@ -134,10 +134,10 @@ export function zoomBy(
   factor: number,
   frameScaleM: number,
   maxDistanceM = MAX_DISTANCE_FACTOR * frameScaleM,
+  minDistanceM = MIN_DISTANCE_FACTOR * frameScaleM,
 ): Camera {
   const { yaw, pitch, distance, target } = orbitParams(camera);
-  const min = MIN_DISTANCE_FACTOR * frameScaleM;
-  const next = Math.min(maxDistanceM, Math.max(min, distance * factor));
+  const next = Math.min(maxDistanceM, Math.max(minDistanceM, distance * factor));
   return orbitTo(yaw, pitch, next, target);
 }
 
@@ -152,9 +152,10 @@ export function zoomEdge(
   factor: number,
   frameScaleM: number,
   maxDistanceM = MAX_DISTANCE_FACTOR * frameScaleM,
+  minDistanceM = MIN_DISTANCE_FACTOR * frameScaleM,
 ): ZoomEdge | null {
   const { distance } = orbitParams(camera);
-  const min = MIN_DISTANCE_FACTOR * frameScaleM;
+  const min = minDistanceM;
   const max = maxDistanceM;
   const requested = distance * factor;
   // Tolerance, not equality: `zoomBy` clamps to exactly `min`/`max`, but rebuilding the camera
@@ -179,8 +180,12 @@ export interface OrbitControlOptions {
    * (`MAX_DISTANCE_FACTOR` × the frame scale); Layer 3 passes the galaxy's reachable distance.
    */
   maxDistanceM?: number;
+  /** Optional dynamic minimum zoom distance in metres (e.g. tight planet/moon focus). */
+  getMinDistanceM?(): number;
   /** Called on every animation-worthy change. Must be cheap. */
   onChange(): void;
+  /** Called when the user actively right-drag pans the view. */
+  onPan?(): void;
   /** Called when the gesture settles. This is where the URL is rewritten. */
   onCommit(): void;
   /** Called when a wheel notch is swallowed by the zoom clamp, so the UI can say so. */
@@ -238,6 +243,7 @@ export function attachOrbitControls(options: OrbitControlOptions): OrbitControls
     lastX = event.clientX;
     lastY = event.clientY;
     if (dx === 0 && dy === 0) return;
+    if (gesture === 'pan') options.onPan?.();
     apply(
       gesture === 'pan'
         ? panBy(camera, dx, dy, target.clientHeight)
@@ -270,8 +276,9 @@ export function attachOrbitControls(options: OrbitControlOptions): OrbitControls
     // system and at the galaxy edge. `notchFactor` is a pure function of the distance the wheel
     // is at, so the same gesture is one rate across the joint.
     const factor = notchFactor(orbitDistance(camera), base);
-    const edge = zoomEdge(camera, factor, frameScaleM, maxDistanceM);
-    apply(zoomBy(camera, factor, frameScaleM, maxDistanceM));
+    const minDistanceM = options.getMinDistanceM?.() ?? MIN_DISTANCE_FACTOR * frameScaleM;
+    const edge = zoomEdge(camera, factor, frameScaleM, maxDistanceM, minDistanceM);
+    apply(zoomBy(camera, factor, frameScaleM, maxDistanceM, minDistanceM));
     if (edge) options.onZoomEdge?.(edge);
     scheduleCommit();
   };

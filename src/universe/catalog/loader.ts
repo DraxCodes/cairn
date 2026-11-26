@@ -13,8 +13,7 @@ import { LY_M, type Vec3 } from '../disc';
 import { sectorCountForSize, sectorIndexForAngle } from '../levels';
 import {
   AU_M,
-  orbitalPeriodSeconds,
-  SIZE_FRACTION,
+  buildCatalogPlanet,
   starProfile,
   type Planet,
   type Star,
@@ -86,24 +85,21 @@ function buildCatalogStarSystem(entry: CatalogNodeEntry): StarSystem | null {
   const spec = entry.starSystem;
   if (!spec) return null;
   const star = resolveCatalogStar(spec.spectralClass ?? 'G');
-  const planets: Planet[] = (spec.planets ?? []).map((p, index) => {
-    const semiMajorAxisM = p.semiMajorAxisAu * AU_M;
-    return {
+  const planets: Planet[] = (spec.planets ?? []).map((p, index) =>
+    buildCatalogPlanet({
       index,
       name: p.name,
       class: p.class,
-      semiMajorAxisM,
+      semiMajorAxisM: p.semiMajorAxisAu * AU_M,
       radiusM: p.radiusM,
       phaseRad: (p.meanLongitudeDeg ?? index * 47) * DEG,
-      orbitalPeriodS: orbitalPeriodSeconds(semiMajorAxisM),
       spinPeriodS: p.spinPeriodS,
       tiltRad: p.tiltDeg * DEG,
       atmosphere: p.atmosphere,
       hue: p.hue ?? 0.45,
       surfaceSeed: p.surfaceSeed ?? ((index + 1) * 0.17) % 1,
-      sizeFraction: SIZE_FRACTION[p.class],
-    };
-  });
+    }),
+  );
   return { version: 1, star, planets };
 }
 

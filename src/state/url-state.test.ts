@@ -197,6 +197,20 @@ describe('urlForState', () => {
     expect(parseUrlState(new URL(url, 'http://local').search).state.precision).toBe('naive');
   });
 
+  it('round-trips a valid ?focus= slug and rejects invalid ones', () => {
+    const state = defaultState();
+    state.focus = 'saturn';
+    const url = urlForState(state, '/');
+    expect(url).toContain('focus=saturn');
+    expect(parseUrlState(new URL(url, 'http://local').search).state.focus).toBe('saturn');
+
+    expect(urlForState(defaultState(), '/')).not.toContain('focus=');
+
+    const bad = parseUrlState('?focus=bad%20slug!');
+    expect(bad.state.focus).toBeNull();
+    expect(bad.issues.some((i) => i.includes('focus'))).toBe(true);
+  });
+
   it('omits t when the clock is live', () => {
     const url = urlForState(defaultState(), '/');
     expect(url).not.toContain('t=');

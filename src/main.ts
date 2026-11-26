@@ -17,9 +17,17 @@ import {
 } from './diagnostics';
 import { createPrecisionProbe } from './frame/precision-probe';
 import { formatAddress, parseAddress, sameAddress, type Address } from './frame/address';
-import { mountHud, showFatal, type CompassEntry, type HudTimeScaleOption } from './ui/hud';
-import { attachOrbitControls, orbitDistance, orbitTo } from './input/orbit-controls';
-import { defaultSystemCamera, displayScaleM } from './render/system-scene';
+import { mountHud, showFatal, type CompassEntry, type HudSystemBodyOption, type HudTimeScaleOption } from './ui/hud';
+import { attachOrbitControls, orbitDistance, orbitParams, orbitTo } from './input/orbit-controls';
+import {
+  beltAngularRateRadPerS,
+  defaultSystemCamera,
+  displayScaleM,
+  focusedBodyWorldPositionM,
+  minimumFocusDistanceM,
+  recommendedFocusDistanceM,
+} from './render/system-scene';
+import { pickSystemBody } from './render/system-pick';
 import {
   GALAXY_EXTRA_STAR_HEADROOM,
   GALAXY_MAX_DISTANCE_M,
@@ -27,7 +35,7 @@ import {
 } from './render/galaxy-scene';
 import { notchFactor, SYSTEM_EXTENT_M } from './render/scale';
 import { maskMethodFor, type MaskMethod } from './render/tier-mask';
-import { AU_M, describeSystem, type StarSystem } from './universe/system';
+import { AU_M, describeSystem, type OrbitScaleMode, type StarSystem } from './universe/system';
 import { resolveSystem } from './universe/authored';
 import { DEFAULT_CATALOG_REGISTRY } from './universe/catalog';
 import {
@@ -58,6 +66,7 @@ import {
   changeFlightDrive,
   classifyIntergalactic,
   classifyNode,
+  computeApproachStepAdvanceM,
   galacticAngularVelocity,
   galaxyCentreOffsetV2,
   galaxyDiscBasis,
@@ -181,9 +190,14 @@ const TIME_SCALE_OPTIONS: readonly HudTimeScaleOption[] = Object.freeze([
 let timeScale = 1;
 let lastNonZeroTimeScale = 1;
 let syncTimeScaleHud: (() => void) | null = null;
+let orbitScaleMode: OrbitScaleMode = 'orrery';
+let focusBodyHook: ((bodyId: string | null) => void) | null = null;
+let setOrbitScaleModeHook: ((mode: OrbitScaleMode) => void) | null = null;
 let simClockAccumS = 0;
 let lastSimClockWallMs = performance.now();
 let simClockInitialized = false;
+let preserveSimClockOnStart = false;
+let frozenRebaseSpin = false;
 
 function formatTimeScaleLabel(scale: number): string {
   const found = TIME_SCALE_OPTIONS.find((opt) => opt.scale === scale);
@@ -289,24 +303,24 @@ function getVisualSpinTimeS(live: boolean): number {
   return spinAccumS;
 }
 
-function getEffectiveClockSeconds(urlState: UrlState): number {
+function getEffectiveClockSeconds(urlState: UrlState, extraSimS: number = 0): number {
   if (urlState.t !== null) {
     simClockInitialized = false;
-    return urlState.t;
+    return urlState.t + extraSimS;
   }
   const now = performance.now();
   if (!simClockInitialized) {
     simClockAccumS = clockSeconds(urlState, Date.now());
     lastSimClockWallMs = now;
     simClockInitialized = true;
-    return simClockAccumS;
+    return simClockAccumS + extraSimS;
   }
   const dt = Math.min(0.25, Math.max(0, (now - lastSimClockWallMs) / 1000));
   lastSimClockWallMs = now;
   if (timeScale > 0) {
     simClockAccumS += dt * timeScale;
   }
-  return simClockAccumS;
+  return simClockAccumS + extraSimS;
 }
 
 function cancelActiveFlightLoop(keepFx: boolean = false, keepApproachSystem: boolean = false): void {
@@ -452,6 +466,7 @@ window.__ugb = {
       /** The point the camera looks at (ADR-0014). `[0,0,0]` until the view is panned. */
       target: [state.camera.target.x, state.camera.target.y, state.camera.target.z] as const,
       precision: state.precision,
+      focus: state.focus ?? null,
     };
   },
   get precisionReport() {
@@ -500,6 +515,12 @@ window.__ugb = {
       }
     }
     syncTimeScaleHud?.();
+  },
+  focusBody(bodyId: string | null) {
+    focusBodyHook?.(bodyId);
+  },
+  setOrbitScaleMode(mode: OrbitScaleMode) {
+    setOrbitScaleModeHook?.(mode);
   },
   get catalog() {
     const s = DEFAULT_CATALOG_REGISTRY.summary();
@@ -620,6 +641,7 @@ function commitTravel(
     // including a sector, which now has a scene to arrive at.
     camera: arrivalCamera(state.seed, parsed.address),
     cameraExplicit: true,
+    focus: null,
   };
 
   const maskMethod = maskOverride !== undefined ? maskOverride : maskMethodFor(plan.method);
@@ -641,6 +663,8 @@ function commitTravel(
     `${plan.method} · ${describeDistanceM(plan.distanceM)} · ${describeDurationS(elapsedS)}`,
   );
   // A different address is a different scene: the renderer is built from one address.
+  preserveSimClockOnStart = false;
+  frozenRebaseSpin = false;
   void start();
 
   return {
@@ -988,10 +1012,13 @@ function commitZoomOut(depth: number): UniverseNavigationResult {
       address: v2Obj,
       camera: orbitTo(framing.yaw, framing.pitch, framing.distanceM),
       cameraExplicit: true,
+      focus: null,
     };
     writeUrl(next);
     notice(`zoomed out to ${formatAddress(v2Obj)} · no time passed`);
     clearPendingMask();
+    preserveSimClockOnStart = false;
+    frozenRebaseSpin = false;
     void start();
     return { ok: true, reason: null };
   }
@@ -1013,11 +1040,14 @@ function commitZoomOut(depth: number): UniverseNavigationResult {
     address: plan.address,
     camera: orbitTo(framing.yaw, framing.pitch, framing.distanceM),
     cameraExplicit: true,
+    focus: null,
   };
 
   writeUrl(next);
   notice(`zoomed out to ${formatAddress(plan.address)} · no time passed`);
   clearPendingMask();
+  preserveSimClockOnStart = false;
+  frozenRebaseSpin = false;
   void start();
   return { ok: true, reason: null };
 }
@@ -1048,8 +1078,19 @@ function openingCamera(
   address: Address,
   system: StarSystem | null,
   phenomenon: V2PhenomenonDescriptor | null = null,
+  focusId: string | null = null,
+  timeSeconds = 0,
 ): Camera | null {
-  if (system) return defaultSystemCamera(system);
+  if (system) {
+    if (focusId) {
+      const worldPos = focusedBodyWorldPositionM(system, focusId, timeSeconds, { orbitScaleMode });
+      if (worldPos) {
+        const dist = recommendedFocusDistanceM(system, focusId, timeSeconds, { orbitScaleMode });
+        return orbitTo(0, -0.35, dist, worldPos);
+      }
+    }
+    return defaultSystemCamera(system);
+  }
   if (phenomenon) return defaultPhenomenonCamera(phenomenon);
   if (isV2Address(address)) {
     const v2Obj = v2ObjectOf(address);
@@ -1109,6 +1150,8 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
       parsed.state.address = V2_HOME_GALAXY_ADDRESS;
     }
     state = parsed.state;
+    const localState = state;
+    let localFrozenElapsedSimS = 0;
     // The page is on this entry now. A travel from here compares against this address, which is
     // what turns "consecutive same-address pushes" into a replace.
     currentEntryAddress = formatAddress(state.address);
@@ -1156,6 +1199,8 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
         cameraExplicit: true,
       };
       clearPendingMask();
+      preserveSimClockOnStart = false;
+      frozenRebaseSpin = false;
       writeUrl(next);
       notice(`flight stopped · rebased to ${stopName}`);
       void start();
@@ -1171,6 +1216,8 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
     let lastManualOrbitAt = 0;
 
     const engageTravel = (address: Address): void => {
+      preserveSimClockOnStart = false;
+      frozenRebaseSpin = false;
       if (!isV2Address(state.address) || !isV2Address(address)) {
         const legacyDrive =
           DEFAULT_DRIVE_REGISTRY.get(selectedDriveId) ??
@@ -1340,6 +1387,9 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
         ? v2KindOf(address) === 'node' && classifyNode(state.seed, address) === 'star-system'
         : hasSystemScene(address);
       const approachSys = destIsStarSystem ? resolveSystem(state.seed, address) : null;
+      const outerApproachM = approachSys
+        ? Math.max(endDistM * 25, displayScaleM(approachSys) * 420)
+        : endDistM * 25;
       const targetDesc = approachSys ? null : resolveV2Phenomenon(state.seed, address);
       const flightOrigin: RootPosition = {
         x: renderOrigin.x + currentNodeOffset.x,
@@ -1402,6 +1452,18 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
         activeFlight.elapsedWallS += dt;
 
         // Track live target motion (rogue planet / star orbiting the galactic centre) cleanly via pure pursuit.
+        if (
+          trackedStar &&
+          approachSys &&
+          activeFlight.elapsedWallS > SLEW_DURATION_S &&
+          activeFlight.state.remainingM > outerApproachM * 1.25 &&
+          spinAccumS !== 0
+        ) {
+          // Smoothly bring galactic visual spin to 0 during cruise while trackMovingTarget co-moves
+          // the camera in lockstep, so arriving into Sol (which locks the galactic frame at 0) never snaps.
+          spinAccumS *= Math.exp(-5.0 * dt);
+          if (Math.abs(spinAccumS) < 1e-3) spinAccumS = 0;
+        }
         if (trackedStar && currentGalaxy && trackedRecipe && trackedNormal) {
           const rotPos = rotateGalacticPosition(
             trackedStar,
@@ -1464,9 +1526,8 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
           return;
         }
 
-        // Phase 2: honest physical speed during cruise, then frame-rate-independent deceleration
-        // over `25 * endDistM` so any destination (nebula, black hole, planet, or solar system)
-        // grows smoothly into frame and settles with a sense of scale.
+        // Phase 2: honest physical speed during cruise, smooth deceleration across the outer
+        // system reveal band (`outerApproachM`), and asymptotic settling inside `brakeZoneM`.
         const cruiseTime = activeFlight.elapsedWallS - SLEW_DURATION_S;
         const accel = Math.min(1, cruiseTime / 0.65);
         const prevRemToOrbitM = Math.max(0, activeFlight.state.remainingM - endDistM);
@@ -1477,10 +1538,12 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
           currentDrive.speedMPerS > 0 &&
           prevRemToOrbitM > 0
         ) {
-          const maxAdvanceM =
-            prevRemToOrbitM <= brakeZoneM
-              ? Math.max(endDistM * 0.25 * dt, prevRemToOrbitM * Math.min(0.65, 2.0 * dt))
-              : Math.max(brakeZoneM * 0.4, prevRemToOrbitM - brakeZoneM * 0.85);
+          const maxAdvanceM = computeApproachStepAdvanceM(
+            prevRemToOrbitM,
+            endDistM,
+            outerApproachM,
+            dt,
+          );
           const maxDt = maxAdvanceM / (currentDrive.speedMPerS * activeFlight.simScale);
           if (effDt > maxDt) effDt = maxDt;
         }
@@ -1493,7 +1556,7 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
         state.camera.z = nextFlight.currentRootPos.z - activeFlight.originRootPos.z;
 
         const remToOrbitM = Math.max(0, nextFlight.remainingM - endDistM);
-        if (remToOrbitM > endDistM * 0.05 && now - lastManualOrbitAt > 1200) {
+        if (remToOrbitM > endDistM * 0.005 && now - lastManualOrbitAt > 1200) {
           const dx = nextFlight.targetRootPos.x - nextFlight.currentRootPos.x;
           const dy = nextFlight.targetRootPos.y - nextFlight.currentRootPos.y;
           const dz = nextFlight.targetRootPos.z - nextFlight.currentRootPos.z;
@@ -1521,29 +1584,52 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
           remToOrbitM < brakeZoneM ? Math.pow(Math.max(0, remToOrbitM / brakeZoneM), 0.7) : 1;
         flightFx.render(currentDrive.id, accel * fxFade, now / 1000);
 
-        // Rebase silently into the destination coordinate only once physically at `endDistM`.
+        // Rebase silently into the destination coordinate only once physically settled at `endDistM`.
         if (
           nextFlight.arrived ||
           nextFlight.remainingM <= endDistM ||
-          remToOrbitM <= endDistM * 0.04
+          remToOrbitM <= endDistM * 0.005
         ) {
+          frozenRebaseSpin = true;
           cancelActiveFlightLoop(false, Boolean(approachSys));
           hud.setFlight(null);
-          const clock = advanceClock(state, nextFlight.elapsedSimS);
+          const finalClockS = getEffectiveClockSeconds(localState, nextFlight.elapsedSimS);
+          if (localState.t === null) {
+            simClockAccumS = finalClockS;
+            lastSimClockWallMs = performance.now();
+            simClockInitialized = true;
+            localFrozenElapsedSimS = 0;
+            preserveSimClockOnStart = true;
+          } else {
+            localFrozenElapsedSimS = nextFlight.elapsedSimS;
+            preserveSimClockOnStart = false;
+          }
+          const clock = advanceClock(localState, nextFlight.elapsedSimS);
           clearPendingMask();
 
+          const relX = nextFlight.currentRootPos.x - nextFlight.targetRootPos.x;
+          const relY = nextFlight.currentRootPos.y - nextFlight.targetRootPos.y;
+          const relZ = nextFlight.currentRootPos.z - nextFlight.targetRootPos.z;
           const arrivedCam =
             targetDesc || approachSys
-              ? orbitTo(state.camera.yaw, state.camera.pitch, endDistM, arrivalCam.target)
+              ? {
+                  x: relX,
+                  y: relY,
+                  z: relZ,
+                  yaw: localState.camera.yaw,
+                  pitch: localState.camera.pitch,
+                  target: { ...arrivalCam.target },
+                }
               : arrivalCam;
           const next: UrlState = {
-            ...state,
+            ...localState,
             address: nextFlight.to,
-            from: state.address,
-            t: clock.ok ? clock.t : state.t,
-            epochMs: clock.ok ? clock.epochMs : state.epochMs,
+            from: localState.address,
+            t: clock.ok ? clock.t : localState.t,
+            epochMs: clock.ok ? clock.epochMs : localState.epochMs,
             camera: arrivedCam,
             cameraExplicit: true,
+            focus: null,
           };
           writeUrl(next);
           void start();
@@ -1621,6 +1707,12 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
           }
           syncTimeScaleHud?.();
           notice(`time speed: ${formatTimeScaleLabel(scale)}`);
+        },
+        selectSystemBody: (bodyId) => {
+          focusBodyHook?.(bodyId);
+        },
+        selectOrbitScaleMode: (mode) => {
+          setOrbitScaleModeHook?.(mode);
         },
         stopFlight: () => {
           interruptActiveFlight();
@@ -2088,7 +2180,14 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
     // framing that shows what is there and writes it back to the URL. The precision probe is
     // exempt: its camera is part of the negative control and must stay exactly as the link set it.
     if (!state.cameraExplicit && !probe) {
-      const framing = openingCamera(state.seed, state.address, system, phenomenon);
+      const framing = openingCamera(
+        state.seed,
+        state.address,
+        system,
+        phenomenon,
+        state.focus ?? null,
+        getEffectiveClockSeconds(state),
+      );
       if (framing) {
         state.camera = framing;
         state.cameraExplicit = true;
@@ -2147,6 +2246,7 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
       galaxyTier: GALAXY_TIER,
       precision: probe,
       precisionMode: state.precision ?? 'fixed',
+      orbitScaleMode,
       travelMask: travelMask
         ? {
             method: travelMask.method,
@@ -2154,10 +2254,15 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
             onMidpoint: () => hud.setAddress(state.address),
           }
         : null,
-      getTime: () => getEffectiveClockSeconds(state),
-      getSpinTime: () => getVisualSpinTimeS(state.t === null),
+      getTime: () =>
+        getEffectiveClockSeconds(
+          localState,
+          activeFlight ? activeFlight.state.elapsedSimS : localFrozenElapsedSimS,
+        ),
+      getSpinTime: () => getVisualSpinTimeS(localState.t === null && !frozenRebaseSpin),
       galaxySpinEnabled: galaxySpinActive,
       onReadyToPresent: () => {
+        frozenRebaseSpin = false;
         retireNow();
         if (
           !configuredCanvas ||
@@ -2272,14 +2377,265 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
       : phenomenon
         ? phenomenon.radiusM * 40
         : GALAXY_MAX_DISTANCE_M;
+
+    const findSystemBodyMeta = (id: string): { parentId: string | null; moons: readonly { id: string; name: string }[] } | null => {
+      if (!system) return null;
+      if (id === 'sun') return { parentId: null, moons: [] };
+      for (const p of system.planets) {
+        if (p.id === id) return { parentId: null, moons: p.moons };
+        if (p.moons.some((m) => m.id === id)) return { parentId: p.id, moons: p.moons };
+      }
+      for (const d of system.dwarfPlanets ?? []) {
+        if (d.id === id) return { parentId: null, moons: d.moons };
+        if (d.moons.some((m) => m.id === id)) return { parentId: d.id, moons: d.moons };
+      }
+      for (const c of system.comets ?? []) {
+        if (c.id === id) return { parentId: null, moons: [] };
+      }
+      for (const b of system.belts ?? []) {
+        if (b.id === id) return { parentId: null, moons: [] };
+        if (id.startsWith(`${b.id}-rock-`)) return { parentId: b.id, moons: [] };
+      }
+      return null;
+    };
+
+    let focusedBodyId: string | null =
+      system && state.focus && findSystemBodyMeta(state.focus) ? state.focus : null;
+    let focusedBeltAzimuthRad: number | null = null;
+    let focusBlend = focusedBodyId ? 1 : 0;
+    let focusRafId = 0;
+    let focusFly: {
+      startAt: number;
+      durationMs: number;
+      startDist: number;
+      targetDist: number;
+      startTarget: { x: number; y: number; z: number };
+      startFocusBlend: number;
+      targetFocusBlend: number;
+    } | null = null;
+
+    const syncSystemHud = (): void => {
+      if (!system || probe) {
+        hud.setSystemBodies?.([], [], null, orbitScaleMode);
+        return;
+      }
+      const bodyOpts: HudSystemBodyOption[] = [
+        { id: 'sun', label: 'Star', title: `Focus ${system.star.class}-type host star`, kind: 'star' },
+        ...system.planets.map((p) => ({
+          id: p.id,
+          label: p.name,
+          title: `Focus ${p.name} (${p.class})`,
+          kind: 'planet' as const,
+        })),
+        ...(system.dwarfPlanets ?? []).map((d) => ({
+          id: d.id,
+          label: d.name,
+          title: `Focus dwarf planet ${d.name}`,
+          kind: 'dwarf' as const,
+        })),
+        ...(system.comets ?? []).map((c) => ({
+          id: c.id,
+          label: c.name,
+          title: `Focus comet ${c.name}`,
+          kind: 'comet' as const,
+        })),
+        ...(system.belts ?? []).map((b) => ({
+          id: b.id,
+          label: b.id === 'main-asteroid-belt' ? 'Asteroid Belt' : b.id === 'jupiter-trojans' ? 'Trojans' : b.name,
+          title: `Visit ${b.name}`,
+          kind: 'belt' as const,
+        })),
+      ];
+      const activeMeta = focusedBodyId ? findSystemBodyMeta(focusedBodyId) : null;
+      const moonOpts: HudSystemBodyOption[] = activeMeta
+        ? activeMeta.moons.map((m) => ({
+            id: m.id,
+            label: m.name,
+            title: `Focus moon ${m.name}`,
+            kind: 'moon' as const,
+          }))
+        : [];
+      hud.setSystemBodies?.(bodyOpts, moonOpts, focusedBodyId, orbitScaleMode);
+    };
+
+    const stepFocusLoop = (now: number): void => {
+      focusRafId = 0;
+      if (disposed || attempt !== bootGeneration || !system) return;
+      const timeNow = getEffectiveClockSeconds(state);
+
+      if (focusFly !== null) {
+        const u = Math.min(1, Math.max(0, (now - focusFly.startAt) / focusFly.durationMs));
+        const ease = u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2;
+        focusBlend =
+          focusFly.startFocusBlend + (focusFly.targetFocusBlend - focusFly.startFocusBlend) * ease;
+        const goalTarget = focusedBodyId
+          ? (focusedBodyWorldPositionM(system, focusedBodyId, timeNow, {
+              orbitScaleMode,
+              focusedBodyId,
+              focusBlend,
+              beltAzimuthRad: focusedBeltAzimuthRad,
+            }) ?? { x: 0, y: 0, z: 0 })
+          : { x: 0, y: 0, z: 0 };
+        const curTarget = {
+          x: focusFly.startTarget.x + (goalTarget.x - focusFly.startTarget.x) * ease,
+          y: focusFly.startTarget.y + (goalTarget.y - focusFly.startTarget.y) * ease,
+          z: focusFly.startTarget.z + (goalTarget.z - focusFly.startTarget.z) * ease,
+        };
+        const curDist = Math.exp(
+          Math.log(Math.max(1, focusFly.startDist)) * (1 - ease) +
+            Math.log(Math.max(1, focusFly.targetDist)) * ease,
+        );
+        const curParams = orbitParams(state.camera);
+        Object.assign(state.camera, orbitTo(curParams.yaw, curParams.pitch, curDist, curTarget));
+        created.setSystemViewOptions?.({
+          orbitScaleMode,
+          focusedBodyId,
+          focusBlend,
+          beltAzimuthRad: focusedBeltAzimuthRad,
+        });
+        hud.setCamera(state.camera);
+        if (u >= 1) {
+          focusFly = null;
+          persist();
+        }
+      } else if (focusedBodyId !== null) {
+        focusBlend = 1;
+        const goalTarget = focusedBodyWorldPositionM(system, focusedBodyId, timeNow, {
+          orbitScaleMode,
+          focusedBodyId,
+          focusBlend: 1,
+          beltAzimuthRad: focusedBeltAzimuthRad,
+        });
+        if (goalTarget) {
+          const curParams = orbitParams(state.camera);
+          Object.assign(
+            state.camera,
+            orbitTo(curParams.yaw, curParams.pitch, curParams.distance, goalTarget),
+          );
+          created.setSystemViewOptions?.({
+            orbitScaleMode,
+            focusedBodyId,
+            focusBlend: 1,
+            beltAzimuthRad: focusedBeltAzimuthRad,
+          });
+          hud.setCamera(state.camera);
+        }
+      }
+
+      if (focusFly !== null || focusedBodyId !== null) {
+        focusRafId = requestAnimationFrame(stepFocusLoop);
+      }
+    };
+
+    const ensureFocusLoop = (): void => {
+      if (focusRafId === 0 && (focusFly !== null || focusedBodyId !== null)) {
+        focusRafId = requestAnimationFrame(stepFocusLoop);
+      }
+    };
+
+    const focusBody = (nextId: string | null, clickedBeltAzimuthRad?: number): void => {
+      if (!system) return;
+      const valid = nextId !== null && findSystemBodyMeta(nextId) !== null ? nextId : null;
+      const timeNow = getEffectiveClockSeconds(state);
+      const beltMatch = valid ? (system.belts ?? []).find((b) => b.id === valid) : undefined;
+      if (beltMatch && clickedBeltAzimuthRad !== undefined) {
+        focusedBeltAzimuthRad =
+          clickedBeltAzimuthRad - beltAngularRateRadPerS(beltMatch, system) * timeNow;
+      } else if (!valid || (!beltMatch && !valid.includes('-rock-'))) {
+        focusedBeltAzimuthRad = null;
+      }
+      focusedBodyId = valid;
+      state.focus = valid;
+      persist();
+      const curParams = orbitParams(state.camera);
+      const targetDist = valid
+        ? recommendedFocusDistanceM(system, valid, timeNow, {
+            orbitScaleMode,
+            beltAzimuthRad: focusedBeltAzimuthRad,
+          })
+        : orbitDistance(defaultSystemCamera(system));
+      focusFly = {
+        startAt: performance.now(),
+        durationMs: valid ? 650 : 520,
+        startDist: curParams.distance,
+        targetDist,
+        startTarget: { ...curParams.target },
+        startFocusBlend: focusBlend,
+        targetFocusBlend: valid ? 1 : 0,
+      };
+      syncSystemHud();
+      ensureFocusLoop();
+    };
+
+    const setOrbitScaleMode = (mode: OrbitScaleMode): void => {
+      orbitScaleMode = mode;
+      if (!system) {
+        syncSystemHud();
+        return;
+      }
+      const timeNow = getEffectiveClockSeconds(state);
+      created.setSystemViewOptions?.({
+        orbitScaleMode,
+        focusedBodyId,
+        focusBlend,
+        beltAzimuthRad: focusedBeltAzimuthRad,
+      });
+      if (focusedBodyId !== null && focusFly === null) {
+        const goal = focusedBodyWorldPositionM(system, focusedBodyId, timeNow, {
+          orbitScaleMode,
+          focusedBodyId,
+          focusBlend,
+          beltAzimuthRad: focusedBeltAzimuthRad,
+        });
+        if (goal) {
+          const curParams = orbitParams(state.camera);
+          Object.assign(state.camera, orbitTo(curParams.yaw, curParams.pitch, curParams.distance, goal));
+          hud.setCamera(state.camera);
+        }
+      }
+      syncSystemHud();
+      notice(mode === 'true' ? '1:1 true orbital proportions' : 'orrery r^0.46 spacing');
+    };
+
+    focusBodyHook = focusBody;
+    setOrbitScaleModeHook = setOrbitScaleMode;
+    created.setSystemViewOptions?.({ orbitScaleMode, focusedBodyId, focusBlend });
+    syncSystemHud();
+    ensureFocusLoop();
+
     const controls = system || galaxy || phenomenon
       ? attachOrbitControls({
           element: canvas,
           camera: state.camera,
           frameScaleM,
           maxDistanceM,
+          getMinDistanceM: () =>
+            system
+              ? minimumFocusDistanceM(
+                  system,
+                  focusedBodyId,
+                  getEffectiveClockSeconds(state),
+                  { orbitScaleMode },
+                )
+              : 0.08 * frameScaleM,
+          onPan: () => {
+            if (focusedBodyId !== null || focusFly !== null) {
+              focusFly = null;
+              focusedBodyId = null;
+              focusedBeltAzimuthRad = null;
+              focusBlend = 0;
+              state.focus = null;
+              created.setSystemViewOptions?.({ orbitScaleMode, focusedBodyId: null, focusBlend: 0 });
+              syncSystemHud();
+            }
+          },
           onChange: () => {
             lastManualOrbitAt = performance.now();
+            if (focusFly !== null) {
+              focusFly = null;
+              focusBlend = focusedBodyId ? 1 : 0;
+              created.setSystemViewOptions?.({ orbitScaleMode, focusedBodyId, focusBlend });
+            }
             if (created.isMaskActive()) created.interruptMask();
             hud.setCamera(state.camera);
             syncNearbyPhenomena?.(null, null);
@@ -2309,6 +2665,10 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
         }
       } else if (event.key === 'Escape') {
         if (created.isMaskActive()) created.interruptMask();
+        if (system && focusedBodyId !== null) {
+          const meta = findSystemBodyMeta(focusedBodyId);
+          focusBody(meta?.parentId ?? null);
+        }
       } else if (event.key.toLowerCase() === 'p') {
         if (state.t === null) {
           state.t = getEffectiveClockSeconds(state);
@@ -2324,10 +2684,13 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
         hud.setClock(getEffectiveClockSeconds(state), paused);
       } else if (event.key.toLowerCase() === 'r') {
         if (created.isMaskActive()) created.interruptMask();
-        // Reset means "the framing this scene opens with", not "the origin" — the origin is
-        // inside the star. `arrivalCamera` is the same answer a fresh link gets, so `r` restores
-        // exactly the frame the address arrived with (a sector included). The precision probe is
-        // exempt for the same reason boot is: its camera is part of the negative control.
+        focusFly = null;
+        focusedBodyId = null;
+        focusedBeltAzimuthRad = null;
+        focusBlend = 0;
+        state.focus = null;
+        created.setSystemViewOptions?.({ orbitScaleMode, focusedBodyId: null, focusBlend: 0 });
+        syncSystemHud();
         const home = probe ? plainCamera() : arrivalCamera(state.seed, state.address);
         Object.assign(state.camera, home);
         persist();
@@ -2363,6 +2726,8 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
     const onPopState = (): void => {
       hud.clearNotice();
       clearPendingMask();
+      preserveSimClockOnStart = false;
+      frozenRebaseSpin = false;
       void start();
     };
 
@@ -2383,60 +2748,75 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
       const y = (pendingHoverClientY - rect.top) * dpr;
 
       let best: { text: string; distance: number } | null = null;
-      let nodeHit: ReturnType<typeof pickGalaxyNode> = null;
-      if (v2Mode && galaxy) {
-        const pickStart = performance.now();
-        nodeHit = pickGalaxyNode(
-          galaxy,
-          state.seed,
-          v2Recipe,
-          state.camera,
-          canvas.width,
-          canvas.height,
-          x,
-          y,
-          getGalaxySpinTimeS(),
-          nodeOffsetM,
-          14,
-          currentPickablePhenomena,
-        );
-        perfTracker.recordPick(performance.now() - pickStart);
-      }
-      if (nodeHit) {
+      const lastScene = created.sceneFrame();
+      const bodyHit =
+        system && lastScene && lastScene.lod < 0.5
+          ? pickSystemBody(lastScene, canvas.width, canvas.height, x, y, 12, {
+              system,
+              camera: state.camera,
+              timeSeconds: getEffectiveClockSeconds(state),
+            })
+          : null;
+      if (bodyHit) {
         best = {
-          text: `${nodeHit.name} · ${nodeHit.subtitle} · Ctrl+click to travel`,
+          text: `${bodyHit.name} · ${bodyHit.subtitle} · ${bodyHit.bodyKind === 'belt' ? 'Click to visit' : 'Click to focus'}`,
           distance: 0,
         };
         canvas.style.cursor = 'pointer';
       } else {
-        const v2Hits = created.v2FieldHits();
-        if (v2Hits.length > 0) {
-          for (const hit of v2Hits) {
-            const dx = hit.screenX - x;
-            const dy = hit.screenY - y;
-            const distance = Math.sqrt(dx * dx + dy * dy);
-            if (distance > hit.radiusPx) continue;
-            const norm = distance / hit.radiusPx;
-            if (!best || norm < best.distance) {
-              best = {
-                text: `${hit.name} · ${hit.subtitle} · Ctrl+click to travel`,
-                distance: norm,
-              };
-            }
-          }
-          canvas.style.cursor = best ? 'pointer' : '';
+        let nodeHit: ReturnType<typeof pickGalaxyNode> = null;
+        if (v2Mode && galaxy) {
+          const pickStart = performance.now();
+          nodeHit = pickGalaxyNode(
+            galaxy,
+            state.seed,
+            v2Recipe,
+            state.camera,
+            canvas.width,
+            canvas.height,
+            x,
+            y,
+            getGalaxySpinTimeS(),
+            nodeOffsetM,
+            14,
+            currentPickablePhenomena,
+          );
+          perfTracker.recordPick(performance.now() - pickStart);
+        }
+        if (nodeHit) {
+          best = {
+            text: `${nodeHit.name} · ${nodeHit.subtitle} · Ctrl+click to travel`,
+            distance: 0,
+          };
+          canvas.style.cursor = 'pointer';
         } else {
-          canvas.style.cursor = '';
-          for (const hit of created.fieldHits()) {
-            // Only a smudge is named. A point-tier galaxy is deliberately a star, and labelling it would
-            // answer the ambiguity ADR-0022's point tier exists to create.
-            if (!hit.interactive) continue;
-            const dx = hit.screenX - x;
-            const dy = hit.screenY - y;
-            const distance = Math.sqrt(dx * dx + dy * dy);
-            if (distance > hit.radiusPx) continue;
-            if (!best || distance / hit.radiusPx < best.distance) {
-              best = { text: fieldLabel(hit.address), distance: distance / hit.radiusPx };
+          const v2Hits = created.v2FieldHits();
+          if (v2Hits.length > 0) {
+            for (const hit of v2Hits) {
+              const dx = hit.screenX - x;
+              const dy = hit.screenY - y;
+              const distance = Math.sqrt(dx * dx + dy * dy);
+              if (distance > hit.radiusPx) continue;
+              const norm = distance / hit.radiusPx;
+              if (!best || norm < best.distance) {
+                best = {
+                  text: `${hit.name} · ${hit.subtitle} · Ctrl+click to travel`,
+                  distance: norm,
+                };
+              }
+            }
+            canvas.style.cursor = best ? 'pointer' : '';
+          } else {
+            canvas.style.cursor = '';
+            for (const hit of created.fieldHits()) {
+              if (!hit.interactive) continue;
+              const dx = hit.screenX - x;
+              const dy = hit.screenY - y;
+              const distance = Math.sqrt(dx * dx + dy * dy);
+              if (distance > hit.radiusPx) continue;
+              if (!best || distance / hit.radiusPx < best.distance) {
+                best = { text: fieldLabel(hit.address), distance: distance / hit.radiusPx };
+              }
             }
           }
         }
@@ -2484,13 +2864,28 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
       const ctrlHeld = event.ctrlKey || clickWithCtrl;
       clickTracking = false;
       clickWithCtrl = false;
-      if (!ctrlHeld) return;
       if (Math.hypot(event.clientX - clickDownX, event.clientY - clickDownY) >= 5) return;
 
       const dpr = renderPixelRatio();
       const rect = canvas.getBoundingClientRect();
       const x = (event.clientX - rect.left) * dpr;
       const y = (event.clientY - rect.top) * dpr;
+
+      if (!ctrlHeld) {
+        const lastScene = created.sceneFrame();
+        if (system && lastScene && lastScene.lod < 0.5) {
+          const bodyHit = pickSystemBody(lastScene, canvas.width, canvas.height, x, y, 12, {
+            system,
+            camera: state.camera,
+            timeSeconds: getEffectiveClockSeconds(state),
+          });
+          if (bodyHit) {
+            hud.setFieldLabel(null);
+            focusBody(bodyHit.id, bodyHit.azimuthRad);
+          }
+        }
+        return;
+      }
 
       const nodeHit =
         v2Mode && galaxy
@@ -2557,6 +2952,12 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
     return {
       dispose() {
         cancelActiveFlightLoop();
+        if (focusRafId !== 0) {
+          cancelAnimationFrame(focusRafId);
+          focusRafId = 0;
+        }
+        focusBodyHook = null;
+        setOrbitScaleModeHook = null;
         if (pickRafId !== 0) {
           cancelAnimationFrame(pickRafId);
           pickRafId = 0;
@@ -2594,7 +2995,10 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
  * older init that finishes late throws at its next checkpoint instead of installing a stale scene.
  */
 async function start(): Promise<void> {
-  simClockInitialized = false;
+  if (!preserveSimClockOnStart) {
+    simClockInitialized = false;
+  }
+  preserveSimClockOnStart = false;
   const attempt = ++bootGeneration;
   const previous = app;
   app = null;
@@ -2611,6 +3015,8 @@ async function start(): Promise<void> {
     app = await init(attempt, previous ? retirePrevious : undefined);
   } catch (error) {
     retirePrevious();
+    preserveSimClockOnStart = false;
+    frozenRebaseSpin = false;
     // A superseded attempt must not paint a fatal panel over the newer one.
     if (disposed || attempt !== bootGeneration) return;
     failure = error instanceof Error ? error.message : String(error);

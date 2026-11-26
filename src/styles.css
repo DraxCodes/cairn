@@ -301,6 +301,39 @@ body {
   color: var(--accent);
 }
 
+.hud__system-block {
+  margin-top: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+}
+
+.hud__system-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.hud__system-header .hud__compass-title {
+  margin: 0;
+}
+
+.hud__system-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.hud__moons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 5px;
+  padding-top: 5px;
+  border-top: 1px dashed var(--line);
+}
+
 .hud__flight {
   display: flex;
   align-items: center;

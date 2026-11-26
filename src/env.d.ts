@@ -12,6 +12,7 @@ interface UniverseDebugState {
   /** The frame-local point the camera looks at; `[0,0,0]` until the view is panned. */
   target: readonly [number, number, number];
   precision: 'fixed' | 'naive' | null;
+  focus?: string | null;
 }
 
 interface UniversePrecisionPath {
@@ -127,6 +128,8 @@ interface UniverseDebug {
   readonly historyLength: number;
   readonly timeScale: number;
   setTimeScale(scale: number): void;
+  focusBody?(bodyId: string | null): void;
+  setOrbitScaleMode?(mode: 'orrery' | 'true'): void;
   readonly catalog: {
     readonly intergalacticCount: number;
     readonly galaxyCount: number;

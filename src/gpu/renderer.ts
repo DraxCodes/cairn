@@ -22,8 +22,12 @@ import {
   type Galaxy,
   type GalaxyTier,
 } from '../universe/galaxy';
-import type { StarSystem } from '../universe/system';
-import { displayOrbitRadius } from '../universe/system';
+import { sampleKeplerOrbit } from '../universe/kepler';
+import {
+  mapOrbitRadiusUnits,
+  type OrbitScaleMode,
+  type StarSystem,
+} from '../universe/system';
 import { cameraBasis, FOV_Y_RAD, multiply, projectPoint, reverseZProjection, viewFromBasis, type Vec3 } from '../render/camera';
 import {
   APPROACH_SYSTEM_MAX_DIST_M,
@@ -31,6 +35,7 @@ import {
   computeApproachSystemLod,
   displayScaleM,
   type SceneFrame,
+  type SceneFrameOptions,
 } from '../render/system-scene';
 import {
   GALAXY_INSTANCE_FLOATS,
@@ -90,7 +95,12 @@ import {
   type MaskEnvelope,
   type MaskMethod,
 } from '../render/tier-mask';
-import { createOrbitRing, createSphere } from './mesh';
+import {
+  BELT_INSTANCE_FLOATS,
+  buildBeltInstances,
+  createKeplerOrbitLine,
+  createSphere,
+} from './mesh';
 import { createPerfTracker, type PerfSnapshot, type PerfTracker } from '../render/perf-metrics';
 
 export interface RenderStats {
@@ -166,6 +176,8 @@ export interface RendererOptions {
   getSpinTime?(): number;
   /** When false (interior system / phenomenon scenes), lock stars to the co-moving frame instead of rotating them around the galactic centre. */
   galaxySpinEnabled?: boolean;
+  /** Initial orbital spacing mode so frame 0 agrees with the active UI mode. */
+  orbitScaleMode?: OrbitScaleMode;
   /** Called once all GPU pipelines are built and the new renderer is ready to take over the canvas. */
   onReadyToPresent?(): void;
   onFirstFrame(): void;
@@ -214,6 +226,7 @@ export interface RendererHandle {
   setApproachTarget?(target: ApproachPhenomenon | null): void;
   setApproachSystem?(target: ApproachSystem | null): void;
   setNearbyPhenomena?(targets: readonly ApproachPhenomenon[]): void;
+  setSystemViewOptions?(options: SceneFrameOptions): void;
   dispose(): void;
 }
 
@@ -248,9 +261,15 @@ const MAX_NEARBY_PHENOMENA = 24;
 const MASK_FLOATS = 20;
 const MASK_BYTES = MASK_FLOATS * 4;
 
-/** Per planet: centre+radius, colour+atmosphere, tilt+spin+seed+class, detail. */
+/** Per body: centre+radius, colour+atmosphere, tilt+spin+seed+class, detail+ringInfo. */
 const INSTANCE_FLOATS = 16;
-const MAX_PLANETS = 16;
+const MAX_BODIES = 80;
+const RING_INSTANCE_FLOATS = 16;
+const MAX_RINGS = 16;
+const COMET_INSTANCE_FLOATS = 16;
+const MAX_COMETS = 8;
+const ORBIT_FLOATS = 8;
+const MAX_MOON_ORBIT_VERTICES = 24 * 72 * 2;
 const NEAR_UNITS = 0.002;
 const DEPTH_FORMAT: GPUTextureFormat = 'depth32float';
 /** Straight alpha for the two system passes the crossfade fades out. */
@@ -450,23 +469,57 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
   });
   device.queue.writeBuffer(sphereIndexBuffer, 0, sphere.indices);
 
-  const instanceData = new Float32Array(MAX_PLANETS * INSTANCE_FLOATS);
+  const instanceData = new Float32Array(MAX_BODIES * INSTANCE_FLOATS);
   const instanceBuffer = device.createBuffer({
     label: 'planet instances',
     size: instanceData.byteLength,
     usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
   });
 
-  const system = options.system;
-  const orbitData = system ? buildOrbitVertices(system) : new Float32Array(0);
-  // Four floats per vertex: xyz plus the ring radius the shader uses for visibility.
-  const orbitVertexCount = orbitData.length / 4;
-  const orbitBuffer = device.createBuffer({
-    label: 'orbit rings',
-    size: Math.max(4, orbitData.byteLength),
+  const createVertexBuffer = (label: string, data: Float32Array): GPUBuffer => {
+    const buf = device.createBuffer({
+      label,
+      size: Math.max(4, data.byteLength),
+      usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+    });
+    if (data.byteLength > 0) device.queue.writeBuffer(buf, 0, data);
+    return buf;
+  };
+
+  const ringInstanceData = new Float32Array(MAX_RINGS * RING_INSTANCE_FLOATS);
+  const ringInstanceBuffer = device.createBuffer({
+    label: 'ring instances',
+    size: ringInstanceData.byteLength,
     usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
   });
-  if (orbitData.byteLength > 0) device.queue.writeBuffer(orbitBuffer, 0, orbitData);
+
+  const cometInstanceData = new Float32Array(MAX_COMETS * COMET_INSTANCE_FLOATS);
+  const cometInstanceBuffer = device.createBuffer({
+    label: 'comet instances',
+    size: cometInstanceData.byteLength,
+    usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+  });
+
+  const moonOrbitData = new Float32Array(MAX_MOON_ORBIT_VERTICES * ORBIT_FLOATS);
+  const moonOrbitBuffer = device.createBuffer({
+    label: 'moon orbit lines',
+    size: moonOrbitData.byteLength,
+    usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+  });
+  let moonOrbitVertexCount = 0;
+
+  let activeOrbitMode: OrbitScaleMode = options.orbitScaleMode ?? 'orrery';
+  let systemViewOptions: SceneFrameOptions = { orbitScaleMode: activeOrbitMode };
+
+  const system = options.system;
+  const orbitData = system ? buildOrbitVertices(system, activeOrbitMode) : new Float32Array(0);
+  // Eight floats per vertex: xyz, radiusOrMode, rgba.
+  let orbitVertexCount = orbitData.length / ORBIT_FLOATS;
+  let orbitBuffer = createVertexBuffer('orbit rings', orbitData);
+
+  const beltInit = system ? buildBeltInstances(system, activeOrbitMode) : new Float32Array(0);
+  let beltInstanceCount = beltInit.length / BELT_INSTANCE_FLOATS;
+  let beltBuffer = createVertexBuffer('minor body belts', beltInit);
 
   const sceneLayout = device.createBindGroupLayout({
     label: 'scene layout',
@@ -486,9 +539,12 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
   });
 
   let planetPipeline = await buildPlanetPipeline(device, format, sceneModule, scenePipelineLayout);
+  let ringPipeline = await buildRingPipeline(device, format, sceneModule, scenePipelineLayout);
   let starPipeline = await buildStarPipeline(device, format, sceneModule, scenePipelineLayout);
   let starCorePipeline = await buildStarCorePipeline(device, format, sceneModule, scenePipelineLayout);
   let orbitPipeline = await buildOrbitPipeline(device, format, sceneModule, scenePipelineLayout);
+  let beltPipeline = await buildBeltPipeline(device, format, sceneModule, scenePipelineLayout);
+  let cometPipeline = await buildCometPipeline(device, format, sceneModule, scenePipelineLayout);
 
   // The galaxy accumulates additively into an offscreen rgba16float buffer, then composites onto
   // the swapchain with a soft-shoulder tone curve so Layer 1/2 scenes and the orrery are untouched.
@@ -744,8 +800,26 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
   let approachSystem: ApproachSystem | null = null;
   let approachOrbitBuffer: GPUBuffer | null = null;
   let approachOrbitVertexCount = 0;
+  let approachBeltBuffer: GPUBuffer | null = null;
+  let approachBeltInstanceCount = 0;
   let approachOrbitSystemRef: StarSystem | null = null;
+  let approachOrbitMode: OrbitScaleMode = activeOrbitMode;
   let activeSceneUsesApproach = false;
+
+  const rebuildApproachBuffers = (targetSystem: StarSystem, mode: OrbitScaleMode): void => {
+    approachOrbitBuffer?.destroy();
+    const verts = buildOrbitVertices(targetSystem, mode);
+    approachOrbitVertexCount = verts.length / ORBIT_FLOATS;
+    approachOrbitBuffer = createVertexBuffer('approach orbit rings', verts);
+
+    approachBeltBuffer?.destroy();
+    const beltData = buildBeltInstances(targetSystem, mode);
+    approachBeltInstanceCount = beltData.length / BELT_INSTANCE_FLOATS;
+    approachBeltBuffer = createVertexBuffer('approach minor body belts', beltData);
+
+    approachOrbitSystemRef = targetSystem;
+    approachOrbitMode = mode;
+  };
   /** The selection and its samples, kept across an orbit: only the packing depends on yaw/pitch. */
   let lastFieldSelection: FieldSelection | null = null;
   let lastFieldSamples: readonly FieldInstance[] = [];
@@ -1483,12 +1557,21 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
 
     if (!activeSystem) {
       activeSceneUsesApproach = false;
+      moonOrbitVertexCount = 0;
       lastScene = null;
       return null;
     }
     activeSceneUsesApproach = useApproach;
     const aspect = width / Math.max(1, height);
-    const scene = buildSceneFrame(activeSystem, relCam, time, aspect, height, sceneLod);
+    const scene = buildSceneFrame(
+      activeSystem,
+      relCam,
+      time,
+      aspect,
+      height,
+      sceneLod,
+      useApproach ? { orbitScaleMode: activeOrbitMode } : systemViewOptions,
+    );
     lastScene = scene;
 
     sceneParams.set(scene.viewProjection, 0);
@@ -1499,8 +1582,6 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     sceneParams[20] = scene.starColor[0];
     sceneParams[21] = scene.starColor[1];
     sceneParams[22] = scene.starColor[2];
-    // The opaque core's radius; the shader uses it both to size the occluding disc and to keep
-    // the additive corona from double-brightening it.
     sceneParams[23] = scene.starCoreRadius;
 
     const basis = cameraBasis(camera.yaw, camera.pitch);
@@ -1514,42 +1595,127 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     sceneParams[31] = 0;
 
     sceneParams[32] = time;
-    sceneParams[33] = scene.planets.length;
+    sceneParams[33] = scene.bodies.length;
     sceneParams[34] = scene.nearUnits;
     sceneParams[35] = aspect;
-    // The one crossfade value every pipeline consumes (issue 04 D4).
     sceneParams[36] = scene.lod;
     sceneParams[37] = height / (2 * Math.tan(FOV_Y_RAD / 2));
     sceneParams[38] = 0;
     sceneParams[39] = 0;
     device.queue.writeBuffer(sceneUniform, 0, sceneParams);
 
-    const count = Math.min(scene.planets.length, MAX_PLANETS);
+    const count = Math.min(scene.bodies.length, MAX_BODIES);
     instanceData.fill(0);
-    // Pixels per display unit at distance 1, so a body's on-screen radius is a division away.
     const focalPx = height / (2 * Math.tan(FOV_Y_RAD / 2));
     for (let index = 0; index < count; index += 1) {
-      const planet = scene.planets[index]!;
+      const body = scene.bodies[index]!;
       const base = index * INSTANCE_FLOATS;
-      instanceData[base + 0] = planet.center.x;
-      instanceData[base + 1] = planet.center.y;
-      instanceData[base + 2] = planet.center.z;
-      instanceData[base + 3] = planet.radius;
-      instanceData[base + 4] = planet.color[0];
-      instanceData[base + 5] = planet.color[1];
-      instanceData[base + 6] = planet.color[2];
-      instanceData[base + 7] = planet.atmosphere;
-      instanceData[base + 8] = planet.tiltRad;
-      instanceData[base + 9] = planet.spinRad;
-      instanceData[base + 10] = planet.surfaceSeed;
-      instanceData[base + 11] = planet.surfaceClass;
-      // Detail: how many pixels this world covers. Relief shading scales with it — little at
-      // thumbnail size, where it would only add speckle, and full strength at ~42 px of radius.
-      const distance = Math.max(1e-9, Math.hypot(planet.center.x, planet.center.y, planet.center.z));
-      const radiusPx = (planet.radius / distance) * focalPx;
+      instanceData[base + 0] = body.center.x;
+      instanceData[base + 1] = body.center.y;
+      instanceData[base + 2] = body.center.z;
+      instanceData[base + 3] = body.radius;
+      instanceData[base + 4] = body.color[0];
+      instanceData[base + 5] = body.color[1];
+      instanceData[base + 6] = body.color[2];
+      instanceData[base + 7] = body.atmosphere;
+      instanceData[base + 8] = body.tiltRad;
+      instanceData[base + 9] = body.spinRad;
+      instanceData[base + 10] = body.surfaceSeed;
+      instanceData[base + 11] = body.surfaceClass;
+      const distance = Math.max(1e-9, Math.hypot(body.center.x, body.center.y, body.center.z));
+      const radiusPx = (body.radius / distance) * focalPx;
       instanceData[base + 12] = Math.min(1, Math.max(0, radiusPx / 42));
+      instanceData[base + 13] = body.ringInnerRatio;
+      instanceData[base + 14] = body.ringOuterRatio;
+      instanceData[base + 15] = body.ringOpacity * (body.ringStyle >= 0.5 ? 1 : -1);
     }
     if (count > 0) device.queue.writeBuffer(instanceBuffer, 0, instanceData, 0, count * INSTANCE_FLOATS);
+
+    const ringCount = Math.min(scene.rings.length, MAX_RINGS);
+    if (ringCount > 0) {
+      ringInstanceData.fill(0);
+      for (let i = 0; i < ringCount; i += 1) {
+        const ring = scene.rings[i]!;
+        const base = i * RING_INSTANCE_FLOATS;
+        ringInstanceData[base + 0] = ring.center.x;
+        ringInstanceData[base + 1] = ring.center.y;
+        ringInstanceData[base + 2] = ring.center.z;
+        ringInstanceData[base + 3] = ring.outerRadius;
+        ringInstanceData[base + 4] = ring.color[0];
+        ringInstanceData[base + 5] = ring.color[1];
+        ringInstanceData[base + 6] = ring.color[2];
+        ringInstanceData[base + 7] = ring.opacity;
+        ringInstanceData[base + 8] = ring.tiltRad;
+        ringInstanceData[base + 9] = ring.innerNorm;
+        ringInstanceData[base + 10] = ring.planetRadius;
+        ringInstanceData[base + 11] = ring.style;
+        ringInstanceData[base + 12] = ring.seed;
+      }
+      device.queue.writeBuffer(ringInstanceBuffer, 0, ringInstanceData, 0, ringCount * RING_INSTANCE_FLOATS);
+    }
+
+    const cometCount = Math.min(scene.comets.length, MAX_COMETS);
+    if (cometCount > 0) {
+      cometInstanceData.fill(0);
+      for (let i = 0; i < cometCount; i += 1) {
+        const comet = scene.comets[i]!;
+        const base = i * COMET_INSTANCE_FLOATS;
+        cometInstanceData[base + 0] = comet.center.x;
+        cometInstanceData[base + 1] = comet.center.y;
+        cometInstanceData[base + 2] = comet.center.z;
+        cometInstanceData[base + 3] = comet.comaRadius;
+        cometInstanceData[base + 4] = comet.tailDir.x;
+        cometInstanceData[base + 5] = comet.tailDir.y;
+        cometInstanceData[base + 6] = comet.tailDir.z;
+        cometInstanceData[base + 7] = comet.tailLength;
+        cometInstanceData[base + 8] = comet.tailTint[0];
+        cometInstanceData[base + 9] = comet.tailTint[1];
+        cometInstanceData[base + 10] = comet.tailTint[2];
+        cometInstanceData[base + 11] = comet.intensity;
+        cometInstanceData[base + 12] = comet.dustTint[0];
+        cometInstanceData[base + 13] = comet.dustTint[1];
+        cometInstanceData[base + 14] = comet.dustTint[2];
+        cometInstanceData[base + 15] = 0;
+      }
+      device.queue.writeBuffer(cometInstanceBuffer, 0, cometInstanceData, 0, cometCount * COMET_INSTANCE_FLOATS);
+    }
+
+    moonOrbitVertexCount = 0;
+    if (scene.moonOrbits.length > 0) {
+      let floatOffset = 0;
+      for (const mOrbit of scene.moonOrbits) {
+        const segs = mOrbit.points.length;
+        if (segs < 3 || moonOrbitVertexCount + segs * 2 > MAX_MOON_ORBIT_VERTICES) break;
+        const [r, g, b, a] = mOrbit.focused
+          ? [0.64, 0.80, 1.0, 0.52]
+          : [0.46, 0.62, 0.82, 0.28];
+        for (let i = 0; i < segs; i += 1) {
+          const p0 = mOrbit.points[i]!;
+          const p1 = mOrbit.points[(i + 1) % segs]!;
+          moonOrbitData[floatOffset++] = mOrbit.parentCenter.x + p0.x;
+          moonOrbitData[floatOffset++] = mOrbit.parentCenter.y + p0.y;
+          moonOrbitData[floatOffset++] = mOrbit.parentCenter.z + p0.z;
+          moonOrbitData[floatOffset++] = -mOrbit.orbitRadiusUnits;
+          moonOrbitData[floatOffset++] = r;
+          moonOrbitData[floatOffset++] = g;
+          moonOrbitData[floatOffset++] = b;
+          moonOrbitData[floatOffset++] = a;
+
+          moonOrbitData[floatOffset++] = mOrbit.parentCenter.x + p1.x;
+          moonOrbitData[floatOffset++] = mOrbit.parentCenter.y + p1.y;
+          moonOrbitData[floatOffset++] = mOrbit.parentCenter.z + p1.z;
+          moonOrbitData[floatOffset++] = -mOrbit.orbitRadiusUnits;
+          moonOrbitData[floatOffset++] = r;
+          moonOrbitData[floatOffset++] = g;
+          moonOrbitData[floatOffset++] = b;
+          moonOrbitData[floatOffset++] = a;
+          moonOrbitVertexCount += 2;
+        }
+      }
+      if (moonOrbitVertexCount > 0) {
+        device.queue.writeBuffer(moonOrbitBuffer, 0, moonOrbitData, 0, moonOrbitVertexCount * ORBIT_FLOATS);
+      }
+    }
 
     return scene;
   }
@@ -1889,7 +2055,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
       const activeOrbitBuffer = activeSceneUsesApproach ? approachOrbitBuffer : orbitBuffer;
       const activeOrbitCount = activeSceneUsesApproach ? approachOrbitVertexCount : orbitVertexCount;
       // Orbits first, so the star's glare sits over them and the planets occlude both.
-      if (activeOrbitBuffer && activeOrbitCount > 0 && lastScene.lod < 0.35) {
+      if (activeOrbitBuffer && activeOrbitCount > 0 && lastScene.lod < 0.50) {
         pass.setPipeline(orbitPipeline);
         pass.setBindGroup(0, sceneBindGroup);
         pass.setVertexBuffer(0, activeOrbitBuffer);
@@ -1897,8 +2063,25 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
         frameDrawCalls += 1;
       }
 
-      // The opaque core first: it writes depth, so it is the star's occluder. The additive
-      // corona is drawn second and skips the core's radius in the fragment shader.
+      if (moonOrbitVertexCount > 0 && lastScene.lod < 0.50) {
+        pass.setPipeline(orbitPipeline);
+        pass.setBindGroup(0, sceneBindGroup);
+        pass.setVertexBuffer(0, moonOrbitBuffer);
+        pass.draw(moonOrbitVertexCount);
+        frameDrawCalls += 1;
+      }
+
+      const activeBeltBuffer = activeSceneUsesApproach ? approachBeltBuffer : beltBuffer;
+      const activeBeltCount = activeSceneUsesApproach ? approachBeltInstanceCount : beltInstanceCount;
+      if (activeBeltBuffer && activeBeltCount > 0 && lastScene.lod < 0.65) {
+        pass.setPipeline(beltPipeline);
+        pass.setBindGroup(0, sceneBindGroup);
+        pass.setVertexBuffer(0, activeBeltBuffer);
+        pass.draw(6, activeBeltCount);
+        frameDrawCalls += 1;
+      }
+
+      // The opaque core first: it writes depth, so it is the star's occluder.
       pass.setPipeline(starCorePipeline);
       pass.setBindGroup(0, sceneBindGroup);
       pass.draw(6);
@@ -1910,13 +2093,34 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
       frameDrawCalls += 1;
 
       if (lastScene.lod < 0.70) {
-        pass.setPipeline(planetPipeline);
-        pass.setBindGroup(0, sceneBindGroup);
-        pass.setVertexBuffer(0, sphereVertexBuffer);
-        pass.setIndexBuffer(sphereIndexBuffer, 'uint16');
-        pass.setVertexBuffer(1, instanceBuffer);
-        pass.drawIndexed(sphere.indexCount, Math.min(lastScene.planets.length, MAX_PLANETS));
-        frameDrawCalls += 1;
+        const bodyCount = Math.min(lastScene.bodies.length, MAX_BODIES);
+        if (bodyCount > 0) {
+          pass.setPipeline(planetPipeline);
+          pass.setBindGroup(0, sceneBindGroup);
+          pass.setVertexBuffer(0, sphereVertexBuffer);
+          pass.setIndexBuffer(sphereIndexBuffer, 'uint16');
+          pass.setVertexBuffer(1, instanceBuffer);
+          pass.drawIndexed(sphere.indexCount, bodyCount);
+          frameDrawCalls += 1;
+        }
+
+        const ringCount = Math.min(lastScene.rings.length, MAX_RINGS);
+        if (ringCount > 0) {
+          pass.setPipeline(ringPipeline);
+          pass.setBindGroup(0, sceneBindGroup);
+          pass.setVertexBuffer(0, ringInstanceBuffer);
+          pass.draw(6, ringCount);
+          frameDrawCalls += 1;
+        }
+
+        const cometCount = Math.min(lastScene.comets.length, MAX_COMETS);
+        if (cometCount > 0) {
+          pass.setPipeline(cometPipeline);
+          pass.setBindGroup(0, sceneBindGroup);
+          pass.setVertexBuffer(0, cometInstanceBuffer);
+          pass.draw(6, cometCount);
+          frameDrawCalls += 1;
+        }
       }
     }
 
@@ -1965,14 +2169,20 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     try {
       const module = await compileModule(device, 'scene', noiseSource + source);
       const nextPlanet = await buildPlanetPipeline(device, format, module, scenePipelineLayout);
+      const nextRing = await buildRingPipeline(device, format, module, scenePipelineLayout);
       const nextStar = await buildStarPipeline(device, format, module, scenePipelineLayout);
       const nextStarCore = await buildStarCorePipeline(device, format, module, scenePipelineLayout);
       const nextOrbit = await buildOrbitPipeline(device, format, module, scenePipelineLayout);
+      const nextBelt = await buildBeltPipeline(device, format, module, scenePipelineLayout);
+      const nextComet = await buildCometPipeline(device, format, module, scenePipelineLayout);
       if (disposed || token !== reloadToken) return;
       planetPipeline = nextPlanet;
+      ringPipeline = nextRing;
       starPipeline = nextStar;
       starCorePipeline = nextStarCore;
       orbitPipeline = nextOrbit;
+      beltPipeline = nextBelt;
+      cometPipeline = nextComet;
       generation += 1;
       options.onPipeline(generation, null);
       console.info(`[ugb] scene rebuilt → pipeline generation ${generation}`);
@@ -2632,9 +2842,15 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     sphereVertexBuffer.destroy();
     sphereIndexBuffer.destroy();
     instanceBuffer.destroy();
+    ringInstanceBuffer.destroy();
+    cometInstanceBuffer.destroy();
+    moonOrbitBuffer.destroy();
+    beltBuffer.destroy();
     orbitBuffer.destroy();
     approachOrbitBuffer?.destroy();
     approachOrbitBuffer = null;
+    approachBeltBuffer?.destroy();
+    approachBeltBuffer = null;
     timestampQuerySet?.destroy();
     timestampResolveBuffer?.destroy();
     for (const slot of timestampReadbackSlots) {
@@ -2684,21 +2900,33 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     setApproachSystem(target) {
       approachSystem = target;
       if (!target) return;
-      if (target.system !== approachOrbitSystemRef) {
-        approachOrbitBuffer?.destroy();
-        const verts = buildOrbitVertices(target.system);
-        approachOrbitVertexCount = verts.length / 4;
-        approachOrbitBuffer = device.createBuffer({
-          label: 'approach orbit rings',
-          size: Math.max(4, verts.byteLength),
-          usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
-        });
-        if (verts.byteLength > 0) device.queue.writeBuffer(approachOrbitBuffer, 0, verts);
-        approachOrbitSystemRef = target.system;
+      if (target.system !== approachOrbitSystemRef || activeOrbitMode !== approachOrbitMode) {
+        rebuildApproachBuffers(target.system, activeOrbitMode);
       }
     },
     setNearbyPhenomena(targets) {
       nearbyPhenomena = targets;
+    },
+    setSystemViewOptions(nextOpts) {
+      systemViewOptions = nextOpts;
+      const nextMode = nextOpts.orbitScaleMode ?? 'orrery';
+      if (nextMode !== activeOrbitMode) {
+        activeOrbitMode = nextMode;
+        if (system) {
+          orbitBuffer.destroy();
+          const verts = buildOrbitVertices(system, activeOrbitMode);
+          orbitVertexCount = verts.length / ORBIT_FLOATS;
+          orbitBuffer = createVertexBuffer('orbit rings', verts);
+
+          beltBuffer.destroy();
+          const beltData = buildBeltInstances(system, activeOrbitMode);
+          beltInstanceCount = beltData.length / BELT_INSTANCE_FLOATS;
+          beltBuffer = createVertexBuffer('minor body belts', beltData);
+        }
+        if (approachSystem) {
+          rebuildApproachBuffers(approachSystem.system, activeOrbitMode);
+        }
+      }
     },
     sampleFrame,
     captureFramePixels,
@@ -2713,16 +2941,35 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
   };
 }
 
-function buildOrbitVertices(system: StarSystem): Float32Array {
-  const rings = system.planets.map((planet) =>
-    createOrbitRing(displayOrbitRadius(planet, system), ORBIT_SEGMENTS),
-  );
-  const total = rings.reduce((sum, ring) => sum + ring.length, 0);
+function buildOrbitVertices(system: StarSystem, mode: OrbitScaleMode = 'orrery'): Float32Array {
+  const outermost = system.planets[system.planets.length - 1];
+  if (!outermost) return new Float32Array(0);
+  const scaleM = outermost.semiMajorAxisM;
+  const mapDist = (realDistM: number): number => mapOrbitRadiusUnits(realDistM, scaleM, mode);
+
+  const lines: Float32Array[] = [];
+  for (const planet of system.planets) {
+    const pts = sampleKeplerOrbit(planet, ORBIT_SEGMENTS, mapDist);
+    const radiusUnits = mapDist(planet.semiMajorAxisM);
+    lines.push(createKeplerOrbitLine(pts, radiusUnits, [0.44, 0.56, 0.74, 0.44]));
+  }
+  for (const dwarf of system.dwarfPlanets ?? []) {
+    const pts = sampleKeplerOrbit(dwarf, 144, mapDist);
+    const visRadius = Math.min(mapDist(dwarf.semiMajorAxisM), 0.92);
+    lines.push(createKeplerOrbitLine(pts, visRadius, [0.52, 0.50, 0.74, 0.26]));
+  }
+  for (const comet of system.comets ?? []) {
+    const pts = sampleKeplerOrbit(comet, 192, mapDist);
+    const visRadius = Math.min(mapDist(comet.semiMajorAxisM), 0.85);
+    lines.push(createKeplerOrbitLine(pts, visRadius, [0.38, 0.62, 0.84, 0.22]));
+  }
+
+  const total = lines.reduce((sum, line) => sum + line.length, 0);
   const data = new Float32Array(total);
   let offset = 0;
-  for (const ring of rings) {
-    data.set(ring, offset);
-    offset += ring.length;
+  for (const line of lines) {
+    data.set(line, offset);
+    offset += line.length;
   }
   return data;
 }
@@ -3083,11 +3330,10 @@ async function buildOrbitPipeline(
         entryPoint: 'vs_orbit',
         buffers: [
           {
-            arrayStride: 4 * 4,
+            arrayStride: ORBIT_FLOATS * 4,
             attributes: [
-              { shaderLocation: 0, offset: 0, format: 'float32x3' },
-              // The ring's radius, for the "is the eye outside this ring?" test.
-              { shaderLocation: 1, offset: 3 * 4, format: 'float32' },
+              { shaderLocation: 0, offset: 0, format: 'float32x4' },
+              { shaderLocation: 1, offset: 4 * 4, format: 'float32x4' },
             ],
           },
         ],
@@ -3098,14 +3344,121 @@ async function buildOrbitPipeline(
         targets: [
           {
             format,
+            blend: ALPHA_BLEND,
+          },
+        ],
+      },
+      primitive: { topology: 'line-list' },
+      depthStencil: { format: DEPTH_FORMAT, depthWriteEnabled: false, depthCompare: 'greater' },
+    }),
+  );
+}
+
+async function buildRingPipeline(
+  device: GPUDevice,
+  format: GPUTextureFormat,
+  module: GPUShaderModule,
+  layout: GPUPipelineLayout,
+): Promise<GPURenderPipeline> {
+  return guardPipeline(device, 'ring', () =>
+    device.createRenderPipelineAsync({
+      label: 'planetary rings',
+      layout,
+      vertex: {
+        module,
+        entryPoint: 'vs_ring',
+        buffers: [
+          {
+            arrayStride: RING_INSTANCE_FLOATS * 4,
+            stepMode: 'instance',
+            attributes: [
+              { shaderLocation: 0, offset: 0, format: 'float32x4' },
+              { shaderLocation: 1, offset: 4 * 4, format: 'float32x4' },
+              { shaderLocation: 2, offset: 8 * 4, format: 'float32x4' },
+              { shaderLocation: 3, offset: 12 * 4, format: 'float32x4' },
+            ],
+          },
+        ],
+      },
+      fragment: { module, entryPoint: 'fs_ring', targets: [{ format, blend: ALPHA_BLEND }] },
+      primitive: { topology: 'triangle-list', cullMode: 'none' },
+      depthStencil: { format: DEPTH_FORMAT, depthWriteEnabled: false, depthCompare: 'greater' },
+    }),
+  );
+}
+
+async function buildBeltPipeline(
+  device: GPUDevice,
+  format: GPUTextureFormat,
+  module: GPUShaderModule,
+  layout: GPUPipelineLayout,
+): Promise<GPURenderPipeline> {
+  return guardPipeline(device, 'belt', () =>
+    device.createRenderPipelineAsync({
+      label: 'minor body belts',
+      layout,
+      vertex: {
+        module,
+        entryPoint: 'vs_belt',
+        buffers: [
+          {
+            arrayStride: BELT_INSTANCE_FLOATS * 4,
+            stepMode: 'instance',
+            attributes: [
+              { shaderLocation: 0, offset: 0, format: 'float32x4' },
+              { shaderLocation: 1, offset: 4 * 4, format: 'float32x4' },
+              { shaderLocation: 2, offset: 8 * 4, format: 'float32x4' },
+            ],
+          },
+        ],
+      },
+      fragment: { module, entryPoint: 'fs_belt', targets: [{ format, blend: ALPHA_BLEND }] },
+      primitive: { topology: 'triangle-list', cullMode: 'none' },
+      depthStencil: { format: DEPTH_FORMAT, depthWriteEnabled: false, depthCompare: 'greater' },
+    }),
+  );
+}
+
+async function buildCometPipeline(
+  device: GPUDevice,
+  format: GPUTextureFormat,
+  module: GPUShaderModule,
+  layout: GPUPipelineLayout,
+): Promise<GPURenderPipeline> {
+  return guardPipeline(device, 'comet', () =>
+    device.createRenderPipelineAsync({
+      label: 'comet tails',
+      layout,
+      vertex: {
+        module,
+        entryPoint: 'vs_comet',
+        buffers: [
+          {
+            arrayStride: COMET_INSTANCE_FLOATS * 4,
+            stepMode: 'instance',
+            attributes: [
+              { shaderLocation: 0, offset: 0, format: 'float32x4' },
+              { shaderLocation: 1, offset: 4 * 4, format: 'float32x4' },
+              { shaderLocation: 2, offset: 8 * 4, format: 'float32x4' },
+              { shaderLocation: 3, offset: 12 * 4, format: 'float32x4' },
+            ],
+          },
+        ],
+      },
+      fragment: {
+        module,
+        entryPoint: 'fs_comet',
+        targets: [
+          {
+            format,
             blend: {
-              color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+              color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
               alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
             },
           },
         ],
       },
-      primitive: { topology: 'line-list' },
+      primitive: { topology: 'triangle-list', cullMode: 'none' },
       depthStencil: { format: DEPTH_FORMAT, depthWriteEnabled: false, depthCompare: 'greater' },
     }),
   );

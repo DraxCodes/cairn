@@ -9,6 +9,7 @@ import { MPC_M, type RootPosition } from '../layout';
 import { SOL_SYSTEM } from '../authored/sol';
 import {
   AU_M,
+  buildCatalogPlanet,
   orbitalPeriodSeconds,
   SIZE_FRACTION,
   starProfile,
@@ -147,30 +148,30 @@ export function resolveEntityStarSystem(entity: WorldEntity): StarSystem | null 
         ? resolveStarSpec(payload.starSystem.spectralClass)
         : SOL_SYSTEM.star,
       planets,
+      dwarfPlanets: SOL_SYSTEM.dwarfPlanets,
+      comets: SOL_SYSTEM.comets,
+      belts: SOL_SYSTEM.belts,
     };
   }
 
   const spec = payload.starSystem;
   if (!spec) return null;
   const star = resolveStarSpec(spec.spectralClass ?? 'G');
-  const planets: Planet[] = (spec.planets ?? []).map((p, index) => {
-    const semiMajorAxisM = p.semiMajorAxisAu * AU_M;
-    return {
+  const planets: Planet[] = (spec.planets ?? []).map((p, index) =>
+    buildCatalogPlanet({
       index,
       name: p.name,
       class: p.class,
-      semiMajorAxisM,
+      semiMajorAxisM: p.semiMajorAxisAu * AU_M,
       radiusM: p.radiusM,
       phaseRad: (p.meanLongitudeDeg ?? index * 47) * DEG,
-      orbitalPeriodS: orbitalPeriodSeconds(semiMajorAxisM),
       spinPeriodS: p.spinPeriodS,
       tiltRad: p.tiltDeg * DEG,
       atmosphere: p.atmosphere,
       hue: p.hue ?? 0.45,
       surfaceSeed: p.surfaceSeed ?? ((index + 1) * 0.17) % 1,
-      sizeFraction: SIZE_FRACTION[p.class],
-    };
-  });
+    }),
+  );
   return { version: 1, star, planets };
 }
 

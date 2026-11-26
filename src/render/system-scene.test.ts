@@ -17,9 +17,11 @@ import { FOV_Y_RAD, cameraBasis, projectPoint } from './camera';
 import {
   AU_M,
   displayOrbitRadius,
+  displayPosition,
   generateSystem,
   type StarSystem,
 } from '../universe/system';
+import { SOL_SYSTEM } from '../universe/authored/sol';
 
 const SYSTEM: StarSystem = generateSystem('ugb-0000', parseAddressOrThrow('v1/4.-2.7'));
 const ASPECT = 16 / 9;
@@ -35,19 +37,20 @@ describe('scene assembly', () => {
     expect(scene.starCenter.z).toBeCloseTo(-camera.z / scale, 12);
   });
 
-  it('places every planet on its displayed orbit radius', () => {
+  it('places every planet on its 3D displayed Keplerian position', () => {
     const camera = defaultSystemCamera(SYSTEM);
     const scene = buildSceneFrame(SYSTEM, camera, 12_345, ASPECT);
     const scale = displayScaleM(SYSTEM);
 
     scene.planets.forEach((planet, index) => {
-      // Undo the camera-relative transform: centre + camera gives the world position again.
+      const expectedPos = displayPosition(SYSTEM.planets[index]!, SYSTEM, 12_345);
       const worldX = planet.center.x * scale + camera.x;
+      const worldY = planet.center.y * scale + camera.y;
       const worldZ = planet.center.z * scale + camera.z;
-      const radiusUnits = Math.hypot(worldX, worldZ) / scale;
-      const expected = displayOrbitRadius(SYSTEM.planets[index]!, SYSTEM);
-      expect(radiusUnits).toBeCloseTo(expected, 9);
-      expect(scene.orbitRadii[index]).toBeCloseTo(expected, 12);
+      expect(worldX).toBeCloseTo(expectedPos.x, 3);
+      expect(worldY).toBeCloseTo(expectedPos.y, 3);
+      expect(worldZ).toBeCloseTo(expectedPos.z, 3);
+      expect(scene.orbitRadii[index]).toBeCloseTo(displayOrbitRadius(SYSTEM.planets[index]!, SYSTEM), 12);
     });
   });
 
@@ -154,7 +157,93 @@ describe('scene assembly', () => {
 
     expect(maxX - minX).toBeGreaterThan(0.6);
     expect(maxAbsY).toBeLessThan(0.95);
-    expect(outermost.center.y).toBeCloseTo(-camera.y / scale, 9);
+    expect(Math.abs(outermost.center.y + camera.y / scale)).toBeLessThan(0.15);
+  });
+
+  it('relaxes planet radius on focus and keeps moons strictly outside planets and rings', () => {
+    const saturnOverview = buildSceneFrame(SOL_SYSTEM, defaultSystemCamera(SOL_SYSTEM), 0, ASPECT);
+    const saturnBase = saturnOverview.bodies.find((b) => b.id === 'saturn')!;
+    const saturnFocused = buildSceneFrame(SOL_SYSTEM, defaultSystemCamera(SOL_SYSTEM), 0, ASPECT, 1080, 0, {
+      focusedBodyId: 'saturn',
+      focusBlend: 1,
+    });
+    const saturnRelaxed = saturnFocused.bodies.find((b) => b.id === 'saturn')!;
+    expect(saturnRelaxed.radius).toBeLessThan(saturnBase.radius * 0.5);
+
+    const saturnRing = saturnFocused.rings.find((r) => r.parentId === 'saturn')!;
+    const saturnMoons = saturnFocused.bodies.filter((b) => b.parentId === 'saturn');
+    expect(saturnMoons.length).toBeGreaterThanOrEqual(7);
+    for (const moon of saturnMoons) {
+      const dist = Math.hypot(
+        moon.center.x - saturnRelaxed.center.x,
+        moon.center.y - saturnRelaxed.center.y,
+        moon.center.z - saturnRelaxed.center.z,
+      );
+      expect(dist - moon.radius).toBeGreaterThan(saturnRing.outerRadius);
+    }
+    expect(saturnFocused.moonOrbits.length).toBe(saturnMoons.length);
+  });
+
+  it('adapts the near plane tighter when zoomed close to a focused body', () => {
+    const scale = displayScaleM(SOL_SYSTEM);
+    const saturnBase = buildSceneFrame(SOL_SYSTEM, defaultSystemCamera(SOL_SYSTEM), 0, ASPECT).bodies.find(
+      (b) => b.id === 'saturn',
+    )!;
+    const cam = {
+      x: saturnBase.worldPosM.x,
+      y: saturnBase.worldPosM.y + 0.02 * scale,
+      z: saturnBase.worldPosM.z + 0.04 * scale,
+      yaw: 0,
+      pitch: -0.45,
+      target: { ...saturnBase.worldPosM },
+    };
+    const focused = buildSceneFrame(SOL_SYSTEM, cam, 0, ASPECT, 1080, 0, {
+      focusedBodyId: 'saturn',
+      focusBlend: 1,
+    });
+    expect(focused.nearUnits).toBeLessThan(NEAR_UNITS);
+    expect(focused.nearUnits).toBeGreaterThanOrEqual(1e-6);
+  });
+
+  it('scales down the star core and inner planets in 1:1 true orbit mode so Mercury is not occluded', () => {
+    const trueFrame = buildSceneFrame(
+      SOL_SYSTEM,
+      defaultSystemCamera(SOL_SYSTEM),
+      0,
+      ASPECT,
+      1080,
+      0,
+      { orbitScaleMode: 'true' },
+    );
+    const mercury = trueFrame.planets[0]!;
+    const scale = displayScaleM(SOL_SYSTEM);
+    const mercuryDistUnits = Math.hypot(mercury.worldPosM.x, mercury.worldPosM.y, mercury.worldPosM.z) / scale;
+    expect(trueFrame.starCoreRadius).toBeLessThan(mercuryDistUnits);
+    expect(mercury.radius).toBeLessThan(mercuryDistUnits);
+  });
+
+  it('spawns a local 3D asteroid cluster with tight near plane only when a belt is focused', () => {
+    const overview = buildSceneFrame(SOL_SYSTEM, defaultSystemCamera(SOL_SYSTEM), 0, ASPECT);
+    expect(overview.bodies.some((b) => b.bodyKind === 'asteroid')).toBe(false);
+
+    const scale = displayScaleM(SOL_SYSTEM);
+    const cam = {
+      x: 0.28 * scale,
+      y: 0.01 * scale,
+      z: 0.02 * scale,
+      yaw: 0,
+      pitch: -0.4,
+      target: { x: 0.28 * scale, y: 0, z: 0 },
+    };
+    const beltFrame = buildSceneFrame(SOL_SYSTEM, cam, 0, ASPECT, 1080, 0, {
+      focusedBodyId: 'main-asteroid-belt',
+      focusBlend: 1,
+      beltAzimuthRad: 0,
+    });
+    const asteroids = beltFrame.bodies.filter((b) => b.bodyKind === 'asteroid');
+    expect(asteroids.length).toBe(16);
+    expect(asteroids[0]?.name).toBe('4 Vesta');
+    expect(beltFrame.nearUnits).toBeLessThan(NEAR_UNITS);
   });
 
   it('holds the framing at 16:9, 21:9 and 4:3', () => {
@@ -297,5 +386,89 @@ describe('presentation constants', () => {
     expect(mid).toBeGreaterThan(low);
     expect(high).toBeGreaterThan(mid);
     expect(high).toBeLessThan(1);
+  });
+
+  it('grows all Sol elements (planets, moons, dwarfs, rings, comets) smoothly across approach to arrival in both orbit modes', () => {
+    const scaleM = displayScaleM(SOL_SYSTEM);
+    const arrivalCam = defaultSystemCamera(SOL_SYSTEM);
+    const endDistM = Math.hypot(arrivalCam.x, arrivalCam.y, arrivalCam.z);
+    const dirY = arrivalCam.y / endDistM;
+    const dirZ = arrivalCam.z / endDistM;
+    const focalPx = 1080 / (2 * Math.tan(FOV_Y_RAD / 2));
+
+    for (const mode of ['orrery', 'true'] as const) {
+      const distancesM = [400 * scaleM, 150 * scaleM, 55 * scaleM, 15 * scaleM, endDistM];
+      let prevJupiterPx = 0;
+      let prevSaturnRingPx = 0;
+      let prevHalleyTailPx = 0;
+
+      for (const distM of distancesM) {
+        const cam = {
+          x: 0,
+          y: dirY * distM,
+          z: dirZ * distM,
+          yaw: arrivalCam.yaw,
+          pitch: arrivalCam.pitch,
+          target: { x: 0, y: 0, z: 0 },
+        };
+        const lod = computeApproachSystemLod(distM, scaleM);
+        const frame = buildSceneFrame(SOL_SYSTEM, cam, 86_400 * 30, ASPECT, 1080, lod, {
+          orbitScaleMode: mode,
+        });
+
+        expect(frame.orbitScaleMode).toBe(mode);
+        expect(frame.planets).toHaveLength(8);
+        expect(frame.bodies.some((b) => b.bodyKind === 'dwarf')).toBe(true);
+        expect(frame.bodies.some((b) => b.bodyKind === 'moon')).toBe(true);
+        expect(frame.bodies.some((b) => b.bodyKind === 'comet')).toBe(true);
+        expect(frame.rings.length).toBeGreaterThanOrEqual(4);
+        expect(frame.comets.length).toBeGreaterThanOrEqual(3);
+
+        const jupiter = frame.bodies.find((b) => b.id === 'jupiter')!;
+        const jupDist = Math.hypot(jupiter.center.x, jupiter.center.y, jupiter.center.z);
+        const jupPx = (jupiter.radius / jupDist) * focalPx;
+
+        const saturnRing = frame.rings.find((r) => r.parentId === 'saturn')!;
+        const ringDist = Math.hypot(saturnRing.center.x, saturnRing.center.y, saturnRing.center.z);
+        const saturnRingPx = (saturnRing.outerRadius / ringDist) * focalPx;
+
+        const halley = frame.comets.find((c) => c.id === 'halley')!;
+        const halleyDist = Math.hypot(halley.center.x, halley.center.y, halley.center.z);
+        const halleyTailPx = (halley.tailLength / halleyDist) * focalPx;
+
+        expect(jupPx).toBeGreaterThan(prevJupiterPx);
+        expect(saturnRingPx).toBeGreaterThan(prevSaturnRingPx);
+        expect(halleyTailPx).toBeGreaterThan(prevHalleyTailPx);
+
+        prevJupiterPx = jupPx;
+        prevSaturnRingPx = saturnRingPx;
+        prevHalleyTailPx = halleyTailPx;
+      }
+    }
+  });
+
+  it('keeps every planet, dwarf, moon, and comet smaller than the host star in both orbit modes', () => {
+    const systems = [SOL_SYSTEM, generateSystem('star-scale-check', parseAddressOrThrow('v1/2.-3.9'))];
+    for (const sys of systems) {
+      const scale = displayScaleM(sys);
+      for (const mode of ['orrery', 'true'] as const) {
+        const frame = buildSceneFrame(sys, defaultSystemCamera(sys), 0, ASPECT, 1080, 0, {
+          orbitScaleMode: mode,
+        });
+        for (const body of frame.bodies) {
+          expect(body.radius, `${mode} ${body.id}`).toBeLessThan(frame.starCoreRadius * 0.5);
+        }
+        for (const orbitRadius of frame.orbitRadii) {
+          expect(orbitRadius, `${mode} orbit`).toBeGreaterThan(frame.starCoreRadius);
+        }
+        const innermostDistUnits =
+          Math.hypot(
+            frame.planets[0]!.worldPosM.x,
+            frame.planets[0]!.worldPosM.y,
+            frame.planets[0]!.worldPosM.z,
+          ) / scale;
+        expect(innermostDistUnits).toBeGreaterThan(frame.starCoreRadius);
+      }
+    }
   });
 });

@@ -97,16 +97,21 @@ describe('orbits', () => {
     expect(orbitalPeriodSeconds(AU_M)).toBeCloseTo(365.256 * 86_400, -4);
   });
 
-  it('places every planet exactly on its own orbit radius, at any time', () => {
+  it('places every planet on its 3D Keplerian ellipse, at any time', () => {
     const system = generateSystem('ugb-0000', ADDRESS);
+    let maxY = 0;
     for (const planet of system.planets) {
+      const minR = planet.semiMajorAxisM * (1 - planet.eccentricity) * (1 - 1e-12);
+      const maxR = planet.semiMajorAxisM * (1 + planet.eccentricity) * (1 + 1e-12);
       for (const t of [0, 1, 3600, 1e6, -1e7, 3.2e9]) {
         const point = planetPosition(planet, t);
-        expect(point.y).toBe(0);
-        const distance = Math.hypot(point.x, point.z);
-        expect(relative(distance, planet.semiMajorAxisM)).toBeLessThan(1e-12);
+        const distance = Math.hypot(point.x, point.y, point.z);
+        expect(distance).toBeGreaterThanOrEqual(minR);
+        expect(distance).toBeLessThanOrEqual(maxR);
+        maxY = Math.max(maxY, Math.abs(point.y));
       }
     }
+    expect(maxY).toBeGreaterThan(0);
   });
 
   it('returns to the same place after exactly one period', () => {
@@ -115,8 +120,18 @@ describe('orbits', () => {
       const start = planetPosition(planet, 0);
       const wrapped = planetPosition(planet, planet.orbitalPeriodS);
       expect(relative(wrapped.x, start.x)).toBeLessThan(1e-12);
+      expect(relative(wrapped.y, start.y)).toBeLessThan(1e-12);
       expect(relative(wrapped.z, start.z)).toBeLessThan(1e-12);
     }
+  });
+
+  it('generates procedural moons, outer belts, dwarf planets, and comets', () => {
+    const system = generateSystem('ugb-0000', ADDRESS);
+    expect((system.belts ?? []).length).toBeGreaterThanOrEqual(1);
+    expect((system.dwarfPlanets ?? []).length).toBeGreaterThanOrEqual(1);
+    expect((system.comets ?? []).length).toBeGreaterThanOrEqual(1);
+    const totalMoons = system.planets.reduce((sum, p) => sum + p.moons.length, 0);
+    expect(totalMoons).toBeGreaterThanOrEqual(1);
   });
 
   it('moves outer planets more slowly, which is what makes an orrery read as a system', () => {

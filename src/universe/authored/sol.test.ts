@@ -111,8 +111,6 @@ describe('Sol', () => {
   });
 
   it('keeps every real orbit outside the drawn bodies, so the orrery cannot self-intersect', () => {
-    // The real radii are correct, but the picture compresses the spacing. The renderer clamps
-    // drawn size against the neighbour gap; this checks the input is sane enough for that to work.
     for (let index = 1; index < SOL_SYSTEM.planets.length; index += 1) {
       const inner = SOL_SYSTEM.planets[index - 1]!;
       const outer = SOL_SYSTEM.planets[index]!;
@@ -121,5 +119,41 @@ describe('Sol', () => {
         displayOrbitRadius(inner, SOL_SYSTEM),
       );
     }
+  });
+
+  it('gives Sol planets real 3D Keplerian eccentricities, inclinations, moons, and rings', () => {
+    const mercury = SOL_SYSTEM.planets.find((p) => p.id === 'mercury')!;
+    const earth = SOL_SYSTEM.planets.find((p) => p.id === 'earth')!;
+    const jupiter = SOL_SYSTEM.planets.find((p) => p.id === 'jupiter')!;
+    const saturn = SOL_SYSTEM.planets.find((p) => p.id === 'saturn')!;
+    const neptune = SOL_SYSTEM.planets.find((p) => p.id === 'neptune')!;
+
+    expect(mercury.eccentricity).toBeCloseTo(0.20563069, 6);
+    expect((mercury.inclinationRad * 180) / Math.PI).toBeCloseTo(7.00487, 3);
+    expect(earth.moons.map((m) => m.id)).toEqual(['luna']);
+    expect(jupiter.moons.map((m) => m.id)).toEqual(['io', 'europa', 'ganymede', 'callisto']);
+    expect(saturn.rings?.style).toBe(1);
+    expect(saturn.moons.length).toBeGreaterThanOrEqual(7);
+    const triton = neptune.moons.find((m) => m.id === 'triton')!;
+    expect((triton.inclinationRad * 180) / Math.PI).toBeGreaterThan(150);
+  });
+
+  it('includes the five IAU dwarf planets, comets, and Main/Kuiper/Trojan belts', () => {
+    expect(SOL_SYSTEM.dwarfPlanets?.map((d) => d.id)).toEqual([
+      'ceres',
+      'pluto',
+      'haumea',
+      'makemake',
+      'eris',
+    ]);
+    const pluto = SOL_SYSTEM.dwarfPlanets!.find((d) => d.id === 'pluto')!;
+    expect(pluto.moons.map((m) => m.id)).toEqual(['charon']);
+
+    expect(SOL_SYSTEM.comets?.map((c) => c.id)).toEqual(['halley', '67p', 'hale-bopp']);
+    expect(SOL_SYSTEM.belts?.map((b) => b.id)).toEqual([
+      'main-asteroid-belt',
+      'kuiper-belt',
+      'jupiter-trojans',
+    ]);
   });
 });

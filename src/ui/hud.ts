@@ -33,8 +33,17 @@ export interface HudHandlers {
   travelTo(address: Address): void;
   selectDrive?(driveId: string): void;
   selectTimeScale?(scale: number): void;
+  selectSystemBody?(bodyId: string | null): void;
+  selectOrbitScaleMode?(mode: 'orrery' | 'true'): void;
   stopFlight?(): void;
   onToggleCollapse?(collapsed: boolean): void;
+}
+
+export interface HudSystemBodyOption {
+  readonly id: string;
+  readonly label: string;
+  readonly title: string;
+  readonly kind: 'star' | 'planet' | 'dwarf' | 'comet' | 'moon' | 'belt';
 }
 
 export interface HudDriveOption {
@@ -61,6 +70,12 @@ export interface Hud {
   setCompass(entries: readonly CompassEntry[]): void;
   setDrives(drives: readonly HudDriveOption[], activeId: string): void;
   setTimeScales?(options: readonly HudTimeScaleOption[], activeScale: number): void;
+  setSystemBodies?(
+    bodies: readonly HudSystemBodyOption[],
+    moons: readonly HudSystemBodyOption[],
+    activeId: string | null,
+    orbitMode: 'orrery' | 'true',
+  ): void;
   setFlight(text: string | null): void;
   setPrecision(report: PrecisionReport | null, mode: PrecisionMode | null): void;
   setPipeline(generation: number, error: string | null): void;
@@ -103,6 +118,15 @@ export function mountHud(
   const compassEl = byId('hud-compass');
   const drivesEl = document.getElementById('hud-drives');
   const timeScalesEl = document.getElementById('hud-time-scales');
+  const systemBlockEl = document.getElementById('hud-system-block');
+  const bodiesEl = document.getElementById('hud-bodies');
+  const moonsEl = document.getElementById('hud-moons');
+  const orbitOrreryBtn = document.getElementById('hud-orbit-orrery');
+  const orbitTrueBtn = document.getElementById('hud-orbit-true');
+  const focusOverviewBtn = document.getElementById('hud-focus-overview');
+  orbitOrreryBtn?.addEventListener('click', () => handlers.selectOrbitScaleMode?.('orrery'));
+  orbitTrueBtn?.addEventListener('click', () => handlers.selectOrbitScaleMode?.('true'));
+  focusOverviewBtn?.addEventListener('click', () => handlers.selectSystemBody?.(null));
   const flightEl = document.getElementById('hud-flight');
   const flightTextEl = document.getElementById('hud-flight-text');
   const flightStopEl = document.getElementById('hud-flight-stop');
@@ -376,6 +400,47 @@ ${mode === 'fixed' ? 'naive' : 'fixed'} · ${other.spreadPx.toFixed(0)} px · ${
         btn.dataset.timeScale = String(opt.scale);
         btn.addEventListener('click', () => handlers.selectTimeScale?.(opt.scale));
         timeScalesEl.append(btn);
+      }
+    },
+    setSystemBodies(bodies, moons, activeId, orbitMode) {
+      if (!systemBlockEl || !bodiesEl || !moonsEl) return;
+      if (bodies.length === 0) {
+        systemBlockEl.hidden = true;
+        bodiesEl.textContent = '';
+        moonsEl.textContent = '';
+        moonsEl.hidden = true;
+        return;
+      }
+      systemBlockEl.hidden = false;
+      orbitOrreryBtn?.classList.toggle('hud__drive--active', orbitMode === 'orrery');
+      orbitTrueBtn?.classList.toggle('hud__drive--active', orbitMode === 'true');
+      if (focusOverviewBtn) focusOverviewBtn.hidden = activeId === null;
+
+      const renderStrip = (
+        container: HTMLElement,
+        items: readonly HudSystemBodyOption[],
+      ): void => {
+        container.textContent = '';
+        for (const item of items) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = item.id === activeId ? 'hud__drive hud__drive--active' : 'hud__drive';
+          btn.textContent = item.label;
+          btn.title = item.title;
+          btn.dataset.bodyId = item.id;
+          btn.dataset.bodyKind = item.kind;
+          btn.addEventListener('click', () => handlers.selectSystemBody?.(item.id));
+          container.append(btn);
+        }
+      };
+
+      renderStrip(bodiesEl, bodies);
+      if (moons.length === 0) {
+        moonsEl.textContent = '';
+        moonsEl.hidden = true;
+      } else {
+        moonsEl.hidden = false;
+        renderStrip(moonsEl, moons);
       }
     },
     setFlight(text) {

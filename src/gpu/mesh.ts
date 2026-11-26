@@ -1,9 +1,20 @@
 /**
- * Unit-sphere geometry for planets. One interleaved buffer: position (3 floats), normal
- * (3 floats), stride 24 bytes. A sphere's normal is its position on the unit sphere, so the
- * second attribute is a copy of the first — 6 floats instead of 3 costs nothing at this size and
- * keeps the shader readable.
+ * Geometry and static GPU instance builders for star systems:
+ * - unit sphere mesh for planets, dwarf planets, moons, and comet nuclei;
+ * - 3D Keplerian orbit line-list vertex builders;
+ * - deterministic GPU-instanced minor-body belts & Trojan swarms.
  */
+
+import { fnv1a32 } from '../lib/hash';
+import { createRng } from '../lib/random';
+import type { Vec3 } from '../universe/kepler';
+import {
+  AU_M,
+  mapOrbitRadiusUnits,
+  orbitalPeriodSeconds,
+  type OrbitScaleMode,
+  type StarSystem,
+} from '../universe/system';
 
 export interface SphereMesh {
   /** Interleaved position + normal, `strideFloats` per vertex. */
@@ -53,7 +64,6 @@ export function createSphere(segments = 48, rings = 24): SphereMesh {
       const a = ring * (segments + 1) + segment;
       const b = a + segments + 1;
 
-      // Counter-clockwise when seen from outside.
       indices[index++] = a;
       indices[index++] = b;
       indices[index++] = a + 1;
@@ -68,12 +78,7 @@ export function createSphere(segments = 48, rings = 24): SphereMesh {
 }
 
 /**
- * A circle in the `xz` plane, as a line list, in star-relative display units. Two vertices per
- * segment so the ring closes exactly; no index buffer, because lines are already cheap.
- *
- * Four floats per vertex: `xyz` and the ring's radius. The shader needs the radius to decide
- * whether the eye is outside this ring — it is not derivable from the position once the ring is
- * tilted into the view.
+ * Legacy helper: a flat XZ circle in display units (4 floats per vertex).
  */
 export function createOrbitRing(radius: number, segments = 160): Float32Array {
   const vertices = new Float32Array(segments * 2 * 4);
@@ -91,4 +96,130 @@ export function createOrbitRing(radius: number, segments = 160): Float32Array {
     vertices[offset++] = radius;
   }
   return vertices;
+}
+
+/**
+ * Closed 3D orbit line list: 8 floats per vertex (`xyz`, `radiusOrMode`, `rgba`).
+ * `radiusOrMode > 0` indicates a heliocentric orbit relative to `star_center`;
+ * `radiusOrMode < 0` indicates a camera-relative moon orbit whose magnitude is the moon's orbit radius.
+ */
+export function createKeplerOrbitLine(
+  points: readonly Vec3[],
+  radiusOrMode: number,
+  color: readonly [number, number, number, number],
+): Float32Array {
+  if (points.length < 3) return new Float32Array(0);
+  const vertices = new Float32Array(points.length * 2 * 8);
+  let offset = 0;
+  const [r, g, b, a] = color;
+  for (let i = 0; i < points.length; i += 1) {
+    const p0 = points[i]!;
+    const p1 = points[(i + 1) % points.length]!;
+    vertices[offset++] = p0.x;
+    vertices[offset++] = p0.y;
+    vertices[offset++] = p0.z;
+    vertices[offset++] = radiusOrMode;
+    vertices[offset++] = r;
+    vertices[offset++] = g;
+    vertices[offset++] = b;
+    vertices[offset++] = a;
+
+    vertices[offset++] = p1.x;
+    vertices[offset++] = p1.y;
+    vertices[offset++] = p1.z;
+    vertices[offset++] = radiusOrMode;
+    vertices[offset++] = r;
+    vertices[offset++] = g;
+    vertices[offset++] = b;
+    vertices[offset++] = a;
+  }
+  return vertices;
+}
+
+export const BELT_INSTANCE_FLOATS = 12;
+
+/**
+ * Deterministic minor-body instances for Asteroid Belt, Kuiper Belt, and Jupiter Trojans.
+ * 12 floats per instance:
+ *   0..3: radiusDisp, inclinationRad, ascendingNodeRad, meanAnomaly0
+ *   4..7: angularRateRadPerS, eccentricity, sizeDisp, brightness
+ *   8..11: r, g, b, alpha
+ */
+export function buildBeltInstances(system: StarSystem, mode: OrbitScaleMode = 'orrery'): Float32Array {
+  const belts = system.belts ?? [];
+  const outermost = system.planets[system.planets.length - 1];
+  if (belts.length === 0 || !outermost) return new Float32Array(0);
+
+  const scaleM = outermost.semiMajorAxisM;
+  const totalCount = belts.reduce((sum, belt) => sum + belt.count, 0);
+  if (totalCount === 0) return new Float32Array(0);
+
+  const out = new Float32Array(totalCount * BELT_INSTANCE_FLOATS);
+  let offset = 0;
+
+  for (const belt of belts) {
+    const rng = createRng(fnv1a32(`${belt.id}:${belt.seed}`));
+    const host =
+      belt.kind === 'trojan' && belt.hostPlanetIndex !== undefined
+        ? system.planets[belt.hostPlanetIndex]
+        : undefined;
+
+    for (let i = 0; i < belt.count; i += 1) {
+      let rM: number;
+      let incRad: number;
+      let ascRad: number;
+      let m0: number;
+      let angularRate: number;
+      let ecc: number;
+      let sizeDisp: number;
+      let alpha: number;
+
+      if (belt.kind === 'trojan' && host) {
+        const lSign = i % 2 === 0 ? 1 : -1;
+        const libration = (rng.next() + rng.next() - 1) * 0.36;
+        const baseLon = host.phaseRad + lSign * (Math.PI / 3) + libration;
+        const radialOffset = (rng.next() + rng.next() - 1) * 0.085;
+        rM = host.semiMajorAxisM * (1 + radialOffset);
+        incRad = (rng.next() * 0.85 + 0.15) * belt.maxInclinationRad * (rng.chance(0.5) ? 1 : -1);
+        ascRad = rng.range(0, Math.PI * 2);
+        m0 = baseLon - ascRad;
+        angularRate = (Math.PI * 2) / host.orbitalPeriodS;
+        ecc = rng.range(0.015, 0.085);
+        sizeDisp = rng.range(0.0007, 0.0014);
+        alpha = 0.62;
+      } else {
+        // Triangular concentration toward the belt's mid-band so edges feel natural.
+        const u = 0.5 * (rng.next() + rng.next());
+        const au = belt.innerAu + (belt.outerAu - belt.innerAu) * u;
+        rM = au * AU_M;
+        incRad = rng.range(0.02, 1.0) * belt.maxInclinationRad;
+        ascRad = rng.range(0, Math.PI * 2);
+        m0 = rng.range(0, Math.PI * 2);
+        angularRate = (Math.PI * 2) / orbitalPeriodSeconds(rM);
+        ecc = belt.kind === 'kuiper' ? rng.range(0.01, 0.18) : rng.range(0.01, 0.15);
+        sizeDisp =
+          belt.kind === 'kuiper' ? rng.range(0.0008, 0.0016) : rng.range(0.00055, 0.00125);
+        alpha = belt.kind === 'kuiper' ? 0.44 : 0.56;
+      }
+
+      const radiusDisp = mapOrbitRadiusUnits(rM, scaleM, mode);
+      const brightness = rng.range(0.45, 1.0);
+      const tint = rng.range(0.84, 1.14);
+
+      out[offset++] = radiusDisp;
+      out[offset++] = incRad;
+      out[offset++] = ascRad;
+      out[offset++] = m0;
+      out[offset++] = angularRate;
+      out[offset++] = ecc;
+      out[offset++] = sizeDisp;
+      out[offset++] = brightness;
+      out[offset++] = Math.min(1, belt.color[0] * tint);
+      out[offset++] = Math.min(1, belt.color[1] * tint);
+      out[offset++] = Math.min(1, belt.color[2] * tint);
+      out[offset++] = alpha;
+    }
+  }
+
+  return out;
 }

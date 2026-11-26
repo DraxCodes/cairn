@@ -58,6 +58,19 @@
           <div id="hud-time-scales" class="hud__drives"></div>
         </div>
 
+        <div id="hud-system-block" class="hud__system-block" hidden>
+          <div class="hud__system-header">
+            <p class="hud__compass-title">system</p>
+            <div class="hud__system-actions">
+              <button id="hud-orbit-orrery" type="button" class="hud__drive hud__drive--active" title="Compressed r^0.55 orrery spacing">Orrery</button>
+              <button id="hud-orbit-true" type="button" class="hud__drive" title="Unwarped 1:1 orbital geometry">1:1 Orbits</button>
+              <button id="hud-focus-overview" type="button" class="hud__drive" hidden title="Return to full system overview (Esc)">← Overview</button>
+            </div>
+          </div>
+          <div id="hud-bodies" class="hud__drives"></div>
+          <div id="hud-moons" class="hud__moons" hidden></div>
+        </div>
+
         <!--
           The compass: nearby drawn stars, and where the last travel started. Rows are buttons, so
           a place you can see is a place you can go (spec §3.2). The HUD is pointer-events: none, so
@@ -69,7 +82,7 @@
         </div>
 
         <p id="hud-issues" class="hud__issues" hidden></p>
-        <p class="hud__hint">drag orbit <span>·</span> wheel zoom <span>·</span> <kbd>Ctrl</kbd>+click travel <span>·</span> <kbd>Space</kbd> stop flight <span>·</span> <kbd>P</kbd> pause <span>·</span> <kbd>R</kbd> reset <span>·</span> <kbd>F</kbd> fullscreen <span>·</span> <kbd>H</kbd> hud</p>
+        <p class="hud__hint">drag orbit <span>·</span> click focus <span>·</span> wheel zoom <span>·</span> <kbd>Ctrl</kbd>+click travel <span>·</span> <kbd>Esc</kbd> back <span>·</span> <kbd>Space</kbd> stop flight <span>·</span> <kbd>P</kbd> pause <span>·</span> <kbd>R</kbd> reset <span>·</span> <kbd>F</kbd> fullscreen <span>·</span> <kbd>H</kbd> hud</p>
       </div>
     </section>
 
