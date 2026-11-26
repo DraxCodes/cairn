@@ -1,6 +1,7 @@
 import stage0Source from './stage0.wgsl?raw';
 import sceneSource from './scene.wgsl?raw';
 import galaxySource from './galaxy.wgsl?raw';
+import galaxyBodySource from './galaxy-body.wgsl?raw';
 import tierMaskSource from './tier-mask.wgsl?raw';
 import noiseSource from './noise.wgsl?raw';
 import { seedUnit } from '../lib/hash';
@@ -44,6 +45,16 @@ import {
   summarizeField,
 } from '../universe/field';
 import { sampleFieldGalaxy } from '../universe/field-sample';
+import {
+  BODY_INSTANCE_FLOATS,
+  V2_BODY_MAX_INSTANCES,
+  selectV2SkyObjects,
+  writeV2BodyFrame,
+  type V2BodyFrame,
+  type V2FieldHit,
+  type V2SkySelection,
+} from '../render/v2-field-scene';
+import { objectPositionV2, type GalaxyRecipe } from '../universe/v2';
 import type { Address } from '../frame/address';
 import {
   createMaskController,
@@ -103,6 +114,9 @@ export interface RendererOptions {
    * Null in probe mode and at the root.
    */
   galaxyAddress?: Address | null;
+  /** Optional v2 galaxy address & recipe for hybrid continuous body + dense v2 sky. */
+  v2GalaxyAddress?: Address | null;
+  v2GalaxyRecipe?: GalaxyRecipe | null;
   /** The initial impostor budget; the watchdog may drop it. */
   galaxyTier: GalaxyTier;
   /** When set, the frame draws the precision probe instead of the starfield. */
@@ -136,6 +150,8 @@ export interface RendererHandle {
    * that was actually packed, so a popup cannot name a galaxy whose light is not at that pixel.
    */
   fieldHits(): readonly FieldHit[];
+  /** Hover targets for the v2 dense sky field, in device pixels. */
+  v2FieldHits(): readonly V2FieldHit[];
   /** What the field drew: counts by tier, sample total, and the selection it came from. */
   fieldReport(): FieldReport | null;
   /** Render one deterministic frame offscreen and read it back. Used as capture evidence. */
@@ -184,6 +200,7 @@ type Reload = {
   sky?: (source: string) => Promise<void>;
   scene?: (source: string) => Promise<void>;
   galaxy?: (source: string) => Promise<void>;
+  body?: (source: string) => Promise<void>;
   mask?: (source: string) => Promise<void>;
 };
 
@@ -352,6 +369,30 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     galaxyCompositePipelineLayout,
   );
 
+  // ---- v2 Hybrid Galaxy Body + Dense Multi-Galaxy Sky ----------------------
+  const v2BodyParams = new Float32Array(GALAXY_FLOATS);
+  const v2BodyUniform = device.createBuffer({
+    label: 'v2 body params',
+    size: GALAXY_BYTES,
+    usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+  });
+  const v2BodyData = new Float32Array(V2_BODY_MAX_INSTANCES * BODY_INSTANCE_FLOATS);
+  const v2BodyBuffer = device.createBuffer({
+    label: 'v2 body instances',
+    size: Math.max(4, v2BodyData.byteLength),
+    usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+  });
+  const v2BodyBindGroup = device.createBindGroup({
+    label: 'v2 body params',
+    layout: galaxyLayout,
+    entries: [{ binding: 0, resource: { buffer: v2BodyUniform } }],
+  });
+  let galaxyBodyPipeline = await buildGalaxyBodyPipeline(
+    device,
+    noiseSource + galaxyBodySource,
+    galaxyPipelineLayout,
+  );
+
   // ---- Tier mask (HDR effect + departure/destination composite) -------------
   const maskParams = new Float32Array(MASK_FLOATS);
   const maskUniform = device.createBuffer({
@@ -461,6 +502,10 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
   let lastFieldSelectionKey = '';
   /** The addresses held by the last selection, for hysteresis. */
   let lastFieldHeld = new Set<string>();
+  let lastV2Bodies: V2BodyFrame | null = null;
+  let lastV2BodyKey = '';
+  let lastV2SkyKey = '';
+  let lastV2Sky: V2SkySelection | null = null;
   /** The selection and its samples, kept across an orbit: only the packing depends on yaw/pitch. */
   let lastFieldSelection: FieldSelection | null = null;
   let lastFieldSamples: readonly FieldInstance[] = [];
@@ -517,7 +562,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
    */
   function writeFrameInfo(
     params: Float32Array,
-    frame: FieldFrame | GalaxyFrame,
+    frame: FieldFrame | GalaxyFrame | V2BodyFrame,
     info: { resolve: number; gain: number; exposure: number; time: number },
   ): void {
     params.set(frame.viewProjection, 0);
@@ -599,9 +644,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
    */
   function writeField(time: number, width: number, height: number): FieldFrame | null {
     const origin = options.galaxyAddress ?? null;
-    // "Neighbours in every existing scene" means scenes that already have a galaxy. The root camera
-    // is a later slice over the same population, and drawing here would be that slice by accident.
-    if (!origin || !options.galaxy) {
+    if (options.v2GalaxyAddress || !origin || !options.galaxy) {
       lastField = null;
       lastFieldKey = '';
       lastFieldHeld = new Set<string>();
@@ -654,6 +697,72 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     }
 
     return lastField;
+  }
+
+  function writeV2Bodies(
+    time: number,
+    width: number,
+    height: number,
+    galaxyFrame: GalaxyFrame | null,
+  ): V2BodyFrame | null {
+    const origin = options.v2GalaxyAddress ?? null;
+    if (!origin || !options.galaxy || options.precision) {
+      lastV2Bodies = null;
+      lastV2BodyKey = '';
+      lastV2Sky = null;
+      lastV2SkyKey = '';
+      return null;
+    }
+
+    const originRootPos = objectPositionV2(options.seed, origin) ?? { x: 0, y: 0, z: 0 };
+    const skyKey = `${camera.x},${camera.y},${camera.z},${options.seed},${origin.levels.join('.')}`;
+    if (skyKey !== lastV2SkyKey || !lastV2Sky) {
+      const camRoot = {
+        x: originRootPos.x + camera.x,
+        y: originRootPos.y + camera.y,
+        z: originRootPos.z + camera.z,
+      };
+      lastV2Sky = selectV2SkyObjects(options.seed, origin, camRoot);
+      lastV2SkyKey = skyKey;
+    }
+
+    const identity = galaxyFrame?.identity ?? 0;
+    const key = `${skyKey},${width},${height},${camera.yaw},${camera.pitch},${identity.toFixed(3)}`;
+    if (key !== lastV2BodyKey || !lastV2Bodies) {
+      const scaleM = system ? displayScaleM(system) : 1;
+      const homeBodyOpacity = 0.55 * Math.min(1, Math.max(0, (identity - 0.12) / 0.65));
+      const next = writeV2BodyFrame(
+        v2BodyData,
+        options.seed,
+        origin,
+        options.v2GalaxyRecipe ?? null,
+        options.galaxy.centre,
+        homeBodyOpacity,
+        lastV2Sky,
+        camera,
+        originRootPos,
+        scaleM,
+        width,
+        height,
+      );
+
+      writeFrameInfo(v2BodyParams, next, { resolve: 1, gain: 1, exposure: 1, time });
+      device.queue.writeBuffer(v2BodyUniform, 0, v2BodyParams);
+      if (next.count > 0) {
+        device.queue.writeBuffer(
+          v2BodyBuffer,
+          0,
+          next.instances,
+          0,
+          next.count * BODY_INSTANCE_FLOATS,
+        );
+      }
+
+      lastV2Bodies = next;
+      lastV2BodyKey = key;
+    }
+
+    return lastV2Bodies;
   }
 
   function writeScene(
@@ -926,7 +1035,11 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     hdrView: GPUTextureView | null,
     hdrBindGroup: GPUBindGroup | null,
   ): void {
-    if (lastGalaxy && lastGalaxy.count > 0 && hdrView) {
+    const hasHome = Boolean(lastGalaxy && lastGalaxy.count > 0);
+    const hasField = Boolean(lastField && lastField.count > 0);
+    const hasV2 = Boolean(lastV2Bodies && lastV2Bodies.count > 0);
+
+    if (hdrView && (hasHome || hasField || hasV2)) {
       const hdrPass = encoder.beginRenderPass({
         label: 'galaxy hdr pass',
         colorAttachments: [
@@ -938,37 +1051,27 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
           },
         ],
       });
-      hdrPass.setPipeline(galaxyPipeline);
 
-      // One target, two draws, one composite. The home population first, then the field, both
-      // additive into the same HDR buffer, so `ceil_lum` applies to the sum of every galaxy.
-      hdrPass.setBindGroup(0, galaxyBindGroup);
-      hdrPass.setVertexBuffer(0, galaxyInstanceBuffer);
-      hdrPass.draw(6, lastGalaxy.count);
+      if (hasV2) {
+        hdrPass.setPipeline(galaxyBodyPipeline);
+        hdrPass.setBindGroup(0, v2BodyBindGroup);
+        hdrPass.setVertexBuffer(0, v2BodyBuffer);
+        hdrPass.draw(6, lastV2Bodies!.count);
+      }
 
-      if (lastField && lastField.count > 0) {
+      if (hasHome) {
+        hdrPass.setPipeline(galaxyPipeline);
+        hdrPass.setBindGroup(0, galaxyBindGroup);
+        hdrPass.setVertexBuffer(0, galaxyInstanceBuffer);
+        hdrPass.draw(6, lastGalaxy!.count);
+      }
+
+      if (hasField) {
+        hdrPass.setPipeline(galaxyPipeline);
         hdrPass.setBindGroup(0, fieldBindGroup);
         hdrPass.setVertexBuffer(0, fieldInstanceBuffer);
-        hdrPass.draw(6, lastField.count);
+        hdrPass.draw(6, lastField!.count);
       }
-      hdrPass.end();
-    } else if (lastField && lastField.count > 0 && hdrView) {
-      // A field with no home population: same pass, same shader, field params.
-      const hdrPass = encoder.beginRenderPass({
-        label: 'galaxy hdr pass',
-        colorAttachments: [
-          {
-            view: hdrView,
-            clearValue: { r: 0, g: 0, b: 0, a: 0 },
-            loadOp: 'clear',
-            storeOp: 'store',
-          },
-        ],
-      });
-      hdrPass.setPipeline(galaxyPipeline);
-      hdrPass.setBindGroup(0, fieldBindGroup);
-      hdrPass.setVertexBuffer(0, fieldInstanceBuffer);
-      hdrPass.draw(6, lastField.count);
       hdrPass.end();
     }
 
@@ -996,7 +1099,10 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     pass.draw(3);
 
     // Composite the tone-mapped galaxy HDR buffer additively over the sky before the orrery.
-    if (hdrBindGroup && (lastGalaxy?.count ?? 0) + (lastField?.count ?? 0) > 0) {
+    if (
+      hdrBindGroup &&
+      (lastGalaxy?.count ?? 0) + (lastField?.count ?? 0) + (lastV2Bodies?.count ?? 0) > 0
+    ) {
       pass.setPipeline(galaxyCompositePipeline);
       pass.setBindGroup(0, galaxyBindGroup);
       pass.setBindGroup(1, hdrBindGroup);
@@ -1138,7 +1244,34 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     }
   }
 
-  activeReload = { sky: reloadSky, scene: reloadScene, galaxy: reloadGalaxy, mask: reloadMask };
+  async function reloadBody(source: string): Promise<void> {
+    const token = ++reloadToken;
+    try {
+      const next = await buildGalaxyBodyPipeline(
+        device,
+        noiseSource + source,
+        galaxyPipelineLayout,
+      );
+      if (disposed || token !== reloadToken) return;
+      galaxyBodyPipeline = next;
+      generation += 1;
+      options.onPipeline(generation, null);
+      console.info(`[ugb] galaxy-body rebuilt → pipeline generation ${generation}`);
+    } catch (error) {
+      if (disposed || token !== reloadToken) return;
+      const message = error instanceof Error ? error.message : String(error);
+      console.error(`[ugb] galaxy-body rebuild failed; previous pipeline is still live.\n${message}`);
+      options.onPipeline(generation, message);
+    }
+  }
+
+  activeReload = {
+    sky: reloadSky,
+    scene: reloadScene,
+    galaxy: reloadGalaxy,
+    body: reloadBody,
+    mask: reloadMask,
+  };
 
   function render(now: number): void {
     if (disposed) return;
@@ -1177,12 +1310,13 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     writeParams(time, canvas.width, canvas.height);
     const galaxyFrame = writeGalaxy(time, canvas.width, canvas.height);
     const fieldFrame = writeField(time, canvas.width, canvas.height);
+    const v2Bodies = writeV2Bodies(time, canvas.width, canvas.height, galaxyFrame);
     writeScene(time, canvas.width, canvas.height, galaxyFrame?.lod ?? 0);
 
     const encoder = device.createCommandEncoder({ label: 'stage0 frame' });
     const depthTexture = ensureDepth(canvas.width, canvas.height);
     const hdr =
-      (galaxyFrame?.count ?? 0) + (fieldFrame?.count ?? 0) > 0
+      (galaxyFrame?.count ?? 0) + (fieldFrame?.count ?? 0) + (v2Bodies?.count ?? 0) > 0
         ? ensureGalaxyHdr(canvas.width, canvas.height)
         : null;
     const swapchainView = context.getCurrentTexture().createView();
@@ -1281,6 +1415,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
       writeParams(time, width, height);
       const galaxyFrame = writeGalaxy(time, width, height);
       writeField(time, width, height);
+      writeV2Bodies(time, width, height, galaxyFrame);
       writeScene(time, width, height, galaxyFrame?.lod ?? 0);
 
       const maskEnv = maskController ? maskController.peek(performance.now()) : null;
@@ -1391,10 +1526,11 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
       writeParams(time, width, height);
       const galaxyFrame = writeGalaxy(time, width, height);
       const fieldFrame = writeField(time, width, height);
+      const v2Bodies = writeV2Bodies(time, width, height, galaxyFrame);
       writeScene(time, width, height, galaxyFrame?.lod ?? 0);
       const depthTexture = ensureDepth(width, height);
       const hdr =
-        (galaxyFrame?.count ?? 0) + (fieldFrame?.count ?? 0) > 0
+        (galaxyFrame?.count ?? 0) + (fieldFrame?.count ?? 0) + (v2Bodies?.count ?? 0) > 0
           ? ensureGalaxyHdr(width, height)
           : null;
       encodePass(
@@ -1432,8 +1568,10 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     uniformBuffer.destroy();
     sceneUniform.destroy();
     galaxyUniform.destroy();
+    v2BodyUniform.destroy();
     maskUniform.destroy();
     galaxyInstanceBuffer.destroy();
+    v2BodyBuffer.destroy();
     sphereVertexBuffer.destroy();
     sphereIndexBuffer.destroy();
     instanceBuffer.destroy();
@@ -1460,6 +1598,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     sceneFrame: () => lastScene,
     galaxyFrame: () => lastGalaxy,
     fieldHits: () => lastField?.hits ?? [],
+    v2FieldHits: () => lastV2Bodies?.hits ?? [],
     fieldReport() {
       const selection = lastFieldSelection;
       const frame = lastField;
@@ -1644,6 +1783,53 @@ async function buildGalaxyPipelines(
     }),
   );
   return { galaxyPipeline, galaxyCompositePipeline };
+}
+
+async function buildGalaxyBodyPipeline(
+  device: GPUDevice,
+  source: string,
+  layout: GPUPipelineLayout,
+): Promise<GPURenderPipeline> {
+  const module = await compileModule(device, 'galaxy body', source);
+  return guardPipeline(device, 'galaxy body', () =>
+    device.createRenderPipelineAsync({
+      label: 'galaxy body',
+      layout,
+      vertex: {
+        module,
+        entryPoint: 'vs_body',
+        buffers: [
+          {
+            arrayStride: BODY_INSTANCE_FLOATS * 4,
+            stepMode: 'instance',
+            attributes: [
+              { shaderLocation: 0, offset: 0, format: 'float32x4' },
+              { shaderLocation: 1, offset: 4 * 4, format: 'float32x4' },
+              { shaderLocation: 2, offset: 8 * 4, format: 'float32x4' },
+              { shaderLocation: 3, offset: 12 * 4, format: 'float32x4' },
+              { shaderLocation: 4, offset: 16 * 4, format: 'float32x4' },
+              { shaderLocation: 5, offset: 20 * 4, format: 'float32x4' },
+              { shaderLocation: 6, offset: 24 * 4, format: 'float32x4' },
+            ],
+          },
+        ],
+      },
+      fragment: {
+        module,
+        entryPoint: 'fs_body',
+        targets: [
+          {
+            format: GALAXY_HDR_FORMAT,
+            blend: {
+              color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+              alpha: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+            },
+          },
+        ],
+      },
+      primitive: { topology: 'triangle-list', cullMode: 'none' },
+    }),
+  );
 }
 
 async function buildPlanetPipeline(
@@ -1838,6 +2024,10 @@ if (import.meta.hot) {
     const source = (module as { default?: unknown } | undefined)?.default;
     if (typeof source === 'string') void activeReload?.galaxy?.(source);
   });
+  import.meta.hot.accept('./galaxy-body.wgsl?raw', (module) => {
+    const source = (module as { default?: unknown } | undefined)?.default;
+    if (typeof source === 'string') void activeReload?.body?.(source);
+  });
   import.meta.hot.accept('./tier-mask.wgsl?raw', (module) => {
     const source = (module as { default?: unknown } | undefined)?.default;
     if (typeof source === 'string') void activeReload?.mask?.(source);
@@ -1846,6 +2036,7 @@ if (import.meta.hot) {
   import.meta.hot.accept('./noise.wgsl?raw', () => {
     if (typeof stage0Source === 'string') void activeReload?.sky?.(stage0Source);
     if (typeof sceneSource === 'string') void activeReload?.scene?.(sceneSource);
+    if (typeof galaxyBodySource === 'string') void activeReload?.body?.(galaxyBodySource);
     if (typeof tierMaskSource === 'string') void activeReload?.mask?.(tierMaskSource);
   });
 }

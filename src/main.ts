@@ -16,6 +16,19 @@ import { LY_M, galaxyAddressOf, galaxyFrame } from './universe/disc';
 import { fieldLabel } from './universe/galaxy-name';
 import { renderPixelRatio } from './lib/device';
 import { GALAXY_DEPTH, galaxySizeFraction, hasSystemScene } from './universe/levels';
+import { GALAXY_RADIUS_MAX_M } from './render/scale';
+import {
+  V2_HOME_GALAXY_ADDRESS,
+  V2_OBJECT_DEPTH,
+  classifyNode,
+  galaxyCentreOffsetV2,
+  galaxyRecipe,
+  generateGalaxyV2,
+  isV2Address,
+  v2KindOf,
+  v2ObjectOf,
+  type GalaxyRecipe,
+} from './universe/v2';
 import { placement } from './universe/placement';
 import { galaxyFraming, nearestAnchors, planZoomOut } from './universe/navigation';
 import { planTravel, type TravelPlan } from './universe/travel';
@@ -131,7 +144,11 @@ window.__ugb = {
             : null,
           radius: currentGalaxy?.radius ?? null,
           armCount: currentGalaxy?.shape.armCount ?? null,
-          sizeFraction: currentGalaxy ? galaxySizeFraction(state.seed, galaxyAddressOf(state.address)) : null,
+          sizeFraction: currentGalaxy
+            ? isV2Address(state.address)
+              ? Math.min(1, currentGalaxy.radius / GALAXY_RADIUS_MAX_M)
+              : galaxySizeFraction(state.seed, galaxyAddressOf(state.address))
+            : null,
         }
       : null;
   },
@@ -349,7 +366,17 @@ const COMPASS_ANCHOR_LIMIT = 3;
  * galaxies is unmodelled (ADR-0010), so a row for one would show a made-up number.
  */
 function compassEntries(galaxy: Galaxy, address: Address, from: Address | null): CompassEntry[] {
-  const origin = placement(state.seed, address) ?? { x: 0, y: 0, z: 0 };
+  const v2Mode = isV2Address(address);
+  const v2Obj = v2Mode ? v2ObjectOf(address) : null;
+  let origin = { x: 0, y: 0, z: 0 };
+  if (v2Mode) {
+    if (v2Obj && !sameAddress(address, v2Obj)) {
+      const match = galaxy.stars.find((s) => sameAddress(s.address, address));
+      if (match) origin = { x: match.x, y: match.y, z: match.z };
+    }
+  } else {
+    origin = placement(state.seed, address) ?? { x: 0, y: 0, z: 0 };
+  }
   const anchors = nearestAnchors(galaxy.stars, address, origin, COMPASS_ANCHOR_LIMIT);
 
   const entries: CompassEntry[] = anchors.map((anchor) => ({
@@ -360,12 +387,18 @@ function compassEntries(galaxy: Galaxy, address: Address, from: Address | null):
     note: anchor.home ? 'home' : null,
   }));
 
-  if (
-    from &&
-    !sameAddress(from, address) &&
-    sameAddress(galaxyAddressOf(from), galaxyAddressOf(address))
-  ) {
-    const position = placement(state.seed, from);
+  const sameParentGalaxy = v2Mode
+    ? Boolean(from && v2Obj && v2ObjectOf(from) && sameAddress(v2ObjectOf(from)!, v2Obj))
+    : Boolean(from && sameAddress(galaxyAddressOf(from), galaxyAddressOf(address)));
+
+  if (from && !sameAddress(from, address) && sameParentGalaxy) {
+    let position: { x: number; y: number; z: number } | null = null;
+    if (v2Mode) {
+      const match = galaxy.stars.find((s) => sameAddress(s.address, from));
+      position = match ? { x: match.x, y: match.y, z: match.z } : null;
+    } else {
+      position = placement(state.seed, from);
+    }
     if (position) {
       const offset = {
         x: position.x - origin.x,
@@ -417,6 +450,31 @@ function compassEntries(galaxy: Galaxy, address: Address, from: Address | null):
  */
 function commitZoomOut(depth: number): UniverseNavigationResult {
   if (!app) return { ok: false, reason: 'the app is not ready' };
+
+  if (isV2Address(state.address)) {
+    const v2Obj = v2ObjectOf(state.address);
+    if (depth < V2_OBJECT_DEPTH || !v2Obj) {
+      const reason = 'universe root view is not enabled yet';
+      notice(`zoom out: ${reason}`);
+      return { ok: false, reason };
+    }
+    if (sameAddress(state.address, v2Obj)) {
+      return { ok: false, reason: 'already at galaxy view' };
+    }
+    const recipe = galaxyRecipe(state.seed, v2Obj);
+    const framing = galaxyFraming(galaxyCentreOffsetV2(recipe), recipe.radiusM);
+    const next: UrlState = {
+      ...state,
+      address: v2Obj,
+      camera: orbitTo(framing.yaw, framing.pitch, framing.distanceM),
+      cameraExplicit: true,
+    };
+    writeUrl(next);
+    notice(`zoomed out to ${formatAddress(v2Obj)} · no time passed`);
+    clearPendingMask();
+    void start();
+    return { ok: true, reason: null };
+  }
 
   const plan = planZoomOut(state.address, depth);
   if (!plan.ok) {
@@ -471,6 +529,13 @@ function openingCamera(
   system: StarSystem | null,
 ): Camera | null {
   if (system) return defaultSystemCamera(system);
+  if (isV2Address(address)) {
+    const v2Obj = v2ObjectOf(address);
+    if (!v2Obj) return null;
+    const recipe = galaxyRecipe(seed, v2Obj);
+    const framing = galaxyFraming(galaxyCentreOffsetV2(recipe), recipe.radiusM);
+    return orbitTo(framing.yaw, framing.pitch, framing.distanceM);
+  }
   if (address.levels.length < GALAXY_DEPTH) return null;
   const frame = galaxyFrame(seed, galaxyAddressOf(address));
   const framing = galaxyFraming(frame.centre, frame.radius);
@@ -490,7 +555,10 @@ function plainCamera(): Camera {
  * keeps "reload the arrival link" and "arrive by travel" the same state.
  */
 function arrivalCamera(seed: string, address: Address): Camera {
-  const system = hasSystemScene(address) ? resolveSystem(seed, address) : null;
+  const systemAllowed = isV2Address(address)
+    ? v2KindOf(address) === 'node' && classifyNode(seed, address) === 'star-system'
+    : hasSystemScene(address);
+  const system = systemAllowed ? resolveSystem(seed, address) : null;
   return openingCamera(seed, address, system) ?? plainCamera();
 }
 
@@ -507,6 +575,9 @@ async function init(attempt: number): Promise<AppHandle> {
     if (!canvas) throw new Error('Canvas #stage is missing from index.html.');
 
     const parsed = parseUrlState(location.search);
+    if (!new URLSearchParams(location.search).has('addr')) {
+      parsed.state.address = V2_HOME_GALAXY_ADDRESS;
+    }
     state = parsed.state;
     // The page is on this entry now. A travel from here compares against this address, which is
     // what turns "consecutive same-address pushes" into a replace.
@@ -538,16 +609,20 @@ async function init(attempt: number): Promise<AppHandle> {
     // total, so resolving one there invented a whole planetary system for a place that has none.
     // `hasSystemScene` is the ladder's answer; the sector's scene is the galaxy it slices, which
     // `galaxy` below supplies even when `system` is null.
-    const system = probe || !hasSystemScene(state.address)
-      ? null
-      : resolveSystem(state.seed, state.address);
-    // The galaxy is generated once, in real metres, and is the backdrop the home system sits in.
-    // It is keyed on the galaxy's own level rather than this address (ADR-0011), so every star in
-    // one galaxy gets the same sky; nothing about it is persisted or cached across loads (ADR-0005).
-    // A sector and the galaxy itself both resolve the galaxy with no system: that is the whole
-    // scene at those rungs, rather than a backdrop behind an invented orrery.
-    const galaxy = !probe && state.address.levels.length >= GALAXY_DEPTH
-      ? generateGalaxy(state.seed, state.address, GALAXY_TIER)
+    const v2Mode = isV2Address(state.address);
+    const v2Obj = v2Mode ? v2ObjectOf(state.address) : null;
+    const systemAllowed = v2Mode
+      ? v2KindOf(state.address) === 'node' && classifyNode(state.seed, state.address) === 'star-system'
+      : hasSystemScene(state.address);
+
+    const system = probe || !systemAllowed ? null : resolveSystem(state.seed, state.address);
+    const v2Recipe: GalaxyRecipe | null = !probe && v2Obj ? galaxyRecipe(state.seed, v2Obj) : null;
+    const galaxy = !probe
+      ? v2Obj
+        ? generateGalaxyV2(state.seed, v2Obj, GALAXY_TIER)
+        : state.address.levels.length >= GALAXY_DEPTH
+          ? generateGalaxy(state.seed, state.address, GALAXY_TIER)
+          : null
       : null;
     currentGalaxy = galaxy;
 
@@ -599,7 +674,9 @@ async function init(attempt: number): Promise<AppHandle> {
       camera: state.camera,
       system,
       galaxy,
-      galaxyAddress: galaxy ? galaxyAddressOf(state.address) : null,
+      galaxyAddress: !v2Mode && galaxy ? galaxyAddressOf(state.address) : null,
+      v2GalaxyAddress: v2Obj,
+      v2GalaxyRecipe: v2Recipe,
       galaxyTier: GALAXY_TIER,
       precision: probe,
       precisionMode: state.precision ?? 'fixed',
@@ -647,7 +724,15 @@ async function init(attempt: number): Promise<AppHandle> {
         } else if (galaxy) {
           // No star at this rung: the galaxy is the whole scene (see `hasSystemScene`). It reads
           // the same as the zoom-out row, because it is the same picture and the same claim.
-          hud.setScene(identity > 0.5 ? 'one galaxy · ×1 real' : 'inside one galaxy · ×1 real');
+          if (v2Recipe) {
+            hud.setScene(
+              identity > 0.5
+                ? `${v2Recipe.morphology} galaxy · ×1 real`
+                : `inside ${v2Recipe.morphology} galaxy · ×1 real`,
+            );
+          } else {
+            hud.setScene(identity > 0.5 ? 'one galaxy · ×1 real' : 'inside one galaxy · ×1 real');
+          }
         }
       },
       onPipeline: (generation, error) => hud.setPipeline(generation, error),
@@ -756,16 +841,33 @@ async function init(attempt: number): Promise<AppHandle> {
       const y = (event.clientY - rect.top) * dpr;
 
       let best: { text: string; distance: number } | null = null;
-      for (const hit of created.fieldHits()) {
-        // Only a smudge is named. A point-tier galaxy is deliberately a star, and labelling it would
-        // answer the ambiguity ADR-0022's point tier exists to create.
-        if (!hit.interactive) continue;
-        const dx = hit.screenX - x;
-        const dy = hit.screenY - y;
-        const distance = Math.hypot(dx, dy);
-        if (distance > hit.radiusPx) continue;
-        if (!best || distance / hit.radiusPx < best.distance) {
-          best = { text: fieldLabel(hit.address), distance: distance / hit.radiusPx };
+      const v2Hits = created.v2FieldHits();
+      if (v2Hits.length > 0) {
+        for (const hit of v2Hits) {
+          const dx = hit.screenX - x;
+          const dy = hit.screenY - y;
+          const distance = Math.hypot(dx, dy);
+          if (distance > hit.radiusPx) continue;
+          const norm = distance / hit.radiusPx;
+          if (!best || norm < best.distance) {
+            best = {
+              text: `${hit.name} · ${hit.subtitle} · ${formatAddress(hit.address)}`,
+              distance: norm,
+            };
+          }
+        }
+      } else {
+        for (const hit of created.fieldHits()) {
+          // Only a smudge is named. A point-tier galaxy is deliberately a star, and labelling it would
+          // answer the ambiguity ADR-0022's point tier exists to create.
+          if (!hit.interactive) continue;
+          const dx = hit.screenX - x;
+          const dy = hit.screenY - y;
+          const distance = Math.hypot(dx, dy);
+          if (distance > hit.radiusPx) continue;
+          if (!best || distance / hit.radiusPx < best.distance) {
+            best = { text: fieldLabel(hit.address), distance: distance / hit.radiusPx };
+          }
         }
       }
 
