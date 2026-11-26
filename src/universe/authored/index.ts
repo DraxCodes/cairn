@@ -14,6 +14,7 @@
 
 import { formatAddress, type Address } from '../../frame/address';
 import { generateSystem, type StarSystem } from '../system';
+import { V2_SOL_ADDRESS_STR } from '../v2/address';
 import { SOL_SYSTEM, SOL_ADDRESS } from './sol';
 
 export interface AuthoredSystem {
@@ -32,6 +33,11 @@ export const AUTHORED_SYSTEMS: readonly AuthoredSystem[] = Object.freeze([
   {
     address: SOL_ADDRESS,
     note: 'Sol: the compare-to-reality anchor. Real bodies, real radii, real periods.',
+    system: SOL_SYSTEM,
+  },
+  {
+    address: V2_SOL_ADDRESS_STR,
+    note: 'Sol (v2 address): the compare-to-reality anchor in the v2 spatial cell grid.',
     system: SOL_SYSTEM,
   },
 ]);

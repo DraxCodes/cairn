@@ -1,0 +1,444 @@
+/**
+ * Lightweight celestial-lab-compatible parameter contracts (`Recipe`s) for v2 objects.
+ *
+ * Colors are stored as linear `[r, g, b]` tuples in `[0, 1]` so WebGPU uniform/instance buffers
+ * consume them directly without hex parsing on the render path.
+ */
+
+import { formatAddress, type Address } from '../../frame/address';
+import { fnv1a32 } from '../../lib/hash';
+import { createRng, type Rng } from '../../lib/random';
+import { GALAXY_RADIUS_MAX_M, GALAXY_RADIUS_MIN_M } from '../../render/scale';
+import { AU_M } from '../system';
+import { LY_M } from '../disc';
+import { v2ObjectOf, isV2Address } from './address';
+import {
+  isSuperCellHeroAddress,
+  type BlackHoleDiskStyle,
+  type GalaxyMorphology,
+  type MegaStyle,
+  type MegastructureKind,
+  type NebulaMorphology,
+} from './taxonomy';
+
+export type Rgb = readonly [number, number, number];
+
+export interface GalaxyOrientation {
+  readonly tiltRad: number;
+  readonly yawRad: number;
+  readonly rollRad: number;
+}
+
+export interface GalaxyRecipe {
+  readonly morphology: GalaxyMorphology;
+  readonly radiusM: number;
+  readonly diskThicknessFraction: number;
+  readonly armCount: number;
+  readonly armAsymmetry: number;
+  readonly spiralPitch: number;
+  readonly armSpread: number;
+  readonly armNoise: number;
+  readonly voidClearance: number;
+  readonly barStrength: number;
+  readonly barLength: number;
+  readonly bulgeRadius: number;
+  readonly bulgeDensity: number;
+  readonly bulgeFlattening: number;
+  readonly haloFraction: number;
+  readonly dustOpacity: number;
+  readonly emissionOpacity: number;
+  readonly hiiDensity: number;
+  readonly coreColor: Rgb;
+  readonly midDiskColor: Rgb;
+  readonly outerArmColor: Rgb;
+  readonly hiiColor: Rgb;
+  readonly dustColor: Rgb;
+  readonly orientation: GalaxyOrientation;
+  readonly smbhEnabled: boolean;
+  readonly smbhMassScale: number;
+  readonly smbhJetStrength: number;
+}
+
+export interface NebulaRecipe {
+  readonly morphology: NebulaMorphology;
+  readonly radiusM: number;
+  readonly cavityRadius: number;
+  readonly noiseScale: number;
+  readonly warpStrength: number;
+  readonly gasDensity: number;
+  readonly dustDensity: number;
+  readonly innerColor: Rgb;
+  readonly midColor: Rgb;
+  readonly outerColor: Rgb;
+  readonly dustColor: Rgb;
+}
+
+export interface BlackHoleRecipe {
+  readonly massScale: number;
+  readonly radiusM: number;
+  readonly spin: number;
+  readonly diskStyle: BlackHoleDiskStyle;
+  readonly accretionOpacity: number;
+  readonly accretionRadius: number;
+  readonly innerColor: Rgb;
+  readonly outerColor: Rgb;
+  readonly jetStrength: number;
+  readonly inclinationRad: number;
+}
+
+export interface SupernovaRecipe {
+  readonly phase: number;
+  readonly radiusM: number;
+  readonly coreColor: Rgb;
+  readonly shellColor: Rgb;
+}
+
+export interface MegastructureRecipe {
+  readonly kind: MegastructureKind;
+  readonly style: MegaStyle;
+  readonly radiusM: number;
+  readonly metalColor: Rgb;
+  readonly emissiveColor: Rgb;
+  readonly hostStarTempK: number;
+}
+
+export interface RogueStarRecipe {
+  readonly tempK: number;
+  readonly radiusM: number;
+  readonly luminosity: number;
+  readonly color: Rgb;
+}
+
+function srgbChannelToLinear(c: number): number {
+  return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+}
+
+function hexLinear(hex: string): Rgb {
+  const clean = hex.startsWith('#') ? hex.slice(1) : hex;
+  const r = parseInt(clean.slice(0, 2), 16) / 255;
+  const g = parseInt(clean.slice(2, 4), 16) / 255;
+  const b = parseInt(clean.slice(4, 6), 16) / 255;
+  return [srgbChannelToLinear(r), srgbChannelToLinear(g), srgbChannelToLinear(b)];
+}
+
+function jitterRgb(rng: Rng, base: Rgb, amount: number): Rgb {
+  const clamp01 = (v: number): number => Math.max(0.01, Math.min(1, v));
+  return [
+    clamp01(base[0] + rng.range(-amount, amount)),
+    clamp01(base[1] + rng.range(-amount, amount)),
+    clamp01(base[2] + rng.range(-amount, amount)),
+  ];
+}
+
+const CORE_PALETTES: readonly Rgb[] = [
+  hexLinear('#ffdfaa'),
+  hexLinear('#ffd296'),
+  hexLinear('#ffe6c4'),
+  hexLinear('#ffc880'),
+];
+
+const ARM_PALETTES: readonly Rgb[] = [
+  hexLinear('#5da9ff'),
+  hexLinear('#78b8ff'),
+  hexLinear('#96ccff'),
+  hexLinear('#7fd9d2'),
+  hexLinear('#b5c4ff'),
+];
+
+const HII_PALETTES: readonly Rgb[] = [
+  hexLinear('#ff4c7a'),
+  hexLinear('#ff6896'),
+  hexLinear('#ff5252'),
+];
+
+const NEBULA_MORPHOLOGIES: readonly NebulaMorphology[] = [
+  'diffuse',
+  'pillars',
+  'planetary',
+  'bipolar',
+  'filament',
+  'reflection',
+  'crab',
+  'horsehead',
+  'hand-of-god',
+  'rosette',
+  'cats-eye',
+  'witch-head',
+];
+
+const MEGASTRUCTURE_KINDS: readonly MegastructureKind[] = [
+  'dyson-swarm',
+  'dyson-sphere',
+  'ringworld',
+  'gate',
+  'derelict-array',
+];
+
+const MEGA_STYLES: readonly MegaStyle[] = [
+  'hard-scifi',
+  'forerunner',
+  'cyber-circuit',
+  'crystalline',
+];
+
+const BLACK_HOLE_STYLES: readonly BlackHoleDiskStyle[] = [
+  'thin-keplerian',
+  'blazar-quasar',
+  'sgr-a-dim',
+  'tidal-disruption',
+];
+
+function isHomeGalaxy(address: Address): boolean {
+  if (!isV2Address(address) || address.levels.length < 4) return false;
+  return (
+    address.levels[0] === 0 &&
+    address.levels[1] === 0 &&
+    address.levels[2] === 0 &&
+    address.levels[3] === 0
+  );
+}
+
+function drawGalaxyMorphology(rng: Rng): GalaxyMorphology {
+  const u = rng.next();
+  if (u < 0.45) return 'spiral';
+  if (u < 0.70) return 'barred-spiral';
+  if (u < 0.84) return 'elliptical';
+  if (u < 0.92) return 'lenticular';
+  if (u < 0.97) return 'irregular';
+  return 'ring';
+}
+
+export function galaxyRecipe(seed: string, objectAddress: Address): GalaxyRecipe {
+  const obj = v2ObjectOf(objectAddress) ?? objectAddress;
+  if (isHomeGalaxy(obj)) {
+    return {
+      morphology: 'barred-spiral',
+      radiusM: 5.0e20,
+      diskThicknessFraction: 0.045,
+      armCount: 4,
+      armAsymmetry: 0.08,
+      spiralPitch: 2.75,
+      armSpread: 0.46,
+      armNoise: 0.34,
+      voidClearance: 0.74,
+      barStrength: 0.48,
+      barLength: 0.28,
+      bulgeRadius: 0.22,
+      bulgeDensity: 0.34,
+      bulgeFlattening: 0.55,
+      haloFraction: 0.09,
+      dustOpacity: 0.85,
+      emissionOpacity: 0.72,
+      hiiDensity: 0.55,
+      coreColor: hexLinear('#ffdfaa'),
+      midDiskColor: hexLinear('#f2c088'),
+      outerArmColor: hexLinear('#66aeff'),
+      hiiColor: hexLinear('#ff5280'),
+      dustColor: hexLinear('#160c08'),
+      orientation: {
+        tiltRad: (-30 * Math.PI) / 180,
+        yawRad: 0.35,
+        rollRad: 0,
+      },
+      smbhEnabled: true,
+      smbhMassScale: 1.0,
+      smbhJetStrength: 0.05,
+    };
+  }
+
+  const rng = createRng(fnv1a32(`${seed}|${formatAddress(obj)}|galaxy-recipe|v2`));
+  const hero = isSuperCellHeroAddress(obj);
+  const morphology = drawGalaxyMorphology(rng);
+
+  // Super-cell heroes skew toward massive deep-field galaxies (4.5e20..9.5e20 m).
+  const radiusM = hero
+    ? rng.range(4.5e20, 9.5e20)
+    : GALAXY_RADIUS_MIN_M +
+      (GALAXY_RADIUS_MAX_M - GALAXY_RADIUS_MIN_M) * Math.pow(rng.next(), 0.72);
+
+  let armCount = 0;
+  if (morphology === 'spiral' || morphology === 'barred-spiral') {
+    armCount = rng.pick([2, 2, 3, 4, 5]);
+  }
+
+  const barStrength =
+    morphology === 'barred-spiral'
+      ? rng.range(0.35, 0.85)
+      : morphology === 'spiral'
+        ? rng.range(0.0, 0.18)
+        : 0;
+
+  const bulgeRadius =
+    morphology === 'elliptical'
+      ? rng.range(0.45, 0.72)
+      : morphology === 'lenticular'
+        ? rng.range(0.28, 0.42)
+        : rng.range(0.14, 0.28);
+
+  const bulgeDensity =
+    morphology === 'elliptical'
+      ? rng.range(0.65, 0.95)
+      : morphology === 'lenticular'
+        ? rng.range(0.4, 0.65)
+        : rng.range(0.2, 0.45);
+
+  const coreBase = rng.pick(CORE_PALETTES);
+  const armBase =
+    morphology === 'elliptical' || morphology === 'lenticular'
+      ? coreBase
+      : rng.pick(ARM_PALETTES);
+
+  const tiltRad = Math.acos(rng.range(-1, 1)) - Math.PI / 2;
+  const yawRad = rng.range(0, Math.PI * 2);
+  const rollRad = rng.range(0, Math.PI * 2);
+
+  return {
+    morphology,
+    radiusM,
+    diskThicknessFraction:
+      morphology === 'elliptical' ? rng.range(0.35, 0.7) : rng.range(0.03, 0.09),
+    armCount,
+    armAsymmetry: morphology === 'irregular' ? rng.range(0.45, 0.9) : rng.range(0, 0.28),
+    spiralPitch: rng.range(1.9, 3.6),
+    armSpread: rng.range(0.32, 0.68),
+    armNoise: morphology === 'irregular' ? rng.range(0.55, 0.95) : rng.range(0.18, 0.45),
+    voidClearance: rng.range(0.45, 0.85),
+    barStrength,
+    barLength: barStrength > 0 ? rng.range(0.18, 0.36) : 0,
+    bulgeRadius,
+    bulgeDensity,
+    bulgeFlattening:
+      morphology === 'elliptical' ? rng.range(0.62, 0.95) : rng.range(0.42, 0.65),
+    haloFraction: rng.range(0.06, 0.18),
+    dustOpacity:
+      morphology === 'elliptical'
+        ? rng.range(0.05, 0.2)
+        : morphology === 'lenticular'
+          ? rng.range(0.25, 0.55)
+          : rng.range(0.55, 0.95),
+    emissionOpacity:
+      morphology === 'elliptical' ? rng.range(0.08, 0.25) : rng.range(0.45, 0.9),
+    hiiDensity:
+      morphology === 'elliptical' || morphology === 'lenticular'
+        ? rng.range(0.02, 0.12)
+        : rng.range(0.35, 0.85),
+    coreColor: jitterRgb(rng, coreBase, 0.06),
+    midDiskColor: jitterRgb(rng, [coreBase[0] * 0.85, coreBase[1] * 0.78, coreBase[2] * 0.72], 0.08),
+    outerArmColor: jitterRgb(rng, armBase, 0.08),
+    hiiColor: jitterRgb(rng, rng.pick(HII_PALETTES), 0.06),
+    dustColor: hexLinear('#140805'),
+    orientation: { tiltRad, yawRad, rollRad },
+    smbhEnabled: rng.chance(0.88),
+    smbhMassScale: rng.range(0.5, 2.8),
+    smbhJetStrength: rng.chance(0.18) ? rng.range(0.25, 0.95) : rng.range(0.0, 0.1),
+  };
+}
+
+export function nebulaRecipe(seed: string, address: Address): NebulaRecipe {
+  const rng = createRng(fnv1a32(`${seed}|${formatAddress(address)}|nebula-recipe|v2`));
+  const morphology = rng.pick(NEBULA_MORPHOLOGIES);
+  const palettes: readonly [Rgb, Rgb, Rgb][] = [
+    [hexLinear('#1ad4ff'), hexLinear('#ff7d26'), hexLinear('#a82218')],
+    [hexLinear('#5ce1e6'), hexLinear('#a66cff'), hexLinear('#ff4d8d')],
+    [hexLinear('#ffd166'), hexLinear('#ef476f'), hexLinear('#5e239d')],
+    [hexLinear('#7ae582'), hexLinear('#00a5cf'), hexLinear('#004e64')],
+  ];
+  const [innerColor, midColor, outerColor] = rng.pick(palettes);
+  return {
+    morphology,
+    radiusM: rng.range(2, 45) * LY_M,
+    cavityRadius: rng.range(0.12, 0.45),
+    noiseScale: rng.range(1.6, 3.4),
+    warpStrength: rng.range(0.4, 1.15),
+    gasDensity: rng.range(0.75, 1.65),
+    dustDensity: rng.range(0.4, 1.5),
+    innerColor: jitterRgb(rng, innerColor, 0.05),
+    midColor: jitterRgb(rng, midColor, 0.05),
+    outerColor: jitterRgb(rng, outerColor, 0.05),
+    dustColor: hexLinear('#140804'),
+  };
+}
+
+export function blackHoleRecipe(seed: string, address: Address): BlackHoleRecipe {
+  const rng = createRng(fnv1a32(`${seed}|${formatAddress(address)}|bh-recipe|v2`));
+  const diskStyle = rng.pick(BLACK_HOLE_STYLES);
+  const isIntergalactic = address.levels.length <= 4;
+  const massScale = isIntergalactic ? rng.range(2.0, 6.0) : rng.range(0.7, 2.5);
+  return {
+    massScale,
+    radiusM: (isIntergalactic ? 250 : 12) * AU_M * massScale,
+    spin: rng.range(0.25, 0.998),
+    diskStyle,
+    accretionOpacity: diskStyle === 'sgr-a-dim' ? rng.range(0.35, 0.65) : rng.range(0.8, 1.35),
+    accretionRadius: rng.range(4.2, 8.5),
+    innerColor: hexLinear(diskStyle === 'blazar-quasar' ? '#d9f2ff' : '#fff0c8'),
+    outerColor: hexLinear(diskStyle === 'blazar-quasar' ? '#4f86ff' : '#ff6a1a'),
+    jetStrength:
+      diskStyle === 'blazar-quasar'
+        ? rng.range(0.6, 1.2)
+        : diskStyle === 'tidal-disruption'
+          ? rng.range(0.2, 0.5)
+          : rng.range(0.0, 0.25),
+    inclinationRad: rng.range(-0.9, 0.9),
+  };
+}
+
+export function supernovaRecipe(seed: string, address: Address): SupernovaRecipe {
+  const rng = createRng(fnv1a32(`${seed}|${formatAddress(address)}|sn-recipe|v2`));
+  return {
+    phase: rng.range(0.1, 0.92),
+    radiusM: rng.range(0.8, 14) * LY_M,
+    coreColor: hexLinear('#e6f7ff'),
+    shellColor: rng.pick([
+      hexLinear('#ff6b35'),
+      hexLinear('#3ec5ff'),
+      hexLinear('#ff4c98'),
+    ]),
+  };
+}
+
+export function megastructureRecipe(seed: string, address: Address): MegastructureRecipe {
+  const rng = createRng(fnv1a32(`${seed}|${formatAddress(address)}|mega-recipe|v2`));
+  const kind = rng.pick(MEGASTRUCTURE_KINDS);
+  const style = rng.pick(MEGA_STYLES);
+  const metalByStyle: Record<MegaStyle, Rgb> = {
+    'hard-scifi': hexLinear('#6b7888'),
+    forerunner: hexLinear('#9aa8b8'),
+    'cyber-circuit': hexLinear('#2a323d'),
+    crystalline: hexLinear('#7fa9c9'),
+  };
+  const emissiveByStyle: Record<MegaStyle, Rgb> = {
+    'hard-scifi': hexLinear('#ffaa44'),
+    forerunner: hexLinear('#38d9ff'),
+    'cyber-circuit': hexLinear('#00ffaa'),
+    crystalline: hexLinear('#c77dff'),
+  };
+  const isIntergalactic = address.levels.length <= 4;
+  return {
+    kind,
+    style,
+    radiusM: (isIntergalactic ? rng.range(8, 40) : rng.range(0.8, 3.5)) * AU_M,
+    metalColor: metalByStyle[style],
+    emissiveColor: emissiveByStyle[style],
+    hostStarTempK: rng.range(3800, 9500),
+  };
+}
+
+export function rogueStarRecipe(seed: string, address: Address): RogueStarRecipe {
+  const rng = createRng(fnv1a32(`${seed}|${formatAddress(address)}|rogue-recipe|v2`));
+  const tempK = rng.range(3100, 18000);
+  const color: Rgb =
+    tempK > 10000
+      ? hexLinear('#9fc4ff')
+      : tempK > 6500
+        ? hexLinear('#eef4ff')
+        : tempK > 5000
+          ? hexLinear('#ffe8b8')
+          : hexLinear('#ffb47a');
+  return {
+    tempK,
+    radiusM: rng.range(0.05, 0.8) * AU_M,
+    luminosity: rng.range(0.3, 4.5),
+    color,
+  };
+}
