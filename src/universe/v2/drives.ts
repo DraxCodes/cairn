@@ -40,6 +40,7 @@ export interface DriveRegistry {
   register(drive: TravelDrive): void;
   priceTrip(driveId: string, distanceM: number): DriveTripQuote | null;
   recommendDrive(from: Address, to: Address): TravelDrive;
+  recommendDriveForDistance(distanceM: number): TravelDrive;
 }
 
 export const DEFAULT_DRIVES: readonly TravelDrive[] = Object.freeze([
@@ -78,6 +79,15 @@ export const DEFAULT_DRIVES: readonly TravelDrive[] = Object.freeze([
     interruptible: true,
     legacyMethod: 'hyperspace',
     description: '4,000 ly/day — high-speed galactic corridor cruising',
+  },
+  {
+    id: 'hyperdrive',
+    label: 'Hyperdrive',
+    speedMPerS: (250_000 * LY_M) / SECONDS_PER_DAY,
+    scaleHint: 'intergalactic',
+    interruptible: true,
+    legacyMethod: 'hyperspace',
+    description: '250,000 ly/day — intergalactic void corridor',
   },
   {
     id: 'wormhole',
@@ -124,7 +134,7 @@ export function createDriveRegistry(
         const objA = v2ObjectOf(from);
         const objB = v2ObjectOf(to);
         if (objA && objB && !sameAddress(objA, objB)) {
-          return drives.get('slipstream') ?? fallback;
+          return drives.get('hyperdrive') ?? fallback;
         }
         if (
           from.levels.length >= V2_NODE_DEPTH &&
@@ -138,6 +148,16 @@ export function createDriveRegistry(
         }
       }
       return fallback;
+    },
+    recommendDriveForDistance(distanceM: number): TravelDrive {
+      const fallback = drives.get('slipstream') ?? [...drives.values()][0]!;
+      if (!Number.isFinite(distanceM) || distanceM < 0) return fallback;
+      const ly = distanceM / LY_M;
+      if (ly < 0.05) return drives.get('sublight') ?? fallback;
+      if (ly < 25) return drives.get('warp') ?? fallback;
+      if (ly < 2_000) return drives.get('transwarp') ?? fallback;
+      if (ly < 120_000) return drives.get('slipstream') ?? fallback;
+      return drives.get('hyperdrive') ?? fallback;
     },
   };
 }

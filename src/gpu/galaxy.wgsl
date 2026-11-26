@@ -59,7 +59,7 @@ fn vs_star(
     let rel = center - c;
     let axial = dot(n, rel);
     let rel_perp = rel - n * axial;
-    let r_norm = length(rel_perp) / disc_r;
+    let r_norm = length(rel_perp / disc_r);
     if (r_norm > 1e-5) {
       let r_core = 0.14;
       let r_clamp = max(r_norm, 0.015);
@@ -68,7 +68,9 @@ fn vs_star(
       let ca = cos(angle);
       let sa = sin(angle);
       rotated_center = c + n * axial + rel_perp * ca + cross(n, rel_perp) * sa;
-      scaled_radius = radius * (length(rotated_center) / max(length(center), 1e-12));
+      let orig_dist = max(length(center / disc_r), 1e-12);
+      let rot_dist = length(rotated_center / disc_r);
+      scaled_radius = radius * (rot_dist / orig_dist);
     }
   }
 

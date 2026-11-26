@@ -707,7 +707,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     const key = `${viewCam.x},${viewCam.y},${viewCam.z},${viewCam.yaw},${viewCam.pitch},${width},${height},${qualityTier}`;
     if (key !== lastGalaxyKey || !lastGalaxy) {
       const aspect = width / Math.max(1, height);
-      const scaleM = system ? displayScaleM(system) : 1;
+      const scaleM = system ? displayScaleM(system) : 1e15;
       const legibility = galaxyLegibility(galaxy, viewCam, height);
       const next = writeGalaxyFrame(
         galaxyInstanceData,

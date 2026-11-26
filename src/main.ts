@@ -106,8 +106,9 @@ let pendingMask: {
   departureAddress: Address;
   snapshot: FrameSnapshot | null;
 } | null = null;
-/** Currently selected v2 travel drive id. */
+/** Currently selected v2 travel drive id, plus whether the user manually locked a choice. */
 let selectedDriveId = 'slipstream';
+let driveManualOverride = false;
 /** Active continuous flight loop, if any. */
 let activeFlight: {
   state: FlightState;
@@ -811,15 +812,25 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
 
     const SLEW_DURATION_S = 0.65;
 
-    const engageTravel = (address: Address): void => {
-      const drive =
-        DEFAULT_DRIVE_REGISTRY.get(selectedDriveId) ??
-        DEFAULT_DRIVE_REGISTRY.recommendDrive(state.address, address);
+    let lastManualOrbitAt = 0;
 
-      if (!isV2Address(state.address) || !isV2Address(address) || !drive.interruptible) {
+    const engageTravel = (address: Address): void => {
+      if (!isV2Address(state.address) || !isV2Address(address)) {
+        const legacyDrive =
+          DEFAULT_DRIVE_REGISTRY.get(selectedDriveId) ??
+          DEFAULT_DRIVE_REGISTRY.recommendDrive(state.address, address);
         cancelActiveFlightLoop();
-        commitTravel(formatAddress(address), drive.legacyMethod);
+        commitTravel(formatAddress(address), legacyDrive.legacyMethod);
         return;
+      }
+
+      if (driveManualOverride) {
+        const manual = DEFAULT_DRIVE_REGISTRY.get(selectedDriveId);
+        if (manual && !manual.interruptible) {
+          cancelActiveFlightLoop();
+          commitTravel(formatAddress(address), manual.legacyMethod);
+          return;
+        }
       }
 
       const currentObj = v2ObjectOf(state.address);
@@ -827,8 +838,9 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
         (currentObj ? objectPositionV2(state.seed, currentObj) : null) ??
         rootPosition(state.seed, state.address);
       if (!renderOrigin) {
+        const fallback = DEFAULT_DRIVE_REGISTRY.recommendDrive(state.address, address);
         cancelActiveFlightLoop();
-        commitTravel(formatAddress(address), drive.legacyMethod);
+        commitTravel(formatAddress(address), fallback.legacyMethod);
         return;
       }
 
@@ -863,51 +875,56 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
 
       // Resolve the exact visual target position (matching drawn star positions inside the same galaxy).
       let targetRoot: RootPosition | null = null;
+      let trackedStar: { readonly x: number; readonly y: number; readonly z: number } | null = null;
       const targetObj = v2ObjectOf(address);
       if (currentObj && targetObj && sameAddress(currentObj, targetObj) && currentGalaxy) {
         if (sameAddress(address, V2_SOL_ADDRESS) || sameAddress(address, currentObj)) {
+          trackedStar = { x: 0, y: 0, z: 0 };
+        } else {
+          trackedStar = currentGalaxy.stars.find((s) => sameAddress(s.address, address)) ?? null;
+        }
+        if (trackedStar) {
           const recipeNow = v2IsGalaxy ? galaxyRecipe(state.seed, currentObj) : null;
           const spinTimeNow = recipeNow ? getVisualSpinTimeS(state.t !== null) : 0;
-          const homePos =
+          const pos =
             recipeNow && spinTimeNow !== 0
               ? rotateGalacticPosition(
-                  { x: 0, y: 0, z: 0 },
+                  trackedStar,
                   currentGalaxy.centre,
                   galaxyDiscBasis(recipeNow.orientation).normal,
                   currentGalaxy.radius,
                   spinTimeNow,
                 )
-              : { x: 0, y: 0, z: 0 };
+              : trackedStar;
           targetRoot = {
-            x: renderOrigin.x + homePos.x,
-            y: renderOrigin.y + homePos.y,
-            z: renderOrigin.z + homePos.z,
+            x: renderOrigin.x + pos.x,
+            y: renderOrigin.y + pos.y,
+            z: renderOrigin.z + pos.z,
           };
-        } else {
-          const star = currentGalaxy.stars.find((s) => sameAddress(s.address, address));
-          if (star) {
-            const recipeNow = v2IsGalaxy ? galaxyRecipe(state.seed, currentObj) : null;
-            const spinTimeNow = recipeNow ? getVisualSpinTimeS(state.t !== null) : 0;
-            const pos =
-              recipeNow && spinTimeNow !== 0
-                ? rotateGalacticPosition(
-                    star,
-                    currentGalaxy.centre,
-                    galaxyDiscBasis(recipeNow.orientation).normal,
-                    currentGalaxy.radius,
-                    spinTimeNow,
-                  )
-                : star;
-            targetRoot = {
-              x: renderOrigin.x + pos.x,
-              y: renderOrigin.y + pos.y,
-              z: renderOrigin.z + pos.z,
-            };
-          }
         }
       }
       targetRoot ??= rootPosition(state.seed, address);
       if (!targetRoot) {
+        const fallback = DEFAULT_DRIVE_REGISTRY.recommendDrive(state.address, address);
+        cancelActiveFlightLoop();
+        commitTravel(formatAddress(address), fallback.legacyMethod);
+        return;
+      }
+
+      const tripDistM = Math.hypot(
+        targetRoot.x - camStartRoot.x,
+        targetRoot.y - camStartRoot.y,
+        targetRoot.z - camStartRoot.z,
+      );
+      const drive = driveManualOverride
+        ? (DEFAULT_DRIVE_REGISTRY.get(selectedDriveId) ??
+            DEFAULT_DRIVE_REGISTRY.recommendDriveForDistance(tripDistM))
+        : DEFAULT_DRIVE_REGISTRY.recommendDriveForDistance(tripDistM);
+      if (!driveManualOverride && selectedDriveId !== drive.id) {
+        selectedDriveId = drive.id;
+        hud.setDrives(driveOptions, selectedDriveId);
+      }
+      if (!drive.interruptible) {
         cancelActiveFlightLoop();
         commitTravel(formatAddress(address), drive.legacyMethod);
         return;
@@ -943,7 +960,7 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
         y: renderOrigin.y + currentNodeOffset.y,
         z: renderOrigin.z + currentNodeOffset.z,
       };
-      const forcedApproach: ApproachPhenomenon | null = targetDesc
+      let forcedApproach: ApproachPhenomenon | null = targetDesc
         ? {
             desc: targetDesc,
             offsetM: {
@@ -955,6 +972,17 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
         : null;
       syncNearbyPhenomena?.(forcedApproach, address);
 
+      const aimToward = (fromPos: RootPosition, toPos: RootPosition) => {
+        const dx = toPos.x - fromPos.x;
+        const dy = toPos.y - fromPos.y;
+        const dz = toPos.z - fromPos.z;
+        const horiz = Math.hypot(dx, dz);
+        return {
+          yaw: Math.atan2(-dx, -dz),
+          pitch: Math.max(-1.4, Math.min(1.4, Math.atan2(dy, horiz))),
+        };
+      };
+
       const tx = initialFlight.targetRootPos.x - initialFlight.startRootPos.x;
       const ty = initialFlight.targetRootPos.y - initialFlight.startRootPos.y;
       const tz = initialFlight.targetRootPos.z - initialFlight.startRootPos.z;
@@ -963,6 +991,9 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
       const targetPitch = Math.max(-1.4, Math.min(1.4, Math.atan2(ty, horiz)));
       const startYaw = state.camera.yaw;
       const startPitch = state.camera.pitch;
+      const trackedRecipe =
+        trackedStar && currentObj && v2IsGalaxy ? galaxyRecipe(state.seed, currentObj) : null;
+      const trackedNormal = trackedRecipe ? galaxyDiscBasis(trackedRecipe.orientation).normal : null;
 
       const tick = (now: number): void => {
         if (!activeFlight) return;
@@ -970,6 +1001,52 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
         const dt = Math.min(0.1, Math.max(0, (now - activeFlight.lastAt) / 1000));
         activeFlight.lastAt = now;
         activeFlight.elapsedWallS += dt;
+
+        // Track live target motion (rogue planet / star orbiting the galactic centre) cleanly via pure pursuit.
+        if (trackedStar && currentGalaxy && trackedRecipe && trackedNormal) {
+          const rotPos = rotateGalacticPosition(
+            trackedStar,
+            currentGalaxy.centre,
+            trackedNormal,
+            currentGalaxy.radius,
+            getVisualSpinTimeS(state.t !== null),
+          );
+          const liveTarget: RootPosition = {
+            x: renderOrigin.x + rotPos.x,
+            y: renderOrigin.y + rotPos.y,
+            z: renderOrigin.z + rotPos.z,
+          };
+          const cur = activeFlight.state.currentRootPos;
+          const distLeft = Math.hypot(
+            liveTarget.x - cur.x,
+            liveTarget.y - cur.y,
+            liveTarget.z - cur.z,
+          );
+          if (distLeft > 0) {
+            activeFlight.state = {
+              ...activeFlight.state,
+              startRootPos: { ...cur },
+              targetRootPos: liveTarget,
+              totalDistanceM: distLeft,
+              traveledM: 0,
+              remainingM: distLeft,
+              progress: 0,
+            };
+          }
+          if (forcedApproach) {
+            forcedApproach = {
+              desc: forcedApproach.desc,
+              offsetM: {
+                x: liveTarget.x - flightOrigin.x,
+                y: liveTarget.y - flightOrigin.y,
+                z: liveTarget.z - flightOrigin.z,
+              },
+            };
+          }
+          const aimed = aimToward(cur, liveTarget);
+          activeFlight.targetYaw = aimed.yaw;
+          activeFlight.targetPitch = aimed.pitch;
+        }
 
         // Phase 1: smoothly slew camera toward destination before accelerating.
         if (activeFlight.elapsedWallS <= SLEW_DURATION_S) {
@@ -1016,9 +1093,30 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
         state.camera.x = nextFlight.currentRootPos.x - activeFlight.originRootPos.x;
         state.camera.y = nextFlight.currentRootPos.y - activeFlight.originRootPos.y;
         state.camera.z = nextFlight.currentRootPos.z - activeFlight.originRootPos.z;
+
+        const remToOrbitM = Math.max(0, nextFlight.remainingM - endDistM);
+        if (remToOrbitM > endDistM * 0.05 && now - lastManualOrbitAt > 1200) {
+          const dx = nextFlight.targetRootPos.x - nextFlight.currentRootPos.x;
+          const dy = nextFlight.targetRootPos.y - nextFlight.currentRootPos.y;
+          const dz = nextFlight.targetRootPos.z - nextFlight.currentRootPos.z;
+          const dist = Math.hypot(dx, dy, dz);
+          if (dist > 0) {
+            const curYaw = Math.atan2(-dx, -dz);
+            const curPitch = Math.max(-1.4, Math.min(1.4, Math.atan2(dy, Math.hypot(dx, dz))));
+            const tracked = slewAngles(
+              state.camera.yaw,
+              state.camera.pitch,
+              curYaw,
+              curPitch,
+              Math.min(1, dt * 6),
+            );
+            state.camera.yaw = tracked.yaw;
+            state.camera.pitch = tracked.pitch;
+          }
+        }
+
         hud.setCamera(state.camera);
         syncNearbyPhenomena?.(forcedApproach, address);
-        const remToOrbitM = Math.max(0, nextFlight.remainingM - endDistM);
         hud.setFlight(`${currentDrive.label} · ${describeDistanceM(remToOrbitM)} left`);
 
         const fxFade =
@@ -1087,6 +1185,12 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
           engageTravel(address);
         },
         selectDrive: (driveId) => {
+          if (driveManualOverride && selectedDriveId === driveId && !activeFlight) {
+            driveManualOverride = false;
+            notice('drive: auto (by distance)');
+            return;
+          }
+          driveManualOverride = true;
           selectedDriveId = driveId;
           hud.setDrives(driveOptions, selectedDriveId);
           if (activeFlight) {
@@ -1428,6 +1532,7 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
           frameScaleM,
           maxDistanceM,
           onChange: () => {
+            lastManualOrbitAt = performance.now();
             if (created.isMaskActive()) created.interruptMask();
             hud.setCamera(state.camera);
             syncNearbyPhenomena?.(null, null);

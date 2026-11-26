@@ -126,6 +126,33 @@ export function createFlightFx(canvas: HTMLCanvasElement | null): FlightFxHandle
         ctx.lineTo(cx + Math.cos(a1) * r1, cy + Math.sin(a1) * r1);
         ctx.stroke();
       }
+    } else if (driveId === 'hyperdrive') {
+      // Deep indigo-gold relativistic star-streaks + blue-shifted central lensing halo
+      const halo = ctx.createRadialGradient(cx, cy, 0, cx, cy, maxR * 0.42);
+      halo.addColorStop(0, `rgba(110, 155, 255, ${(0.24 * k).toFixed(3)})`);
+      halo.addColorStop(0.45, `rgba(255, 200, 120, ${(0.08 * k).toFixed(3)})`);
+      halo.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      ctx.fillStyle = halo;
+      ctx.fillRect(0, 0, w, h);
+
+      const beams = 130;
+      for (let i = 0; i < beams; i += 1) {
+        const angle = hash01(i * 6.1) * Math.PI * 2;
+        const speed = 1.4 + hash01(i * 3.7) * 1.1;
+        const phase = (hash01(i * 19.3) + timeS * speed) % 1;
+        const r0 = (0.04 + Math.pow(phase, 1.5) * 0.96) * maxR;
+        const len = (55 + 210 * phase) * k;
+        const alpha = Math.sin(phase * Math.PI) * 0.52 * k;
+        ctx.strokeStyle =
+          i % 3 === 0
+            ? `rgba(255, 215, 140, ${alpha.toFixed(3)})`
+            : `rgba(130, 175, 255, ${alpha.toFixed(3)})`;
+        ctx.lineWidth = 1.2 + phase * 1.6;
+        ctx.beginPath();
+        ctx.moveTo(cx + Math.cos(angle) * r0, cy + Math.sin(angle) * r0);
+        ctx.lineTo(cx + Math.cos(angle) * (r0 + len), cy + Math.sin(angle) * (r0 + len));
+        ctx.stroke();
+      }
     } else {
       // Warp (and Wormhole pulse): crisp radial white-blue star streaks + focal glow
       const glow = ctx.createRadialGradient(cx, cy, 0, cx, cy, maxR * 0.28);

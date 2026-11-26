@@ -27,6 +27,7 @@ describe('v2 TravelDrive registry', () => {
       'warp',
       'transwarp',
       'slipstream',
+      'hyperdrive',
       'wormhole',
     ]);
 
@@ -42,7 +43,7 @@ describe('v2 TravelDrive registry', () => {
     };
     registry.register(spore);
     expect(registry.get('spore-jump')).toEqual(spore);
-    expect(registry.list()).toHaveLength(6);
+    expect(registry.list()).toHaveLength(7);
   });
 
   it('prices speed-based and fixed-cost drives accurately', () => {
@@ -58,7 +59,7 @@ describe('v2 TravelDrive registry', () => {
   it('recommends appropriate drives by address scale', () => {
     const otherGalaxy = v2ObjectAddress(2, -1, 1, 0);
     expect(DEFAULT_DRIVE_REGISTRY.recommendDrive(V2_HOME_GALAXY_ADDRESS, otherGalaxy).id).toBe(
-      'slipstream',
+      'hyperdrive',
     );
 
     const otherNode = v2NodeAddress(V2_HOME_GALAXY_ADDRESS, 1, 42);
@@ -67,6 +68,14 @@ describe('v2 TravelDrive registry', () => {
     const bodyA = { version: 2, levels: [0, 0, 0, 0, 0, 0, 1] };
     const bodyB = { version: 2, levels: [0, 0, 0, 0, 0, 0, 3] };
     expect(DEFAULT_DRIVE_REGISTRY.recommendDrive(bodyA, bodyB).id).toBe('sublight');
+  });
+
+  it('auto-selects drive tiers smoothly across distance scales', () => {
+    expect(DEFAULT_DRIVE_REGISTRY.recommendDriveForDistance(0.01 * LY_M).id).toBe('sublight');
+    expect(DEFAULT_DRIVE_REGISTRY.recommendDriveForDistance(10 * LY_M).id).toBe('warp');
+    expect(DEFAULT_DRIVE_REGISTRY.recommendDriveForDistance(300 * LY_M).id).toBe('transwarp');
+    expect(DEFAULT_DRIVE_REGISTRY.recommendDriveForDistance(25_000 * LY_M).id).toBe('slipstream');
+    expect(DEFAULT_DRIVE_REGISTRY.recommendDriveForDistance(913_000 * LY_M).id).toBe('hyperdrive');
   });
 });
 
