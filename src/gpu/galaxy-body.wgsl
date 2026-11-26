@@ -12,6 +12,8 @@ struct Galaxy {
   camera_right: vec4f,
   camera_up: vec4f,
   frame_info: vec4f,
+  disc_centre_radius: vec4f,
+  disc_normal_spin: vec4f,
 };
 
 @group(0) @binding(0) var<uniform> galaxy: Galaxy;
@@ -105,16 +107,29 @@ fn fs_body(in: BodyOut) -> @location(0) vec4f {
   let mid_col = mix(core_col, arm_col, 0.45);
   let edge_fade = smoothstep(1.34, 0.52, r);
 
+  // Differential rotation synced with `galaxy.wgsl` (`0.14 * tanh(r / 0.14) / r`).
+  var p_uv = in.uv;
+  let spin = galaxy.disc_normal_spin.w;
+  if (spin != 0.0 && kind <= 5) {
+    let r_core = 0.14;
+    let r_clamp = max(r, 0.015);
+    let omega = spin * (r_core * tanh(r_clamp / r_core)) / r_clamp;
+    let a = omega * galaxy.frame_info.w;
+    let ca = cos(a);
+    let sa = sin(a);
+    p_uv = vec2f(in.uv.x * ca - in.uv.y * sa, in.uv.x * sa + in.uv.y * ca);
+  }
+
   var rgb = vec3f(0.0);
 
   if (kind == 0 || kind == 1) {
     // Spiral & Barred-Spiral
     let bulge = exp(-r / (bulge_r * 0.72)) * 1.15 + exp(-pow(r / max(0.09, bulge_r * 0.35), 0.75)) * 0.65;
-    let bar_uv = vec2f(in.uv.x / (0.34 + bar_strength * 0.24), in.uv.y / (0.09 + (1.0 - bar_strength) * 0.08));
+    let bar_uv = vec2f(p_uv.x / (0.34 + bar_strength * 0.24), p_uv.y / (0.09 + (1.0 - bar_strength) * 0.08));
     let bar = bar_strength * exp(-dot(bar_uv, bar_uv) * 2.2) * smoothstep(0.55, 0.1, r);
 
-    let theta = atan2(in.uv.y, in.uv.x);
-    let warp = (fbm(in.uv * 3.4, salt) - 0.5) * (0.65 + arm_noise * 2.1);
+    let theta = atan2(p_uv.y, p_uv.x);
+    let warp = (fbm(p_uv * 3.4, salt) - 0.5) * (0.65 + arm_noise * 2.1);
     let log_r = log(max(r, 0.045));
     let phase = theta * arms - log_r * pitch * arms + warp;
 
@@ -122,15 +137,15 @@ fn fs_body(in: BodyOut) -> @location(0) vec4f {
     let ridge = pow(0.5 + 0.5 * cos(phase), 1.65 / arm_spread);
     let base_disc = exp(-r * 2.45) * smoothstep(0.03, 0.22, r);
     let arm_env = smoothstep(0.10, 0.36, r) * exp(-r * 1.75);
-    let gas_fbm = 0.55 + 0.75 * fbm(in.uv * 5.2, salt + 7.13);
+    let gas_fbm = 0.55 + 0.75 * fbm(p_uv * 5.2, salt + 7.13);
 
     // Absorptive dark dust hugging the inner concave side of the arms.
     let dust_phase = pow(0.5 + 0.5 * cos(phase + 0.65), 2.4);
-    let dust_fbm = fbm(in.uv * 8.4, salt + 19.4);
+    let dust_fbm = fbm(p_uv * 8.4, salt + 19.4);
     let dust_atten = 1.0 - clamp(dust_opacity * dust_phase * dust_fbm * smoothstep(0.12, 0.35, r) * 0.72, 0.0, 0.78);
 
     // H-II star-forming knots along outer arms.
-    let hii_noise = smoothstep(0.62, 0.86, fbm(in.uv * 11.5, salt + 31.7));
+    let hii_noise = smoothstep(0.62, 0.86, fbm(p_uv * 11.5, salt + 31.7));
     let hii = hii_density * ridge * arm_env * hii_noise * 0.9;
     let hii_col = vec3f(0.95, 0.22, 0.45);
 
@@ -149,8 +164,8 @@ fn fs_body(in: BodyOut) -> @location(0) vec4f {
     rgb = core_col * bulge + mid_col * disc;
   } else if (kind == 4) {
     // Irregular: asymmetric clumpy star-forming clouds
-    let n1 = fbm(in.uv * 3.6, salt);
-    let n2 = fbm(in.uv * 7.2 + vec2f(0.4, -0.3), salt + 11.2);
+    let n1 = fbm(p_uv * 3.6, salt);
+    let n2 = fbm(p_uv * 7.2 + vec2f(0.4, -0.3), salt + 11.2);
     let clump = smoothstep(0.34, 0.78, n1 * 0.65 + n2 * 0.35) * exp(-r * 1.85);
     let hii = smoothstep(0.65, 0.88, n2) * hii_density * exp(-r * 1.9);
     rgb = mix(core_col, arm_col, smoothstep(0.15, 0.75, r)) * clump * 1.3 + vec3f(0.95, 0.25, 0.48) * hii;
@@ -158,7 +173,7 @@ fn fs_body(in: BodyOut) -> @location(0) vec4f {
     // Ring galaxy: warm core + luminous blue-white outer ring
     let core = exp(-r * 5.2) * 0.9;
     let ring_dist = abs(r - 0.58);
-    let ring_noise = 0.65 + 0.65 * fbm(in.uv * 6.0, salt);
+    let ring_noise = 0.65 + 0.65 * fbm(p_uv * 6.0, salt);
     let ring = exp(-(ring_dist * ring_dist) / 0.022) * ring_noise;
     rgb = core_col * core + arm_col * ring * 1.15;
   } else if (kind == 6) {

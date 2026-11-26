@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { parseAddressOrThrow } from '../../frame/address';
 import {
+  V2_HOME_GALAXY_ADDRESS,
   V2_SOL_ADDRESS_STR,
   v2NodeAddress,
   v2NodeName,
   v2ObjectAddress,
   v2ObjectName,
+  v2SmbhAddress,
   type IntergalacticKind,
   type NodeKind,
 } from './index';
@@ -19,6 +21,8 @@ const INTERGALACTIC_KINDS: readonly IntergalacticKind[] = [
 
 const NODE_KINDS: readonly NodeKind[] = [
   'star-system',
+  'rogue-star',
+  'rogue-planet',
   'black-hole',
   'nebula',
   'supernova',
@@ -34,6 +38,9 @@ describe('v2 deterministic names', () => {
     expect(v2NodeName('ugb-0', parseAddressOrThrow(V2_SOL_ADDRESS_STR), 'star-system')).toBe('Sol');
     expect(v2NodeName('another-seed', parseAddressOrThrow(V2_SOL_ADDRESS_STR), 'star-system')).toBe(
       'Sol',
+    );
+    expect(v2NodeName('ugb-0', v2SmbhAddress(V2_HOME_GALAXY_ADDRESS), 'black-hole')).toBe(
+      'Sagittarius A*',
     );
   });
 

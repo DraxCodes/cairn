@@ -7,6 +7,7 @@ import {
   classifyNode,
   v2NodeAddress,
   v2ObjectAddress,
+  v2SmbhAddress,
   type IntergalacticKind,
   type NodeKind,
 } from '../universe/v2';
@@ -45,7 +46,10 @@ describe('v2-phenomenon-scene', () => {
       findNodeOfKind('nebula'),
       findNodeOfKind('black-hole'),
       findNodeOfKind('supernova'),
+      findNodeOfKind('rogue-star'),
+      findNodeOfKind('rogue-planet'),
       findNodeOfKind('megastructure'),
+      v2SmbhAddress(V2_HOME_GALAXY_ADDRESS),
       findIntergalacticOfKind('rogue-star'),
       findIntergalacticOfKind('black-hole'),
       findIntergalacticOfKind('megastructure'),

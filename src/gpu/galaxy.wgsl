@@ -18,6 +18,10 @@ struct Galaxy {
   // (1.0 at resolve 0), w: time.
   // (`meta` is a reserved word in WGSL, not just a name clash.)
   frame_info: vec4f,
+  // xyz: camera-relative galactic centre (display units), w: galaxy radius (display units).
+  disc_centre_radius: vec4f,
+  // xyz: disc plane unit normal, w: core angular drift speed (rad/s; 0 disables rotation).
+  disc_normal_spin: vec4f,
 };
 
 @group(0) @binding(0) var<uniform> galaxy: Galaxy;
@@ -45,7 +49,28 @@ fn vs_star(
   );
   let corner = corners[vertex_index];
 
-  let world = center
+  var rotated_center = center;
+  let spin = galaxy.disc_normal_spin.w;
+  let disc_r = galaxy.disc_centre_radius.w;
+  if (spin != 0.0 && disc_r > 0.0) {
+    let c = galaxy.disc_centre_radius.xyz;
+    let n = normalize(galaxy.disc_normal_spin.xyz);
+    let rel = center - c;
+    let axial = dot(n, rel);
+    let rel_perp = rel - n * axial;
+    let r_norm = length(rel_perp) / disc_r;
+    if (r_norm > 1e-5) {
+      let r_core = 0.14;
+      let r_clamp = max(r_norm, 0.015);
+      let omega = spin * (r_core * tanh(r_clamp / r_core)) / r_clamp;
+      let angle = omega * galaxy.frame_info.w;
+      let ca = cos(angle);
+      let sa = sin(angle);
+      rotated_center = c + n * axial + rel_perp * ca + cross(n, rel_perp) * sa;
+    }
+  }
+
+  let world = rotated_center
     + galaxy.camera_right.xyz * corner.x * radius
     + galaxy.camera_up.xyz * corner.y * radius;
 

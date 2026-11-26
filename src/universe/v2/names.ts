@@ -12,6 +12,7 @@
 import { formatAddress, type Address } from '../../frame/address';
 import { fnv1a32 } from '../../lib/hash';
 import { createRng, type Rng } from '../../lib/random';
+import { isSmbhAddress, v2ObjectOf } from './address';
 import type { IntergalacticKind, NodeKind } from './taxonomy';
 
 const MILKY_WAY_ADDRESS_STR = 'v2/0.0.0.0';
@@ -92,6 +93,8 @@ const GALAXY_SUFFIXES = [
 
 /** Rogue stars read as survey catalogue entries: they belong to no galaxy's naming scheme. */
 const ROGUE_STAR_PREFIXES = ['RVX', 'ORPH', 'WISP', 'HALO', 'DRIFT'] as const;
+/** Free-floating rogue planet survey designations. */
+const ROGUE_PLANET_PREFIXES = ['PSO J', 'CFBDSIR', 'OTS', 'WISE J'] as const;
 
 /** Black-hole catalogues echo the real Sgr A* / Gargantua naming convention. */
 const BLACK_HOLE_PREFIXES = ['Sgr', 'Gargantua', 'M87', 'Cygnus X', 'TON'] as const;
@@ -244,6 +247,13 @@ function supernovaName(rng: Rng): string {
   return rng.chance(0.4) ? `SN V2-${serial} ${rng.pick(SUPERNOVA_LETTERS)}` : `SN V2-${serial}`;
 }
 
+function roguePlanetName(rng: Rng): string {
+  const prefix = rng.pick(ROGUE_PLANET_PREFIXES);
+  const a = String(rng.int(10, 359)).padStart(3, '0');
+  const b = rng.int(10, 99);
+  return `${prefix} ${a}+${b}`;
+}
+
 /**
  * The displayed name of an intergalactic object. The home galaxy is authored; everything else is
  * named from the seed, the object address, and the classified kind.
@@ -275,10 +285,20 @@ export function v2NodeName(seed: string, address: Address, kind: NodeKind): stri
   if (formatted === SOL_ADDRESS_STR) return 'Sol';
   if (formatted === MILKY_WAY_ADDRESS_STR) return 'Milky Way';
 
+  if (isSmbhAddress(address)) {
+    const obj = v2ObjectOf(address);
+    if (obj && formatAddress(obj) === MILKY_WAY_ADDRESS_STR) return 'Sagittarius A*';
+    return obj ? `${v2ObjectName(seed, obj, 'galaxy')} A*` : 'Sagittarius A*';
+  }
+
   const rng = nameRng(seed, address, kind);
   switch (kind) {
     case 'star-system':
       return starSystemName(rng);
+    case 'rogue-star':
+      return rogueStarName(rng);
+    case 'rogue-planet':
+      return roguePlanetName(rng);
     case 'nebula':
       return nebulaName(rng);
     case 'black-hole':

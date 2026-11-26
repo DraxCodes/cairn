@@ -8,6 +8,7 @@ import {
   galaxyCentreOffsetV2,
   galaxyRecipe,
   generateGalaxyV2,
+  isSmbhAddress,
   v2ObjectAddress,
   type GalaxyMorphology,
   type NodeKind,
@@ -110,10 +111,23 @@ describe('generateGalaxyV2', () => {
       }
     }
 
-    for (const kind of ['nebula', 'black-hole', 'supernova', 'megastructure'] as const) {
+    for (const kind of [
+      'nebula',
+      'rogue-star',
+      'rogue-planet',
+      'black-hole',
+      'supernova',
+      'megastructure',
+    ] as const) {
       const address = firstAddressByKind.get(kind);
-      expect(address).toBeDefined();
+      expect(address, kind).toBeDefined();
       expect(address).toMatch(/^v2\/0\.0\.0\.0\.\d+\.\d+$/);
     }
+
+    const smbh = galaxy.stars.find((s) => isSmbhAddress(s.address));
+    expect(smbh).toBeDefined();
+    expect(smbh!.x).toBe(galaxy.centre.x);
+    expect(smbh!.y).toBe(galaxy.centre.y);
+    expect(smbh!.z).toBe(galaxy.centre.z);
   });
 });

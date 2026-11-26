@@ -29,6 +29,9 @@ export const V2_BODY_DEPTH = 7;
 /** Stride in local cells between super-cell hero galaxies (8³ = 512 local cells per super-cell). */
 export const SUPER_CELL_STRIDE = 8;
 
+/** Reserved deterministic node index for a galaxy's central supermassive black hole (sector 0). */
+export const V2_SMBH_NODE_INDEX = 999_999;
+
 export type V2LevelKind =
   | 'universe'
   | 'cell'
@@ -105,4 +108,19 @@ export function v2ObjectOf(address: Address): Address | null {
     return null;
   }
   return ancestorAddress(address, V2_OBJECT_DEPTH);
+}
+
+/** Deterministic intra-galactic address for the central supermassive black hole of `objectAddress`. */
+export function v2SmbhAddress(objectAddress: Address): Address {
+  return v2NodeAddress(objectAddress, 0, V2_SMBH_NODE_INDEX);
+}
+
+/** True when `address` points to a galaxy's central supermassive black hole node. */
+export function isSmbhAddress(address: Address): boolean {
+  return (
+    isV2Address(address) &&
+    address.levels.length === V2_NODE_DEPTH &&
+    address.levels[4] === 0 &&
+    address.levels[5] === V2_SMBH_NODE_INDEX
+  );
 }

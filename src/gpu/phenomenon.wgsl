@@ -251,6 +251,73 @@ fn render_rogue_star(ro: vec3f, rd: vec3f) -> vec4f {
   return vec4f(halo, clamp(corona + spike, 0.0, 1.0));
 }
 
+fn render_rogue_planet(ro: vec3f, rd: vec3f) -> vec4f {
+  let time = phenom.params_a.x;
+  let salt = phenom.params_a.y;
+  let ring_opacity = phenom.params_a.z;
+  let ring_tilt = phenom.params_a.w;
+  let axial_tilt = phenom.params_b.x;
+  let thermal = phenom.params_b.y;
+
+  let sphere_hit = intersect_sphere(ro, rd, 0.72);
+  let has_planet = sphere_hit.x > 0.0 && sphere_hit.x <= sphere_hit.y;
+
+  var ring_col = vec3f(0.0);
+  var ring_alpha = 0.0;
+  var ring_t = -1.0;
+  if (ring_opacity > 0.05) {
+    let ro_r = rotate_tilt_x(ro, ring_tilt);
+    let rd_r = normalize(rotate_tilt_x(rd, ring_tilt));
+    if (abs(rd_r.y) > 1e-4) {
+      let tp = -ro_r.y / rd_r.y;
+      if (tp > 0.0) {
+        let rp = ro_r + rd_r * tp;
+        let rad = length(rp.xz);
+        if (rad > 0.96 && rad < 1.52) {
+          let band = 0.55 + 0.45 * sin(rad * 46.0 + fbm(rp.xz * 6.0, salt) * 2.5);
+          let env = smoothstep(0.96, 1.06, rad) * smoothstep(1.52, 1.38, rad);
+          let shadow = smoothstep(0.55, 0.95, length(rp.xz - normalize(vec2f(0.6, 0.5)) * min(0.0, dot(rp.xz, normalize(vec2f(0.6, 0.5))))));
+          ring_col = mix(phenom.color_a.rgb, phenom.color_b.rgb, band) * (0.45 + 0.55 * shadow);
+          ring_alpha = env * ring_opacity * (0.45 + 0.55 * band);
+          ring_t = tp;
+        }
+      }
+    }
+  }
+
+  var planet_col = vec3f(0.0);
+  var planet_alpha = 0.0;
+  if (has_planet) {
+    let p = ro + rd * sphere_hit.x;
+    let n = normalize(p);
+    let n_rot = rotate_tilt_x(n, axial_tilt);
+    let spin_lon = atan2(n_rot.z, n_rot.x) + time * 0.04;
+    let q = vec3f(cos(spin_lon) * length(n_rot.xz), n_rot.y, sin(spin_lon) * length(n_rot.xz));
+    let bands = 0.5 + 0.5 * sin(n_rot.y * 14.0 + fbm3(q * 3.8, salt) * 3.5);
+    let albedo = mix(phenom.color_a.rgb, phenom.color_b.rgb, bands);
+
+    // Dim interstellar starlight + cool rim scattering + subtle deep-crust geothermal rifts.
+    let starlight_dir = normalize(vec3f(0.55, 0.42, 0.72));
+    let ndotl = max(0.0, dot(n, starlight_dir));
+    let ambient = 0.14;
+    let mu = max(0.0, dot(n, -rd));
+    let fresnel = pow(1.0 - mu, 3.2);
+    let rift = smoothstep(0.66, 0.84, fbm3(q * 6.2, salt + 13.7)) * thermal * (1.0 - ndotl * 0.6);
+
+    planet_col = albedo * (ambient + ndotl * 0.72) + mix(phenom.color_b.rgb, vec3f(0.55, 0.72, 1.0), 0.5) * fresnel * 0.28 + phenom.color_c.rgb * rift * 0.85;
+    planet_alpha = 1.0;
+  }
+
+  if (ring_alpha > 0.0 && (!has_planet || (ring_t > 0.0 && ring_t < sphere_hit.x))) {
+    let behind = planet_col * planet_alpha * (1.0 - ring_alpha);
+    return vec4f(ring_col * ring_alpha + behind, max(ring_alpha, planet_alpha));
+  }
+  if (has_planet) {
+    return vec4f(planet_col, 1.0);
+  }
+  return vec4f(ring_col * ring_alpha, ring_alpha);
+}
+
 fn render_megastructure(ro: vec3f, rd: vec3f) -> vec4f {
   let subkind = i32(round(phenom.camera_up_subkind.w));
   let time = phenom.params_a.x;
@@ -406,6 +473,8 @@ fn fs_phenomenon(in: PhenomOut) -> @location(0) vec4f {
     out_col = render_supernova(ro, rd);
   } else if (kind == 3) {
     out_col = render_rogue_star(ro, rd);
+  } else if (kind == 5) {
+    out_col = render_rogue_planet(ro, rd);
   } else {
     out_col = render_megastructure(ro, rd);
   }

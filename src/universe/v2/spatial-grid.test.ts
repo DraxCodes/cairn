@@ -148,7 +148,15 @@ describe('v2 taxonomy & deterministic recipes', () => {
       nodeKinds.add(classifyNode('ugb-0', v2NodeAddress(galaxy, 0, i)));
     }
     expect(nodeKinds).toEqual(
-      new Set(['star-system', 'nebula', 'black-hole', 'supernova', 'megastructure']),
+      new Set([
+        'star-system',
+        'rogue-star',
+        'rogue-planet',
+        'nebula',
+        'black-hole',
+        'supernova',
+        'megastructure',
+      ]),
     );
   });
 });

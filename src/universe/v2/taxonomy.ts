@@ -11,6 +11,7 @@ import { createRng } from '../../lib/random';
 import {
   SUPER_CELL_STRIDE,
   V2_SOL_ADDRESS_STR,
+  isSmbhAddress,
   isV2Address,
   v2CellOf,
   v2ObjectOf,
@@ -18,7 +19,27 @@ import {
 
 export type IntergalacticKind = 'galaxy' | 'rogue-star' | 'black-hole' | 'megastructure';
 
-export type NodeKind = 'star-system' | 'black-hole' | 'nebula' | 'supernova' | 'megastructure';
+export type NodeKind =
+  | 'star-system'
+  | 'rogue-star'
+  | 'rogue-planet'
+  | 'black-hole'
+  | 'nebula'
+  | 'supernova'
+  | 'megastructure';
+
+/**
+ * Tunable intra-galactic node classification weights (`1 - sum` resolves to `'star-system'`).
+ * Raising nebula / supernova / rogue weights densifies flyby scenery along transit corridors.
+ */
+export const GALAXY_NODE_WEIGHTS = {
+  nebula: 0.045,
+  rogueStar: 0.015,
+  roguePlanet: 0.012,
+  blackHole: 0.008,
+  supernova: 0.005,
+  megastructure: 0.005,
+} as const;
 
 export type GalaxyMorphology =
   | 'spiral'
@@ -91,12 +112,21 @@ export function classifyIntergalactic(seed: string, objectAddress: Address): Int
 
 export function classifyNode(seed: string, nodeAddress: Address): NodeKind {
   if (formatAddress(nodeAddress) === V2_SOL_ADDRESS_STR) return 'star-system';
+  if (isSmbhAddress(nodeAddress)) return 'black-hole';
 
   const rng = createRng(fnv1a32(`${seed}|${formatAddress(nodeAddress)}|node-kind|v2`));
   const roll = rng.next();
-  if (roll < 0.972) return 'star-system';
-  if (roll < 0.984) return 'nebula';
-  if (roll < 0.992) return 'black-hole';
-  if (roll < 0.996) return 'supernova';
-  return 'megastructure';
+  let cursor = GALAXY_NODE_WEIGHTS.nebula;
+  if (roll < cursor) return 'nebula';
+  cursor += GALAXY_NODE_WEIGHTS.rogueStar;
+  if (roll < cursor) return 'rogue-star';
+  cursor += GALAXY_NODE_WEIGHTS.roguePlanet;
+  if (roll < cursor) return 'rogue-planet';
+  cursor += GALAXY_NODE_WEIGHTS.blackHole;
+  if (roll < cursor) return 'black-hole';
+  cursor += GALAXY_NODE_WEIGHTS.supernova;
+  if (roll < cursor) return 'supernova';
+  cursor += GALAXY_NODE_WEIGHTS.megastructure;
+  if (roll < cursor) return 'megastructure';
+  return 'star-system';
 }

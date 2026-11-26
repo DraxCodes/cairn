@@ -19,7 +19,7 @@ import {
 import { GALAXY_TIER_STARS, type Galaxy, type GalaxyStar, type GalaxyTier } from '../galaxy';
 import { sectorCountForSize, sectorIndexForAngle } from '../levels';
 import { GALAXY_RADIUS_MAX_M } from '../../render/scale';
-import { v2NodeAddress, v2ObjectOf } from './address';
+import { v2NodeAddress, v2ObjectOf, v2SmbhAddress } from './address';
 import { galaxyRecipe, type GalaxyOrientation, type GalaxyRecipe, type Rgb } from './recipes';
 import { classifyNode } from './taxonomy';
 
@@ -371,7 +371,24 @@ export function generateGalaxyV2(seed: string, address: Address, tier: GalaxyTie
 
   // 2. Disc / bulge / halo nodes matched to `GalaxyRecipe`
   const exclusion = LOCAL_RADIUS_M * 1.2;
-  for (let i = 0; i < counts.disc; i += 1) {
+  const includeSmbh = recipe.smbhEnabled && counts.disc > 0;
+  const discLoopCount = includeSmbh ? counts.disc - 1 : counts.disc;
+
+  if (includeSmbh) {
+    // Grounded galactic-core SMBH: blends subtly into the bulge from afar, unmistakable up close.
+    stars.push({
+      address: v2SmbhAddress(obj),
+      x: centre.x,
+      y: centre.y,
+      z: centre.z,
+      brightness: 0.28,
+      color: recipe.coreColor,
+      size: 0.85,
+      home: false,
+    });
+  }
+
+  for (let i = 0; i < discLoopCount; i += 1) {
     const sample = sampleMorphologyPoint(discRng, recipe);
     const worldOffset = rotateGalaxyPoint(sample.local, recipe.orientation);
     let x = worldOffset.x + centre.x;
@@ -415,6 +432,12 @@ export function generateGalaxyV2(seed: string, address: Address, tier: GalaxyTie
       color = [0.75, 0.88, 1.0];
       brightness = Math.min(1, brightness + 0.35);
       size = 1.45;
+    } else if (nodeKind === 'rogue-star') {
+      color = [0.85, 0.93, 1.0];
+      size = Math.min(1.35, size + 0.1);
+    } else if (nodeKind === 'rogue-planet') {
+      color = [0.55, 0.62, 0.78];
+      brightness = Math.max(0.12, brightness * 0.72);
     } else if (nodeKind === 'megastructure') {
       color = [0.45, 0.92, 1.0];
     } else if (nodeKind === 'black-hole') {

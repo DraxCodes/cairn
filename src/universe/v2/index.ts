@@ -4,5 +4,7 @@ export * from './names';
 export * from './recipes';
 export * from './spatial-grid';
 export * from './galaxy-population';
+export * from './galaxy-motion';
+export * from './node-state';
 export * from './drives';
 export * from './flight';

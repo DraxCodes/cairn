@@ -5,10 +5,12 @@ import {
   galaxyRecipe,
   megastructureRecipe,
   nebulaRecipe,
+  roguePlanetRecipe,
   rogueStarRecipe,
   supernovaRecipe,
   v2NodeAddress,
   v2ObjectAddress,
+  v2SmbhAddress,
   type GalaxyMorphology,
 } from './index';
 
@@ -52,11 +54,13 @@ function recipeSet(sample: Sample): ReadonlyArray<{
     { label: 'galaxyRecipe', recipe: galaxyRecipe(SEED, sample.object) },
     { label: 'nebulaRecipe', recipe: nebulaRecipe(SEED, sample.node) },
     { label: 'blackHoleRecipe/node', recipe: blackHoleRecipe(SEED, sample.node) },
+    { label: 'blackHoleRecipe/smbh', recipe: blackHoleRecipe(SEED, v2SmbhAddress(sample.object)) },
     { label: 'blackHoleRecipe/object', recipe: blackHoleRecipe(SEED, sample.object) },
     { label: 'supernovaRecipe', recipe: supernovaRecipe(SEED, sample.node) },
     { label: 'megastructureRecipe/node', recipe: megastructureRecipe(SEED, sample.node) },
     { label: 'megastructureRecipe/object', recipe: megastructureRecipe(SEED, sample.object) },
     { label: 'rogueStarRecipe', recipe: rogueStarRecipe(SEED, sample.object) },
+    { label: 'roguePlanetRecipe', recipe: roguePlanetRecipe(SEED, sample.node) },
   ];
 }
 

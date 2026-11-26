@@ -12,9 +12,11 @@ import {
   blackHoleRecipe,
   classifyIntergalactic,
   classifyNode,
+  isSmbhAddress,
   isV2Address,
   megastructureRecipe,
   nebulaRecipe,
+  roguePlanetRecipe,
   rogueStarRecipe,
   supernovaRecipe,
   v2KindOf,
@@ -32,7 +34,8 @@ export type PhenomenonKind =
   | 'black-hole'
   | 'supernova'
   | 'rogue-star'
-  | 'megastructure';
+  | 'megastructure'
+  | 'rogue-planet';
 
 /** 48 floats (192 bytes): mat4 + 8 vec4f. */
 export const PHENOMENON_FLOATS = 48;
@@ -46,6 +49,7 @@ const KIND_CODE: Record<PhenomenonKind, number> = {
   supernova: 2,
   'rogue-star': 3,
   megastructure: 4,
+  'rogue-planet': 5,
 };
 
 const NEBULA_MORPHOLOGY_CODE: Record<NebulaMorphology, number> = {
@@ -131,7 +135,9 @@ function buildDescriptor(
       kind,
       address,
       name,
-      subtitle: `${r.diskStyle} black hole`,
+      subtitle: isSmbhAddress(address)
+        ? `supermassive black hole · ${r.diskStyle}`
+        : `${r.diskStyle} black hole`,
       radiusM: r.radiusM,
       subkindCode: BH_STYLE_CODE[r.diskStyle],
       param1: r.spin,
@@ -188,6 +194,27 @@ function buildDescriptor(
     };
   }
 
+  if (kind === 'rogue-planet') {
+    const r = roguePlanetRecipe(seed, address);
+    return {
+      kind,
+      address,
+      name,
+      subtitle: 'rogue planet · free-floating',
+      radiusM: r.radiusM,
+      subkindCode: 0,
+      param1: r.ringOpacity,
+      param2: r.ringTiltRad,
+      param3: r.axialTiltRad,
+      param4: r.thermalGlow,
+      param5: 1.0,
+      colorA: r.baseColor,
+      colorB: r.bandColor,
+      colorC: r.glowColor,
+      seedSalt: salt,
+    };
+  }
+
   const r = megastructureRecipe(seed, address);
   return {
     kind: 'megastructure',
@@ -235,6 +262,9 @@ export function resolveV2Phenomenon(
 }
 
 export function defaultPhenomenonCamera(desc: V2PhenomenonDescriptor): Camera {
+  if (desc.kind === 'rogue-planet') {
+    return orbitTo(0.4, -0.22, desc.radiusM * 4.4);
+  }
   return orbitTo(0.45, -0.35, desc.radiusM * 3.2);
 }
 

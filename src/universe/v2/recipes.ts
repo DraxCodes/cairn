@@ -11,7 +11,7 @@ import { createRng, type Rng } from '../../lib/random';
 import { GALAXY_RADIUS_MAX_M, GALAXY_RADIUS_MIN_M } from '../../render/scale';
 import { AU_M } from '../system';
 import { LY_M } from '../disc';
-import { v2ObjectOf, isV2Address } from './address';
+import { isSmbhAddress, v2ObjectOf, isV2Address } from './address';
 import {
   isSuperCellHeroAddress,
   type BlackHoleDiskStyle,
@@ -107,6 +107,17 @@ export interface RogueStarRecipe {
   readonly radiusM: number;
   readonly luminosity: number;
   readonly color: Rgb;
+}
+
+export interface RoguePlanetRecipe {
+  readonly radiusM: number;
+  readonly baseColor: Rgb;
+  readonly bandColor: Rgb;
+  readonly glowColor: Rgb;
+  readonly ringOpacity: number;
+  readonly ringTiltRad: number;
+  readonly axialTiltRad: number;
+  readonly thermalGlow: number;
 }
 
 function srgbChannelToLinear(c: number): number {
@@ -361,6 +372,27 @@ export function nebulaRecipe(seed: string, address: Address): NebulaRecipe {
 
 export function blackHoleRecipe(seed: string, address: Address): BlackHoleRecipe {
   const rng = createRng(fnv1a32(`${seed}|${formatAddress(address)}|bh-recipe|v2`));
+  if (isSmbhAddress(address)) {
+    const obj = v2ObjectOf(address) ?? address;
+    const gal = galaxyRecipe(seed, obj);
+    const diskStyle: BlackHoleDiskStyle = isHomeGalaxy(obj)
+      ? 'sgr-a-dim'
+      : gal.smbhJetStrength > 0.3
+        ? 'blazar-quasar'
+        : 'thin-keplerian';
+    return {
+      massScale: 40 * gal.smbhMassScale,
+      radiusM: 8.0e10 * (0.7 + gal.smbhMassScale * 0.9),
+      spin: rng.range(0.55, 0.998),
+      diskStyle,
+      accretionOpacity: diskStyle === 'sgr-a-dim' ? 0.55 : rng.range(0.85, 1.3),
+      accretionRadius: 11 + gal.smbhMassScale * 4,
+      innerColor: hexLinear(diskStyle === 'blazar-quasar' ? '#d9f2ff' : '#fff0c8'),
+      outerColor: hexLinear(diskStyle === 'blazar-quasar' ? '#4f86ff' : '#ff6a1a'),
+      jetStrength: gal.smbhJetStrength,
+      inclinationRad: rng.range(-0.65, 0.65),
+    };
+  }
   const diskStyle = rng.pick(BLACK_HOLE_STYLES);
   const isIntergalactic = address.levels.length <= 4;
   const massScale = isIntergalactic ? rng.range(2.0, 6.0) : rng.range(0.7, 2.5);
@@ -440,5 +472,27 @@ export function rogueStarRecipe(seed: string, address: Address): RogueStarRecipe
     radiusM: rng.range(0.05, 0.8) * AU_M,
     luminosity: rng.range(0.3, 4.5),
     color,
+  };
+}
+
+export function roguePlanetRecipe(seed: string, address: Address): RoguePlanetRecipe {
+  const rng = createRng(fnv1a32(`${seed}|${formatAddress(address)}|rogue-planet|v2`));
+  const basePalettes: readonly [Rgb, Rgb, Rgb][] = [
+    [hexLinear('#2f3f58'), hexLinear('#536d8e'), hexLinear('#b84522')],
+    [hexLinear('#3a324d'), hexLinear('#6e5c82'), hexLinear('#c96a38')],
+    [hexLinear('#263d3f'), hexLinear('#496f73'), hexLinear('#6ea8ff')],
+    [hexLinear('#47352e'), hexLinear('#7d5e4e'), hexLinear('#d95a2b')],
+  ];
+  const [baseColor, bandColor, glowColor] = rng.pick(basePalettes);
+  const hasRing = rng.chance(0.35);
+  return {
+    radiusM: rng.range(0.02, 0.08) * AU_M,
+    baseColor: jitterRgb(rng, baseColor, 0.04),
+    bandColor: jitterRgb(rng, bandColor, 0.05),
+    glowColor: jitterRgb(rng, glowColor, 0.04),
+    ringOpacity: hasRing ? rng.range(0.3, 0.75) : 0,
+    ringTiltRad: rng.range(-0.85, 0.85),
+    axialTiltRad: rng.range(-0.6, 0.6),
+    thermalGlow: rng.range(0.12, 0.55),
   };
 }

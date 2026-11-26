@@ -1,6 +1,12 @@
 import './styles.css';
 import { initDevice, type GpuContext } from './gpu/device';
-import { createRenderer, type FrameSnapshot, type RendererHandle } from './gpu/renderer';
+import {
+  createRenderer,
+  type ApproachPhenomenon,
+  type FrameSnapshot,
+  type RendererHandle,
+} from './gpu/renderer';
+import { pickGalaxyNode } from './render/galaxy-pick';
 import { createPrecisionProbe } from './frame/precision-probe';
 import { formatAddress, parseAddress, sameAddress, type Address } from './frame/address';
 import { mountHud, showFatal, type CompassEntry } from './ui/hud';
@@ -27,11 +33,14 @@ import {
   classifyIntergalactic,
   classifyNode,
   galaxyCentreOffsetV2,
+  galaxyDiscBasis,
   galaxyRecipe,
   generateGalaxyV2,
+  isSmbhAddress,
   isV2Address,
   objectPositionV2,
   queryLocalField,
+  rotateGalacticPosition,
   slewAngles,
   startFlight,
   stepFlight,
@@ -40,6 +49,7 @@ import {
   v2NodeName,
   v2ObjectName,
   v2ObjectOf,
+  wrapSpinTimeS,
   type FlightState,
   type GalaxyRecipe,
   type NodeKind,
@@ -485,14 +495,23 @@ function compassEntries(
       });
     }
 
-    const wanted: NodeKind[] = ['nebula', 'black-hole', 'supernova', 'megastructure'];
-    const found = new Set<NodeKind>();
-    for (let i = 1; i < galaxy.stars.length && found.size < wanted.length; i += 1) {
+    const wanted: NodeKind[] = [
+      'nebula',
+      'black-hole',
+      'supernova',
+      'megastructure',
+      'rogue-star',
+      'rogue-planet',
+    ];
+    const found = new Set<string>();
+    for (let i = 1; i < galaxy.stars.length && found.size < wanted.length + 1; i += 1) {
       const star = galaxy.stars[i]!;
       if (sameAddress(star.address, address)) continue;
       const kind = classifyNode(state.seed, star.address);
-      if (kind === 'star-system' || found.has(kind)) continue;
-      found.add(kind);
+      if (kind === 'star-system') continue;
+      const slotKey = isSmbhAddress(star.address) ? 'smbh' : kind;
+      if (found.has(slotKey)) continue;
+      found.add(slotKey);
       const offset = {
         x: star.x - origin.x,
         y: star.y - origin.y,
@@ -503,7 +522,7 @@ function compassEntries(
         label: v2NodeName(state.seed, star.address, kind),
         distanceM: Math.hypot(offset.x, offset.y, offset.z),
         offset,
-        note: kind,
+        note: slotKey === 'smbh' ? 'galactic core' : kind,
       });
     }
   } else {
@@ -731,10 +750,14 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
       title: d.description,
     }));
 
+    let syncNearbyPhenomena:
+      | ((forced?: ApproachPhenomenon | null, forcedAddress?: Address | null) => void)
+      | null = null;
+
     const interruptActiveFlight = (): boolean => {
       if (!activeFlight) return false;
       const running = activeFlight;
-      renderer?.setApproachTarget?.(null);
+      syncNearbyPhenomena?.(null, null);
       cancelActiveFlightLoop();
       hud.setFlight(null);
 
@@ -825,10 +848,22 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
         } else {
           const star = currentGalaxy.stars.find((s) => sameAddress(s.address, address));
           if (star) {
+            const recipeNow = v2IsGalaxy ? galaxyRecipe(state.seed, currentObj) : null;
+            const spinTimeNow = recipeNow ? wrapSpinTimeS(clockSeconds(state, Date.now())) : 0;
+            const pos =
+              recipeNow && spinTimeNow !== 0
+                ? rotateGalacticPosition(
+                    star,
+                    currentGalaxy.centre,
+                    galaxyDiscBasis(recipeNow.orientation).normal,
+                    currentGalaxy.radius,
+                    spinTimeNow,
+                  )
+                : star;
             targetRoot = {
-              x: renderOrigin.x + star.x,
-              y: renderOrigin.y + star.y,
-              z: renderOrigin.z + star.z,
+              x: renderOrigin.x + pos.x,
+              y: renderOrigin.y + pos.y,
+              z: renderOrigin.z + pos.z,
             };
           }
         }
@@ -855,7 +890,6 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
       }
 
       cancelActiveFlightLoop();
-      renderer?.setApproachTarget?.(null);
       const simScale = FLIGHT_SIM_SECONDS_PER_REAL_SECOND;
       const arrivalCam = arrivalCamera(state.seed, address);
       const endDistM = Math.max(1, orbitDistance(arrivalCam));
@@ -865,18 +899,17 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
         y: renderOrigin.y + currentNodeOffset.y,
         z: renderOrigin.z + currentNodeOffset.z,
       };
-      renderer?.setApproachTarget?.(
-        targetDesc
-          ? {
-              desc: targetDesc,
-              offsetM: {
-                x: targetRoot.x - flightOrigin.x,
-                y: targetRoot.y - flightOrigin.y,
-                z: targetRoot.z - flightOrigin.z,
-              },
-            }
-          : null,
-      );
+      const forcedApproach: ApproachPhenomenon | null = targetDesc
+        ? {
+            desc: targetDesc,
+            offsetM: {
+              x: targetRoot.x - flightOrigin.x,
+              y: targetRoot.y - flightOrigin.y,
+              z: targetRoot.z - flightOrigin.z,
+            },
+          }
+        : null;
+      syncNearbyPhenomena?.(forcedApproach, address);
 
       const tx = initialFlight.targetRootPos.x - initialFlight.startRootPos.x;
       const ty = initialFlight.targetRootPos.y - initialFlight.startRootPos.y;
@@ -939,6 +972,7 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
         state.camera.y = nextFlight.currentRootPos.y - activeFlight.originRootPos.y;
         state.camera.z = nextFlight.currentRootPos.z - activeFlight.originRootPos.z;
         hud.setCamera(state.camera);
+        syncNearbyPhenomena?.(forcedApproach, address);
         const remToOrbitM = Math.max(0, nextFlight.remainingM - endDistM);
         hud.setFlight(`${currentDrive.label} · ${describeDistanceM(remToOrbitM)} left`);
 
@@ -1065,6 +1099,105 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
       : null;
     currentGalaxy = galaxy;
 
+    // Resolve the camera's node offset inside the active galaxy so background stars, nearby
+    // flyby phenomena, and screen-space node picking all agree on true coordinates.
+    let nodeOffsetM = { x: 0, y: 0, z: 0 };
+    if (
+      v2Mode &&
+      v2Obj &&
+      !sameAddress(state.address, v2Obj) &&
+      !sameAddress(state.address, V2_SOL_ADDRESS) &&
+      galaxy
+    ) {
+      const curStar = galaxy.stars.find((s) => sameAddress(s.address, state.address));
+      if (curStar) {
+        nodeOffsetM = { x: curStar.x, y: curStar.y, z: curStar.z };
+      }
+    }
+
+    // Index non-star phenomena in this galaxy so objects along any flight path materialize and
+    // grow naturally as we fly past them.
+    interface IndexedPhenomenon {
+      readonly address: Address;
+      readonly kind: NodeKind;
+      readonly x: number;
+      readonly y: number;
+      readonly z: number;
+      desc?: V2PhenomenonDescriptor | null;
+    }
+    const galaxyPhenomena: IndexedPhenomenon[] = [];
+    if (v2Mode && galaxy) {
+      for (let i = 1; i < galaxy.stars.length; i += 1) {
+        const star = galaxy.stars[i]!;
+        if (sameAddress(star.address, state.address)) continue;
+        const kind = classifyNode(state.seed, star.address);
+        if (kind === 'star-system') continue;
+        galaxyPhenomena.push({ address: star.address, kind, x: star.x, y: star.y, z: star.z });
+      }
+    }
+
+    syncNearbyPhenomena = (
+      forced: ApproachPhenomenon | null = null,
+      forcedAddress: Address | null = null,
+    ): void => {
+      const activeRenderer = renderer;
+      if (!activeRenderer?.setNearbyPhenomena) return;
+      if (!v2Mode || !galaxy || galaxyPhenomena.length === 0) {
+        activeRenderer.setNearbyPhenomena(forced ? [forced] : []);
+        return;
+      }
+
+      const eyeX = nodeOffsetM.x + state.camera.x;
+      const eyeY = nodeOffsetM.y + state.camera.y;
+      const eyeZ = nodeOffsetM.z + state.camera.z;
+      const spinTimeS = v2Recipe ? wrapSpinTimeS(clockSeconds(state, Date.now())) : 0;
+      const discNormal = v2Recipe ? galaxyDiscBasis(v2Recipe.orientation).normal : null;
+      const maxFlybyM = 800 * LY_M;
+
+      const candidates: Array<{ item: IndexedPhenomenon; distSq: number; rx: number; ry: number; rz: number }> = [];
+      for (let i = 0; i < galaxyPhenomena.length; i += 1) {
+        const entry = galaxyPhenomena[i]!;
+        if (forcedAddress && sameAddress(entry.address, forcedAddress)) continue;
+        const pos =
+          v2Recipe && discNormal && spinTimeS !== 0
+            ? rotateGalacticPosition(entry, galaxy.centre, discNormal, galaxy.radius, spinTimeS)
+            : entry;
+        const dx = pos.x - eyeX;
+        const dy = pos.y - eyeY;
+        const dz = pos.z - eyeZ;
+        if (Math.abs(dx) > maxFlybyM || Math.abs(dy) > maxFlybyM || Math.abs(dz) > maxFlybyM) {
+          continue;
+        }
+        const distSq = dx * dx + dy * dy + dz * dz;
+        if (distSq <= maxFlybyM * maxFlybyM) {
+          candidates.push({ item: entry, distSq, rx: pos.x, ry: pos.y, rz: pos.z });
+        }
+      }
+      candidates.sort((a, b) => a.distSq - b.distSq);
+
+      const out: ApproachPhenomenon[] = [];
+      if (forced) out.push(forced);
+      const maxExtra = 5;
+      for (let i = 0; i < candidates.length && out.length < maxExtra + (forced ? 1 : 0); i += 1) {
+        const c = candidates[i]!;
+        if (c.item.desc === undefined) {
+          c.item.desc = resolveV2Phenomenon(state.seed, c.item.address);
+        }
+        const desc = c.item.desc;
+        if (!desc) continue;
+        if (Math.sqrt(c.distSq) >= desc.radiusM * 600) continue;
+        out.push({
+          desc,
+          offsetM: {
+            x: c.rx - nodeOffsetM.x,
+            y: c.ry - nodeOffsetM.y,
+            z: c.rz - nodeOffsetM.z,
+          },
+        });
+      }
+      activeRenderer.setNearbyPhenomena(out);
+    };
+
     // A camera at the origin is inside the star. When the URL did not name one, the scene picks a
     // framing that shows what is there and writes it back to the URL. The precision probe is
     // exempt: its camera is part of the negative control and must stay exactly as the link set it.
@@ -1116,6 +1249,7 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
       galaxyAddress: !v2Mode && galaxy ? galaxyAddressOf(state.address) : null,
       v2GalaxyAddress: v2Obj,
       v2GalaxyRecipe: v2Recipe,
+      nodeOffsetM,
       phenomenon,
       galaxyTier: GALAXY_TIER,
       precision: probe,
@@ -1200,6 +1334,7 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
       throw new Error('App was superseded while creating the renderer.');
     }
     renderer = created;
+    syncNearbyPhenomena?.(null, null);
 
     if (urlForState(state, location.pathname) !== location.pathname + location.search) {
       persist();
@@ -1237,6 +1372,7 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
           onChange: () => {
             if (created.isMaskActive()) created.interruptMask();
             hud.setCamera(state.camera);
+            syncNearbyPhenomena?.(null, null);
           },
           onCommit: persist,
           onZoomEdge: (edge) => hud.notice(edge === 'max' ? 'max zoom' : 'min zoom'),
@@ -1307,34 +1443,57 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
       const y = (event.clientY - rect.top) * dpr;
 
       let best: { text: string; distance: number } | null = null;
-      const v2Hits = created.v2FieldHits();
-      if (v2Hits.length > 0) {
-        for (const hit of v2Hits) {
-          const dx = hit.screenX - x;
-          const dy = hit.screenY - y;
-          const distance = Math.hypot(dx, dy);
-          if (distance > hit.radiusPx) continue;
-          const norm = distance / hit.radiusPx;
-          if (!best || norm < best.distance) {
-            best = {
-              text: `${hit.name} · ${hit.subtitle} · click to travel`,
-              distance: norm,
-            };
-          }
-        }
-        canvas.style.cursor = best ? 'pointer' : '';
+      const nodeHit =
+        v2Mode && galaxy
+          ? pickGalaxyNode(
+              galaxy,
+              state.seed,
+              v2Recipe,
+              state.camera,
+              canvas.width,
+              canvas.height,
+              x,
+              y,
+              v2Recipe ? wrapSpinTimeS(clockSeconds(state, Date.now())) : 0,
+              nodeOffsetM,
+            )
+          : null;
+      if (nodeHit) {
+        best = {
+          text: `${nodeHit.name} · ${nodeHit.subtitle} · click to travel`,
+          distance: 0,
+        };
+        canvas.style.cursor = 'pointer';
       } else {
-        canvas.style.cursor = '';
-        for (const hit of created.fieldHits()) {
-          // Only a smudge is named. A point-tier galaxy is deliberately a star, and labelling it would
-          // answer the ambiguity ADR-0022's point tier exists to create.
-          if (!hit.interactive) continue;
-          const dx = hit.screenX - x;
-          const dy = hit.screenY - y;
-          const distance = Math.hypot(dx, dy);
-          if (distance > hit.radiusPx) continue;
-          if (!best || distance / hit.radiusPx < best.distance) {
-            best = { text: fieldLabel(hit.address), distance: distance / hit.radiusPx };
+        const v2Hits = created.v2FieldHits();
+        if (v2Hits.length > 0) {
+          for (const hit of v2Hits) {
+            const dx = hit.screenX - x;
+            const dy = hit.screenY - y;
+            const distance = Math.hypot(dx, dy);
+            if (distance > hit.radiusPx) continue;
+            const norm = distance / hit.radiusPx;
+            if (!best || norm < best.distance) {
+              best = {
+                text: `${hit.name} · ${hit.subtitle} · click to travel`,
+                distance: norm,
+              };
+            }
+          }
+          canvas.style.cursor = best ? 'pointer' : '';
+        } else {
+          canvas.style.cursor = '';
+          for (const hit of created.fieldHits()) {
+            // Only a smudge is named. A point-tier galaxy is deliberately a star, and labelling it would
+            // answer the ambiguity ADR-0022's point tier exists to create.
+            if (!hit.interactive) continue;
+            const dx = hit.screenX - x;
+            const dy = hit.screenY - y;
+            const distance = Math.hypot(dx, dy);
+            if (distance > hit.radiusPx) continue;
+            if (!best || distance / hit.radiusPx < best.distance) {
+              best = { text: fieldLabel(hit.address), distance: distance / hit.radiusPx };
+            }
           }
         }
       }
@@ -1362,12 +1521,34 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
       clickTracking = false;
       if (Math.hypot(event.clientX - clickDownX, event.clientY - clickDownY) >= 5) return;
 
-      const v2Hits = created.v2FieldHits();
-      if (v2Hits.length === 0) return;
       const dpr = renderPixelRatio();
       const rect = canvas.getBoundingClientRect();
       const x = (event.clientX - rect.left) * dpr;
       const y = (event.clientY - rect.top) * dpr;
+
+      const nodeHit =
+        v2Mode && galaxy
+          ? pickGalaxyNode(
+              galaxy,
+              state.seed,
+              v2Recipe,
+              state.camera,
+              canvas.width,
+              canvas.height,
+              x,
+              y,
+              v2Recipe ? wrapSpinTimeS(clockSeconds(state, Date.now())) : 0,
+              nodeOffsetM,
+            )
+          : null;
+      if (nodeHit) {
+        hud.setFieldLabel(null);
+        engageTravel(nodeHit.address);
+        return;
+      }
+
+      const v2Hits = created.v2FieldHits();
+      if (v2Hits.length === 0) return;
 
       let chosen: Address | null = null;
       let bestNorm = Infinity;
@@ -1403,7 +1584,7 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
     return {
       dispose() {
         cancelActiveFlightLoop();
-        created.setApproachTarget?.(null);
+        created.setNearbyPhenomena?.([]);
         window.removeEventListener('keydown', onKey);
         window.removeEventListener('ugb:device-lost', onDeviceLost);
         window.removeEventListener('popstate', onPopState);
