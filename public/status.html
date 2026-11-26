@@ -89,7 +89,7 @@
   <body>
     <main>
       <h1>Cairn <span>build status</span></h1>
-      <p class="meta">Updated 2026-11-26 · update 14 · branch <code>agent/antigravity-v2-skeleton</code> · 448 tests passing · see also <code>docs/issues/status.md</code></p>
+      <p class="meta">Updated 2026-11-26 · update 17 · branch <code>agent/antigravity-v2-skeleton</code> · 480 tests passing · see also <code>docs/issues/status.md</code></p>
       <p class="lede">
         <strong>The target, in one sentence:</strong> one seamless, infinite WebGPU universe where
         accurate real-world astronomy around Sol and the Local Group coexists alongside hand-authored
@@ -97,12 +97,10 @@
         directly addressable, persistent, and visitable under honest scales and drive physics.
       </p>
       <p class="lede">
-        <strong>Current state (2026-11-26):</strong> The v2 spatial grid, hybrid galaxy body +
-        60k-star pipeline, star-forming nebula interiors, Phase 1 render/picking optimizations, and
-        diagnostics bundle system are live and verified. <strong>ADR-0025</strong> locks in the
-        framework-first architecture for real-world catalogs, unified multi-canon
-        <code>CosmicRegion</code>s, and zero-regret self-hosted persistence before the Phase 2
-        visual passes begin.
+        <strong>Current state (2026-11-26):</strong> Phase 1 (catalogs, SQLite/IndexedDB world store,
+        regions/territories/networks, Time Speed) and Phase 2A–2C (3D volumetric Milky Way,
+        <code>128³</code> LUT nebulae, lensed black holes, and full 3D Keplerian Sol with moons,
+        rings, dwarf planets, belts, Trojans, comets, and focus zoom) are live and verified on WebGPU.
       </p>
 
       <h2>Right now</h2>
@@ -218,8 +216,13 @@
           </tr>
           <tr>
             <td>P2C-Sol</td>
-            <td class="task">Solar System depth: 3D orbits, moons, focus zoom &amp; belts<em>Non-coplanar inclined/eccentric Keplerian orbits, planetary moons, selecting &amp; zooming into individual planets/moons, Main Asteroid Belt, Kuiper Belt, planetary rings, dwarf planets, and comets/Trojans.</em></td>
-            <td class="status s-now">Next up</td>
+            <td class="task">Solar System depth, visitable belts &amp; continuous approach<em>Closed-form 3D Keplerian orbits (<code>r^0.46</code> vs <code>1:1 Orbits</code>), 22 real Sol moons + procedural moons, planet/moon/belt focus &amp; visitable 3D asteroid clusters, shadowed rings, 5 dwarf planets, 3 comets, enlarged host star dominance, and flicker-free continuous approach &amp; rebase.</em></td>
+            <td class="status s-done">Done · Neon</td>
+          </tr>
+          <tr>
+            <td>P3A-Sol</td>
+            <td class="task">Phase 3A: Solar System elements visual fidelity<em>Photorealistic planets, moons, asteroids, comets, rings, Rayleigh/Mie atmospheres &amp; cloud layers, compute-baked cubemaps / optional real Sol PBR maps, faceted 3D asteroid/comet nuclei &amp; tails, and star granulation/corona/prominences.</em></td>
+            <td class="status s-next">Next</td>
           </tr>
           <tr>
             <td>P3-Data</td>
