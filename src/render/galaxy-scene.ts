@@ -35,7 +35,6 @@ import {
   LOCAL_RADIUS_M,
   toDiscFrame,
   type Galaxy,
-  type GalaxyStar,
   type GalaxyTier,
 } from '../universe/galaxy';
 
@@ -499,15 +498,31 @@ export function writeGalaxyFrame(
   );
 
   let write = 0;
+  const invScaleM = 1 / scaleM;
+  const invFocalPx = 1 / focalPx;
+  const heightScale = viewportHeightPx / 1080;
+  const camX = camera.x;
+  const camY = camera.y;
+  const camZ = camera.z;
+  const fwdX = basis.forward.x;
+  const fwdY = basis.forward.y;
+  const fwdZ = basis.forward.z;
+
   // Home is the frame origin, so its camera-relative position is the negated camera. Hoisted:
   // every star measures its angular separation from this one point.
-  const homeRel = { x: -camera.x / scaleM, y: -camera.y / scaleM, z: -camera.z / scaleM };
-  const homeDistance = Math.hypot(homeRel.x, homeRel.y, homeRel.z);
+  const homeRelX = -camX * invScaleM;
+  const homeRelY = -camY * invScaleM;
+  const homeRelZ = -camZ * invScaleM;
+  const homeDistance = Math.sqrt(homeRelX * homeRelX + homeRelY * homeRelY + homeRelZ * homeRelZ);
   // The gap only exists once the fields share a frame; at resolve 0 the galaxy is a band behind
   // the orrery and carving a hole in it would be a change to Layer 2's frame for no reason. It
   // follows `resolve` rather than `lod` so the home star stays findable in the deep field, where
   // `lod` has fallen but the field is at its most resolved.
   const homeGapPx = HOME_GAP_PX * resolve;
+  const doHomeGap = homeGapPx > 0 && homeDistance > 0;
+  const homeGapInnerPx = homeGapPx * HOME_GAP_INNER;
+  const invHomeGapSpan = homeGapPx > homeGapInnerPx ? 1 / (homeGapPx - homeGapInnerPx) : 0;
+  const homeGapScale = focalPx / Math.max(homeDistance, 1e-12);
 
   // Balance apparent surface brightness across galaxies whose centres sit at slightly different
   // distances from the camera. The reference framing distance is `2.6 R` **of this galaxy**, so a
@@ -515,11 +530,10 @@ export function writeGalaxyFrame(
   // old global radius would drive a small galaxy's exposure to its ceiling and a large one's to
   // its floor for no visual reason. Blended in by `legibility.lod` so Layer 2 / boot-frame
   // `exposure` stays exactly 1.0.
-  const centreDistance = Math.hypot(
-    galaxy.centre.x - camera.x,
-    galaxy.centre.y - camera.y,
-    galaxy.centre.z - camera.z,
-  );
+  const cdx = galaxy.centre.x - camX;
+  const cdy = galaxy.centre.y - camY;
+  const cdz = galaxy.centre.z - camZ;
+  const centreDistance = Math.sqrt(cdx * cdx + cdy * cdy + cdz * cdz);
   const distRatio = centreDistance / (2.6 * galaxy.radius);
   const rawExposure = Math.min(1.55, Math.max(0.80, Math.pow(Math.max(distRatio, 0.35), -0.40)));
   // Exposure stays on `lod`, deliberately. It normalises apparent surface brightness *between
@@ -537,76 +551,82 @@ export function writeGalaxyFrame(
   // for: once the sprite is tight the extra dimming would be unmotivated.
   const discBootLift = 1 - 0.12 * (1 - resolve);
 
-  const pack = (star: GalaxyStar, fieldReveal = 1, emissionScale = 1): void => {
-    // The system's own star is the identity impostor: the orrery's glare quad keeps a minimum
-    // pixel footprint and stays on screen through the handoff. Drawing it here as well would
-    // double-expose the one point the viewer is supposed to find.
-    if (star.home) return;
+  const minPx = galaxyFootprintMinPx(resolve);
+  const spanPx = galaxyFootprintMaxPx(resolve) - minPx;
+  const invRevealWidth = revealWidth > 0 ? 1 / revealWidth : 0;
+  const stars = galaxy.stars;
+  const starLen = stars.length;
 
-    const x = (star.x - camera.x) / scaleM;
-    const y = (star.y - camera.y) / scaleM;
-    const z = (star.z - camera.z) / scaleM;
-    const distance = Math.hypot(x, y, z);
+  const packRange = (
+    start: number,
+    end: number,
+    fieldReveal: number,
+    emissionScale: number,
+    checkMax: boolean,
+  ): void => {
+    const limit = end < starLen ? end : starLen;
+    for (let index = start; index < limit; index += 1) {
+      if (checkMax && write >= GALAXY_MAX_INSTANCES) break;
+      const star = stars[index]!;
+      if (star.home) continue;
 
-    // `size` runs 0.55..1.65 in the generator; map it to a footprint that blends from the boot
-    // sprite to the resolved one as `resolve` rises, then scale with the viewport so the same
-    // fraction of the frame is covered at any height. `sizeBias` nudges the whole field one notch
-    // larger once the field resolves, which keeps the arms continuous without flattening the
-    // spread that makes one star distinguishable from the next.
-    const sizeFraction = clamp01((star.size - 0.55) / 1.1);
-    const adjustedSize = clamp01(sizeFraction + sizeBias);
-    const minPx = galaxyFootprintMinPx(resolve);
-    const maxPx = galaxyFootprintMaxPx(resolve);
-    const footprintPx = (minPx + (maxPx - minPx) * adjustedSize) * (viewportHeightPx / 1080);
-    // A world-space radius that projects to the footprint. Never zero: the quad would vanish.
-    const radius = Math.max((footprintPx * distance) / focalPx, 1e-12);
+      const x = (star.x - camX) * invScaleM;
+      const y = (star.y - camY) * invScaleM;
+      const z = (star.z - camZ) * invScaleM;
+      const distance = Math.sqrt(x * x + y * y + z * z);
 
-    let reveal = smoothstep(threshold, threshold + revealWidth, star.brightness) * fieldReveal;
+      let adjustedSize = (star.size - 0.55) / 1.1;
+      if (adjustedSize < 0) adjustedSize = 0;
+      else if (adjustedSize > 1) adjustedSize = 1;
+      adjustedSize += sizeBias;
+      if (adjustedSize > 1) adjustedSize = 1;
 
-    // Clear a ring around the home star. At galaxy distance the disc's own 100 ly exclusion
-    // sphere projects to under a pixel, so without this the nearest impostors sit directly on
-    // the star and the field's 0.99 luminance ties with its 0.56. The cue the gate asked for is
-    // empty space: one point with a gap the eye can find.
-    if (homeGapPx > 0 && homeDistance > 0) {
-      const separation = {
-        x: homeRel.x - x,
-        y: homeRel.y - y,
-        z: homeRel.z - z,
-      };
-      const along =
-        separation.x * basis.forward.x +
-        separation.y * basis.forward.y +
-        separation.z * basis.forward.z;
-      const perpendicular = Math.hypot(
-        separation.x - along * basis.forward.x,
-        separation.y - along * basis.forward.y,
-        separation.z - along * basis.forward.z,
-      );
-      const gapPx = (perpendicular * focalPx) / Math.max(homeDistance, 1e-12);
-      reveal *= smoothstep(homeGapPx * HOME_GAP_INNER, homeGapPx, gapPx);
+      const footprintPx = (minPx + spanPx * adjustedSize) * heightScale;
+      const rad = footprintPx * distance * invFocalPx;
+      const radius = rad > 1e-12 ? rad : 1e-12;
+
+      let reveal = fieldReveal;
+      if (invRevealWidth > 0) {
+        let rt = (star.brightness - threshold) * invRevealWidth;
+        if (rt < 0) rt = 0;
+        else if (rt > 1) rt = 1;
+        reveal *= rt * rt * (3 - 2 * rt);
+      } else if (star.brightness <= threshold) {
+        reveal = 0;
+      }
+
+      if (doHomeGap) {
+        const sx = homeRelX - x;
+        const sy = homeRelY - y;
+        const sz = homeRelZ - z;
+        const along = sx * fwdX + sy * fwdY + sz * fwdZ;
+        const px = sx - along * fwdX;
+        const py = sy - along * fwdY;
+        const pz = sz - along * fwdZ;
+        const gapPx = Math.sqrt(px * px + py * py + pz * pz) * homeGapScale;
+        if (gapPx <= homeGapInnerPx) {
+          reveal = 0;
+        } else if (gapPx < homeGapPx) {
+          const gt = (gapPx - homeGapInnerPx) * invHomeGapSpan;
+          reveal *= gt * gt * (3 - 2 * gt);
+        }
+      }
+
+      let bright = star.brightness;
+      if (bright < 0) bright = 0;
+      else if (bright > 1) bright = 1;
+      const amplitude = bright * emissionScale;
+      const base = write * GALAXY_INSTANCE_FLOATS;
+      out[base + 0] = x;
+      out[base + 1] = y;
+      out[base + 2] = z;
+      out[base + 3] = radius;
+      out[base + 4] = star.color[0] * amplitude;
+      out[base + 5] = star.color[1] * amplitude;
+      out[base + 6] = star.color[2] * amplitude;
+      out[base + 7] = reveal;
+      write += 1;
     }
-
-    // The star's *emission amplitude* is its brightness, folded into the RGB and uploaded here.
-    // This is the fix for the clipped nucleus: `fs_star` multiplies the colour by
-    // `color.a * gain`, and `color.a` is the reveal, which is 1.0 for every star once the
-    // crossfade completes. So before this, a brightness-0.02 nucleus star and a brightness-1 arm
-    // star emitted the *same* light: 289 impostors stacking at the disc centre summed to 12.8 on
-    // an 8-bit target and clipped into a flat 109 px white plateau, and the disc read as a field
-    // of identical dots. Scaling the colour by brightness (a uniform scale, so the hue is exactly
-    // preserved) makes `brightness` the luminosity it was always meant to be.
-    const amplitude = clamp01(star.brightness) * emissionScale;
-    const base = write * GALAXY_INSTANCE_FLOATS;
-    out[base + 0] = x;
-    out[base + 1] = y;
-    out[base + 2] = z;
-    out[base + 3] = radius;
-    out[base + 4] = star.color[0] * amplitude;
-    out[base + 5] = star.color[1] * amplitude;
-    out[base + 6] = star.color[2] * amplitude;
-    // The global gain stays in the uniform; this is the per-star reveal times the field's own
-    // convergence (the local field fades as it collapses into the home star).
-    out[base + 7] = reveal;
-    write += 1;
   };
 
   // Home is index 0; each field is a prefix of its own stream. The **layout** is the tier the
@@ -616,17 +636,10 @@ export function writeGalaxyFrame(
   const localEnd = 1 + Math.min(counts.local, layout.local);
   const discStart = 1 + layout.local;
   const discEnd = discStart + Math.min(counts.disc, layout.disc);
-  for (let index = 1; index < localEnd && index < galaxy.stars.length; index += 1) {
-    pack(galaxy.stars[index]!, localConvergence);
-  }
-  for (let index = discStart; index < discEnd && index < galaxy.stars.length; index += 1) {
-    pack(galaxy.stars[index]!, 1, discBootLift);
-  }
+  packRange(1, localEnd, localConvergence, 1, false);
+  packRange(discStart, discEnd, 1, discBootLift, false);
   const extraStart = 1 + layout.local + layout.disc;
-  for (let index = extraStart; index < galaxy.stars.length; index += 1) {
-    if (write >= GALAXY_MAX_INSTANCES) break;
-    pack(galaxy.stars[index]!, 1, discBootLift);
-  }
+  packRange(extraStart, starLen, 1, discBootLift, true);
 
   return {
     instances: out,

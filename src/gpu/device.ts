@@ -12,6 +12,7 @@ export interface GpuContext {
   info: GPUAdapterInfo | null;
   /** Random id for this device, so a dev-loop check can prove it was reused. */
   deviceId: string;
+  readonly hasTimestampQuery: boolean;
 }
 
 interface DeviceHotData {
@@ -59,7 +60,22 @@ async function acquireGpu(): Promise<GpuContext> {
     throw new Error('No WebGPU adapter was found for this GPU.');
   }
 
-  const device = await adapter.requestDevice({ label: 'ugb-device' });
+  const wantsTimestampQuery = adapter.features.has('timestamp-query');
+  let hasTimestampQuery = wantsTimestampQuery;
+  let device: GPUDevice;
+  if (wantsTimestampQuery) {
+    try {
+      device = await adapter.requestDevice({
+        label: 'ugb-device',
+        requiredFeatures: ['timestamp-query'],
+      });
+    } catch {
+      hasTimestampQuery = false;
+      device = await adapter.requestDevice({ label: 'ugb-device' });
+    }
+  } else {
+    device = await adapter.requestDevice({ label: 'ugb-device' });
+  }
 
   device.addEventListener('uncapturederror', (event) => {
     const gpuError = (event as GPUUncapturedErrorEvent).error;
@@ -79,6 +95,7 @@ async function acquireGpu(): Promise<GpuContext> {
     device,
     info,
     deviceId: newId(),
+    hasTimestampQuery,
   };
 }
 

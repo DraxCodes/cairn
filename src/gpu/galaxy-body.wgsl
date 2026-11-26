@@ -82,6 +82,9 @@ fn vs_body(
 
 @fragment
 fn fs_body(in: BodyOut) -> @location(0) vec4f {
+  // Compute screen-space derivatives in uniform control flow before any discard or branch.
+  let px_scale = length(fwidth(in.uv));
+  let is_far = px_scale > 0.06;
   let r = length(in.uv);
   if (r > 1.35) {
     discard;
@@ -129,7 +132,16 @@ fn fs_body(in: BodyOut) -> @location(0) vec4f {
     let bar = bar_strength * exp(-dot(bar_uv, bar_uv) * 2.2) * smoothstep(0.55, 0.1, r);
 
     let theta = atan2(p_uv.y, p_uv.x);
-    let warp = (fbm(p_uv * 3.4, salt) - 0.5) * (0.65 + arm_noise * 2.1);
+    var warp_n = 0.5;
+    var gas_n = 0.5;
+    if (is_far) {
+      warp_n = fbm2(p_uv * 3.4, salt);
+      gas_n = fbm2(p_uv * 5.2, salt + 7.13);
+    } else {
+      warp_n = fbm(p_uv * 3.4, salt);
+      gas_n = fbm(p_uv * 5.2, salt + 7.13);
+    }
+    let warp = (warp_n - 0.5) * (0.65 + arm_noise * 2.1);
     let log_r = log(max(r, 0.045));
     let phase = theta * arms - log_r * pitch * arms + warp;
 
@@ -137,16 +149,20 @@ fn fs_body(in: BodyOut) -> @location(0) vec4f {
     let ridge = pow(0.5 + 0.5 * cos(phase), 1.65 / arm_spread);
     let base_disc = exp(-r * 2.45) * smoothstep(0.03, 0.22, r);
     let arm_env = smoothstep(0.10, 0.36, r) * exp(-r * 1.75);
-    let gas_fbm = 0.55 + 0.75 * fbm(p_uv * 5.2, salt + 7.13);
+    let gas_fbm = 0.55 + 0.75 * gas_n;
 
-    // Absorptive dark dust hugging the inner concave side of the arms.
-    let dust_phase = pow(0.5 + 0.5 * cos(phase + 0.65), 2.4);
-    let dust_fbm = fbm(p_uv * 8.4, salt + 19.4);
-    let dust_atten = 1.0 - clamp(dust_opacity * dust_phase * dust_fbm * smoothstep(0.12, 0.35, r) * 0.72, 0.0, 0.78);
+    var dust_atten = 1.0;
+    var hii = 0.0;
+    if (!is_far) {
+      // Absorptive dark dust hugging the inner concave side of the arms.
+      let dust_phase = pow(0.5 + 0.5 * cos(phase + 0.65), 2.4);
+      let dust_fbm = fbm(p_uv * 8.4, salt + 19.4);
+      dust_atten = 1.0 - clamp(dust_opacity * dust_phase * dust_fbm * smoothstep(0.12, 0.35, r) * 0.72, 0.0, 0.78);
 
-    // H-II star-forming knots along outer arms.
-    let hii_noise = smoothstep(0.62, 0.86, fbm(p_uv * 11.5, salt + 31.7));
-    let hii = hii_density * ridge * arm_env * hii_noise * 0.9;
+      // H-II star-forming knots along outer arms.
+      let hii_noise = smoothstep(0.62, 0.86, fbm(p_uv * 11.5, salt + 31.7));
+      hii = hii_density * ridge * arm_env * hii_noise * 0.9;
+    }
     let hii_col = vec3f(0.95, 0.22, 0.45);
 
     let disc_light = (base_disc * 0.42 + ridge * arm_env * gas_fbm * (0.45 + emission_opacity * 0.85)) * dust_atten;
@@ -164,8 +180,15 @@ fn fs_body(in: BodyOut) -> @location(0) vec4f {
     rgb = core_col * bulge + mid_col * disc;
   } else if (kind == 4) {
     // Irregular: asymmetric clumpy star-forming clouds
-    let n1 = fbm(p_uv * 3.6, salt);
-    let n2 = fbm(p_uv * 7.2 + vec2f(0.4, -0.3), salt + 11.2);
+    var n1 = 0.5;
+    var n2 = 0.5;
+    if (is_far) {
+      n1 = fbm2(p_uv * 3.6, salt);
+      n2 = fbm2(p_uv * 7.2 + vec2f(0.4, -0.3), salt + 11.2);
+    } else {
+      n1 = fbm(p_uv * 3.6, salt);
+      n2 = fbm(p_uv * 7.2 + vec2f(0.4, -0.3), salt + 11.2);
+    }
     let clump = smoothstep(0.34, 0.78, n1 * 0.65 + n2 * 0.35) * exp(-r * 1.85);
     let hii = smoothstep(0.65, 0.88, n2) * hii_density * exp(-r * 1.9);
     rgb = mix(core_col, arm_col, smoothstep(0.15, 0.75, r)) * clump * 1.3 + vec3f(0.95, 0.25, 0.48) * hii;

@@ -274,4 +274,50 @@ describe('v2-field-scene', () => {
     }
     expect(kinds).toEqual(new Set(['rogue-star', 'black-hole', 'megastructure']));
   });
+
+  it('produces identical buffers and hits across repeated calls with cached sky objects', () => {
+    const originRoot = objectPositionV2('ugb-0', V2_HOME_GALAXY_ADDRESS)!;
+    const recipe = galaxyRecipe('ugb-0', V2_HOME_GALAXY_ADDRESS);
+    const centre = galaxyCentreOffsetV2(recipe);
+    const sky = selectV2SkyObjects('ugb-0', V2_HOME_GALAXY_ADDRESS, originRoot);
+    const camera = orbitTo(0.4, -0.5, 2.6 * recipe.radiusM);
+
+    const outA = new Float32Array(V2_BODY_MAX_INSTANCES * BODY_INSTANCE_FLOATS);
+    const outB = new Float32Array(V2_BODY_MAX_INSTANCES * BODY_INSTANCE_FLOATS);
+
+    const frameA = writeV2BodyFrame(
+      outA,
+      'ugb-0',
+      V2_HOME_GALAXY_ADDRESS,
+      recipe,
+      centre,
+      0.55,
+      sky,
+      camera,
+      originRoot,
+      1,
+      1920,
+      1080,
+    );
+    const frameB = writeV2BodyFrame(
+      outB,
+      'ugb-0',
+      V2_HOME_GALAXY_ADDRESS,
+      recipe,
+      centre,
+      0.55,
+      sky,
+      camera,
+      originRoot,
+      1,
+      1920,
+      1080,
+    );
+
+    expect(frameB.count).toBe(frameA.count);
+    expect(frameB.hits).toEqual(frameA.hits);
+    expect(outB.subarray(0, frameB.count * BODY_INSTANCE_FLOATS)).toEqual(
+      outA.subarray(0, frameA.count * BODY_INSTANCE_FLOATS),
+    );
+  });
 });

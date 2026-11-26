@@ -21,7 +21,7 @@ import type {
 } from '../universe/galaxy';
 import type { StarSystem } from '../universe/system';
 import { displayOrbitRadius } from '../universe/system';
-import { cameraBasis, FOV_Y_RAD, projectPoint, type Vec3 } from '../render/camera';
+import { cameraBasis, FOV_Y_RAD, multiply, projectPoint, reverseZProjection, viewFromBasis, type Vec3 } from '../render/camera';
 import { buildSceneFrame, displayScaleM, type SceneFrame } from '../render/system-scene';
 import {
   GALAXY_INSTANCE_FLOATS,
@@ -63,6 +63,9 @@ import {
 } from '../render/v2-phenomenon-scene';
 import {
   GALAXY_MOTION_CONFIG,
+  LOCAL_CELL_SIZE_M,
+  SUPER_CELL_SIZE_M,
+  cellCoordsForPosition,
   galaxyDiscBasis,
   objectPositionV2,
   wrapSpinTimeS,
@@ -76,6 +79,7 @@ import {
   type MaskMethod,
 } from '../render/tier-mask';
 import { createOrbitRing, createSphere } from './mesh';
+import { createPerfTracker, type PerfSnapshot, type PerfTracker } from '../render/perf-metrics';
 
 export interface RenderStats {
   fps: number;
@@ -107,6 +111,8 @@ export interface TravelMaskOptions {
 export interface RendererOptions {
   device: GPUDevice;
   deviceId?: string;
+  hasTimestampQuery?: boolean;
+  perfTracker?: PerfTracker;
   context: GPUCanvasContext;
   format: GPUTextureFormat;
   canvas: HTMLCanvasElement;
@@ -178,6 +184,8 @@ export interface RendererHandle {
   fieldReport(): FieldReport | null;
   /** Render one deterministic frame offscreen and read it back. Used as capture evidence. */
   sampleFrame(): Promise<RenderSample>;
+  /** Render the current scene offscreen and read back tightly-packed RGBA8 pixels. */
+  captureFramePixels(maxWidth?: number): Promise<{ width: number; height: number; rgba: Uint8ClampedArray }>;
   /** Render one clean static frame into an offscreen texture for a departure snapshot. */
   captureSnapshot(): FrameSnapshot | null;
   /** Clamp an active tier mask immediately to the settled static destination. */
@@ -186,6 +194,8 @@ export interface RendererHandle {
   isMaskActive(): boolean;
   /** Debug only: stall the next N frames so the watchdog's tier drop can be observed. */
   forceSlowFrames(frames: number): void;
+  perfStats(): PerfSnapshot;
+  resetPerf(): void;
   setPhenomenonOpacity?(opacity: number): void;
   setApproachTarget?(target: ApproachPhenomenon | null): void;
   setNearbyPhenomena?(targets: readonly ApproachPhenomenon[]): void;
@@ -218,6 +228,7 @@ const MASK_BYTES = MASK_FLOATS * 4;
 /** Per planet: centre+radius, colour+atmosphere, tilt+spin+seed+class, detail. */
 const INSTANCE_FLOATS = 16;
 const MAX_PLANETS = 16;
+const NEAR_UNITS = 0.002;
 const DEPTH_FORMAT: GPUTextureFormat = 'depth32float';
 /** Straight alpha for the two system passes the crossfade fades out. */
 const ALPHA_BLEND: GPUBlendState = {
@@ -541,10 +552,14 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
   );
 
   let depth: GPUTexture | null = null;
+  let depthViewCached: GPUTextureView | null = null;
   let galaxyHdr: GPUTexture | null = null;
+  let galaxyHdrViewCached: GPUTextureView | null = null;
   let galaxyHdrBindGroup: GPUBindGroup | null = null;
   let maskSceneTex: GPUTexture | null = null;
+  let maskSceneViewCached: GPUTextureView | null = null;
   let maskHdrTex: GPUTexture | null = null;
+  let maskHdrViewCached: GPUTextureView | null = null;
   let fallbackDepartTex: GPUTexture | null = null;
   let maskCompositeBindGroup: GPUBindGroup | null = null;
   let maskCompositeDepartRef: GPUTexture | null = null;
@@ -588,6 +603,8 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
   let phenomenonOpacity = options.phenomenonOpacity ?? 1;
   let nearbyPhenomena: readonly ApproachPhenomenon[] = [];
   const phenomDrawBindGroups: GPUBindGroup[] = [];
+  const phenomVisibleScratch: Array<{ target: ApproachPhenomenon; dist: number; opacity: number }> = [];
+  const phenomDrawListScratch: Array<{ bindGroup: GPUBindGroup; dist: number }> = [];
   /** The selection and its samples, kept across an orbit: only the packing depends on yaw/pitch. */
   let lastFieldSelection: FieldSelection | null = null;
   let lastFieldSamples: readonly FieldInstance[] = [];
@@ -596,6 +613,51 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
   let lastFrameAt = 0;
   let frameMsEma = 0;
   let longFrameCount = 0;
+
+  const perf = options.perfTracker ?? createPerfTracker();
+  const timestampSupported = Boolean(options.hasTimestampQuery && device.features.has('timestamp-query'));
+  perf.setGpuTimestampSupported(timestampSupported);
+
+  let timestampQuerySet: GPUQuerySet | null = null;
+  let timestampResolveBuffer: GPUBuffer | null = null;
+  const timestampReadbackSlots: Array<{ buffer: GPUBuffer; state: 'idle' | 'pending' }> = [];
+  if (timestampSupported) {
+    try {
+      timestampQuerySet = device.createQuerySet({
+        label: 'perf timestamp query set',
+        type: 'timestamp',
+        count: 4,
+      });
+      timestampResolveBuffer = device.createBuffer({
+        label: 'perf timestamp resolve',
+        size: 4 * 8,
+        usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC,
+      });
+      for (let i = 0; i < 2; i += 1) {
+        timestampReadbackSlots.push({
+          buffer: device.createBuffer({
+            label: `perf timestamp readback ${i}`,
+            size: 4 * 8,
+            usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+          }),
+          state: 'idle',
+        });
+      }
+    } catch {
+      timestampQuerySet?.destroy();
+      timestampResolveBuffer?.destroy();
+      for (const slot of timestampReadbackSlots) slot.buffer.destroy();
+      timestampQuerySet = null;
+      timestampResolveBuffer = null;
+      timestampReadbackSlots.length = 0;
+      perf.setGpuTimestampSupported(false);
+    }
+  }
+
+  let frameGalaxyRepacked = false;
+  let frameV2SkyQueried = false;
+  let frameV2BodiesRepacked = false;
+  let frameDrawCalls = 0;
 
   options.onPipeline(generation, null);
 
@@ -707,6 +769,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     // 144-byte uniform (`frame_info.w`) updates to drive GPU differential galactic rotation.
     const key = `${viewCam.x},${viewCam.y},${viewCam.z},${viewCam.yaw},${viewCam.pitch},${width},${height},${qualityTier}`;
     if (key !== lastGalaxyKey || !lastGalaxy) {
+      frameGalaxyRepacked = true;
       const aspect = width / Math.max(1, height);
       const scaleM = system ? displayScaleM(system) : 1e15;
       const legibility = galaxyLegibility(galaxy, viewCam, height);
@@ -734,7 +797,6 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
           }
         : undefined;
 
-      galaxyParams.set(next.viewProjection, 0);
       writeFrameInfo(
         galaxyParams,
         next,
@@ -852,13 +914,16 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
 
     const viewCam = galaxyViewCamera();
     const originRootPos = objectPositionV2(options.seed, origin) ?? { x: 0, y: 0, z: 0 };
-    const skyKey = `${viewCam.x},${viewCam.y},${viewCam.z},${options.seed},${origin.levels.join('.')}`;
+    const camRoot = {
+      x: originRootPos.x + viewCam.x,
+      y: originRootPos.y + viewCam.y,
+      z: originRootPos.z + viewCam.z,
+    };
+    const localCell = cellCoordsForPosition(camRoot, LOCAL_CELL_SIZE_M);
+    const superCell = cellCoordsForPosition(camRoot, SUPER_CELL_SIZE_M);
+    const skyKey = `${localCell.cx},${localCell.cy},${localCell.cz}|${superCell.cx},${superCell.cy},${superCell.cz}|${options.seed}|${origin.levels.join('.')}`;
     if (skyKey !== lastV2SkyKey || !lastV2Sky) {
-      const camRoot = {
-        x: originRootPos.x + viewCam.x,
-        y: originRootPos.y + viewCam.y,
-        z: originRootPos.z + viewCam.z,
-      };
+      frameV2SkyQueried = true;
       lastV2Sky = selectV2SkyObjects(options.seed, origin, camRoot);
       lastV2SkyKey = skyKey;
     }
@@ -866,8 +931,9 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     const v2Recipe = options.v2GalaxyRecipe ?? null;
     const spinTime = v2Recipe ? wrapSpinTimeS(options.getSpinTime?.() ?? 0) : time;
     const identity = galaxyFrame?.identity ?? 0;
-    const key = `${skyKey},${width},${height},${viewCam.yaw},${viewCam.pitch},${identity.toFixed(3)}`;
+    const key = `${viewCam.x},${viewCam.y},${viewCam.z},${width},${height},${viewCam.yaw},${viewCam.pitch},${identity.toFixed(3)},${options.seed},${origin.levels.join('.')}`;
     if (key !== lastV2BodyKey || !lastV2Bodies) {
+      frameV2BodiesRepacked = true;
       const scaleM = system ? displayScaleM(system) : options.phenomenon ? options.phenomenon.radiusM : 1;
       const homeBodyOpacity = options.galaxy
         ? 0.55 * Math.min(1, Math.max(0, (identity - 0.12) / 0.65))
@@ -931,31 +997,55 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
   function writePhenomenon(time: number, width: number, height: number): void {
     phenomDrawBindGroups.length = 0;
     if (options.precision) return;
-    const aspect = width / Math.max(1, height);
     const phenom = options.phenomenon ?? null;
+    if (!phenom && nearbyPhenomena.length === 0) return;
+
+    const aspect = width / Math.max(1, height);
+    const basis = cameraBasis(camera.yaw, camera.pitch);
+    const viewProj = multiply(reverseZProjection(aspect, NEAR_UNITS), viewFromBasis(basis));
+    const sharedView = { basis, viewProj };
     const hasNonNebulaFocus = Boolean((phenom && phenom.kind !== 'nebula') || system !== null);
-    const drawList: Array<{ bindGroup: GPUBindGroup; dist: number }> = [];
+    const drawList = phenomDrawListScratch;
+    drawList.length = 0;
+
     if (phenom) {
-      writePhenomenonUniform(phenomenonParams, phenom, camera, aspect, time, phenomenonOpacity);
+      writePhenomenonUniform(
+        phenomenonParams,
+        phenom,
+        camera,
+        aspect,
+        time,
+        phenomenonOpacity,
+        undefined,
+        sharedView,
+      );
       device.queue.writeBuffer(phenomenonUniform, 0, phenomenonParams);
       drawList.push({
         bindGroup: phenomenonBindGroup,
-        dist: Math.hypot(camera.x, camera.y, camera.z),
+        dist: Math.sqrt(camera.x * camera.x + camera.y * camera.y + camera.z * camera.z),
       });
     }
     if (nearbyPhenomena.length > 0) {
-      const basis = cameraBasis(camera.yaw, camera.pitch);
-      const visible: Array<{ target: ApproachPhenomenon; dist: number; opacity: number }> = [];
-      for (const target of nearbyPhenomena) {
-        const dx = target.offsetM.x - camera.x;
-        const dy = target.offsetM.y - camera.y;
-        const dz = target.offsetM.z - camera.z;
-        const dist = Math.hypot(dx, dy, dz);
+      const visible = phenomVisibleScratch;
+      visible.length = 0;
+      const fwdX = basis.forward.x;
+      const fwdY = basis.forward.y;
+      const fwdZ = basis.forward.z;
+      const camX = camera.x;
+      const camY = camera.y;
+      const camZ = camera.z;
+
+      for (let idx = 0; idx < nearbyPhenomena.length; idx += 1) {
+        const target = nearbyPhenomena[idx]!;
+        const dx = target.offsetM.x - camX;
+        const dy = target.offsetM.y - camY;
+        const dz = target.offsetM.z - camZ;
+        const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
         const rawMax = target.desc.radiusM * 600;
         const maxDist =
           target.maxVisibleDistM !== undefined ? Math.min(rawMax, target.maxVisibleDistM) : rawMax;
         if (dist >= maxDist) continue;
-        const forwardDot = dx * basis.forward.x + dy * basis.forward.y + dz * basis.forward.z;
+        const forwardDot = dx * fwdX + dy * fwdY + dz * fwdZ;
         if (forwardDot <= -target.desc.radiusM * 3) continue;
         let distFade: number;
         if (target.maxVisibleDistM !== undefined) {
@@ -998,6 +1088,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
           time,
           entry.opacity,
           entry.target.offsetM,
+          sharedView,
         );
         device.queue.writeBuffer(slot.uniform, 0, slot.params);
         drawList.push({ bindGroup: slot.bindGroup, dist: entry.dist });
@@ -1005,8 +1096,8 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     }
 
     drawList.sort((a, b) => b.dist - a.dist);
-    for (const item of drawList) {
-      phenomDrawBindGroups.push(item.bindGroup);
+    for (let i = 0; i < drawList.length; i += 1) {
+      phenomDrawBindGroups.push(drawList[i]!.bindGroup);
     }
   }
 
@@ -1084,8 +1175,8 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     return scene;
   }
 
-  function ensureDepth(width: number, height: number): GPUTexture {
-    if (!depth || depth.width !== width || depth.height !== height) {
+  function ensureDepth(width: number, height: number): GPUTextureView {
+    if (!depth || !depthViewCached || depth.width !== width || depth.height !== height) {
       depth?.destroy();
       depth = device.createTexture({
         label: 'depth',
@@ -1093,15 +1184,22 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
         format: DEPTH_FORMAT,
         usage: GPUTextureUsage.RENDER_ATTACHMENT,
       });
+      depthViewCached = depth.createView();
     }
-    return depth;
+    return depthViewCached;
   }
 
   function ensureGalaxyHdr(
     width: number,
     height: number,
-  ): { texture: GPUTexture; bindGroup: GPUBindGroup } {
-    if (!galaxyHdr || !galaxyHdrBindGroup || galaxyHdr.width !== width || galaxyHdr.height !== height) {
+  ): { texture: GPUTexture; view: GPUTextureView; bindGroup: GPUBindGroup } {
+    if (
+      !galaxyHdr ||
+      !galaxyHdrViewCached ||
+      !galaxyHdrBindGroup ||
+      galaxyHdr.width !== width ||
+      galaxyHdr.height !== height
+    ) {
       galaxyHdr?.destroy();
       galaxyHdr = device.createTexture({
         label: 'galaxy hdr',
@@ -1109,13 +1207,14 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
         format: GALAXY_HDR_FORMAT,
         usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
       });
+      galaxyHdrViewCached = galaxyHdr.createView();
       galaxyHdrBindGroup = device.createBindGroup({
         label: 'galaxy hdr view',
         layout: galaxyCompositeTexLayout,
-        entries: [{ binding: 0, resource: galaxyHdr.createView() }],
+        entries: [{ binding: 0, resource: galaxyHdrViewCached }],
       });
     }
-    return { texture: galaxyHdr, bindGroup: galaxyHdrBindGroup };
+    return { texture: galaxyHdr, view: galaxyHdrViewCached, bindGroup: galaxyHdrBindGroup };
   }
 
   function ensureFallbackDepart(): GPUTexture {
@@ -1148,6 +1247,8 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     if (
       !maskSceneTex ||
       !maskHdrTex ||
+      !maskSceneViewCached ||
+      !maskHdrViewCached ||
       !maskCompositeBindGroup ||
       maskSceneTex.width !== width ||
       maskSceneTex.height !== height ||
@@ -1167,21 +1268,23 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
         format: GALAXY_HDR_FORMAT,
         usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
       });
+      maskSceneViewCached = maskSceneTex.createView();
+      maskHdrViewCached = maskHdrTex.createView();
       maskCompositeBindGroup = device.createBindGroup({
         label: 'tier mask composite views',
         layout: maskCompositeTexLayout,
         entries: [
-          { binding: 0, resource: maskHdrTex.createView() },
+          { binding: 0, resource: maskHdrViewCached },
           { binding: 1, resource: departSource.createView() },
-          { binding: 2, resource: maskSceneTex.createView() },
+          { binding: 2, resource: maskSceneViewCached },
           { binding: 3, resource: maskSampler },
         ],
       });
       maskCompositeDepartRef = departSource;
     }
     return {
-      sceneView: maskSceneTex.createView(),
-      hdrView: maskHdrTex.createView(),
+      sceneView: maskSceneViewCached,
+      hdrView: maskHdrViewCached,
       compositeBindGroup: maskCompositeBindGroup,
     };
   }
@@ -1279,12 +1382,14 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     depthView: GPUTextureView,
     hdrView: GPUTextureView | null,
     hdrBindGroup: GPUBindGroup | null,
+    useTimestamps: boolean = false,
   ): void {
     const hasHome = Boolean(lastGalaxy && lastGalaxy.count > 0);
     const hasField = Boolean(lastField && lastField.count > 0);
     const hasV2 = Boolean(lastV2Bodies && lastV2Bodies.count > 0);
+    const hasHdrPass = Boolean(hdrView && (hasHome || hasField || hasV2));
 
-    if (hdrView && (hasHome || hasField || hasV2)) {
+    if (hasHdrPass && hdrView) {
       const hdrPass = encoder.beginRenderPass({
         label: 'galaxy hdr pass',
         colorAttachments: [
@@ -1295,6 +1400,15 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
             storeOp: 'store',
           },
         ],
+        ...(useTimestamps && timestampQuerySet
+          ? {
+              timestampWrites: {
+                querySet: timestampQuerySet,
+                beginningOfPassWriteIndex: 0,
+                endOfPassWriteIndex: 1,
+              },
+            }
+          : {}),
       });
 
       if (hasV2) {
@@ -1302,6 +1416,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
         hdrPass.setBindGroup(0, v2BodyBindGroup);
         hdrPass.setVertexBuffer(0, v2BodyBuffer);
         hdrPass.draw(6, lastV2Bodies!.count);
+        frameDrawCalls += 1;
       }
 
       if (hasHome) {
@@ -1309,6 +1424,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
         hdrPass.setBindGroup(0, galaxyBindGroup);
         hdrPass.setVertexBuffer(0, galaxyInstanceBuffer);
         hdrPass.draw(6, lastGalaxy!.count);
+        frameDrawCalls += 1;
       }
 
       if (hasField) {
@@ -1316,6 +1432,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
         hdrPass.setBindGroup(0, fieldBindGroup);
         hdrPass.setVertexBuffer(0, fieldInstanceBuffer);
         hdrPass.draw(6, lastField!.count);
+        frameDrawCalls += 1;
       }
       hdrPass.end();
     }
@@ -1337,11 +1454,21 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
         depthLoadOp: 'clear',
         depthStoreOp: 'store',
       },
+      ...(useTimestamps && timestampQuerySet
+        ? {
+            timestampWrites: {
+              querySet: timestampQuerySet,
+              beginningOfPassWriteIndex: 2,
+              endOfPassWriteIndex: 3,
+            },
+          }
+        : {}),
     });
 
     pass.setPipeline(skyPipeline);
     pass.setBindGroup(0, skyBindGroup);
     pass.draw(3);
+    frameDrawCalls += 1;
 
     // Composite the tone-mapped galaxy HDR buffer additively over the sky before the orrery.
     if (
@@ -1352,6 +1479,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
       pass.setBindGroup(0, galaxyBindGroup);
       pass.setBindGroup(1, hdrBindGroup);
       pass.draw(3);
+      frameDrawCalls += 1;
     }
 
     if (phenomDrawBindGroups.length > 0 && !options.precision) {
@@ -1359,6 +1487,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
       for (const bindGroup of phenomDrawBindGroups) {
         pass.setBindGroup(0, bindGroup);
         pass.draw(6);
+        frameDrawCalls += 1;
       }
     }
 
@@ -1369,6 +1498,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
         pass.setBindGroup(0, sceneBindGroup);
         pass.setVertexBuffer(0, orbitBuffer);
         pass.draw(orbitVertexCount);
+        frameDrawCalls += 1;
       }
 
       // The opaque core first: it writes depth, so it is the star's occluder. The additive
@@ -1376,10 +1506,12 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
       pass.setPipeline(starCorePipeline);
       pass.setBindGroup(0, sceneBindGroup);
       pass.draw(6);
+      frameDrawCalls += 1;
 
       pass.setPipeline(starPipeline);
       pass.setBindGroup(0, sceneBindGroup);
       pass.draw(6);
+      frameDrawCalls += 1;
 
       pass.setPipeline(planetPipeline);
       pass.setBindGroup(0, sceneBindGroup);
@@ -1387,6 +1519,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
       pass.setIndexBuffer(sphereIndexBuffer, 'uint16');
       pass.setVertexBuffer(1, instanceBuffer);
       pass.drawIndexed(sphere.indexCount, Math.min(lastScene.planets.length, MAX_PLANETS));
+      frameDrawCalls += 1;
     }
 
     pass.end();
@@ -1553,11 +1686,15 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     if (disposed) return;
     raf = requestAnimationFrame(render);
 
+    const frameStart = performance.now();
+    let frameDeltaMs = 0;
+
     // Frame-time watchdog (issue 04 D6): a sustained long frame costs the rich tier instead of
     // stalling into a TDR. The EMA ignores the one huge gap a backgrounded tab produces.
     if (lastFrameAt > 0) {
       const delta = now - lastFrameAt;
       if (delta > 0 && delta < 500) {
+        frameDeltaMs = delta;
         frameMsEma = frameMsEma === 0 ? delta : frameMsEma * 0.9 + delta * 0.1;
       }
     }
@@ -1582,22 +1719,44 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
       debugSlowFrames -= 1;
     }
 
+    frameGalaxyRepacked = false;
+    frameV2SkyQueried = false;
+    frameV2BodiesRepacked = false;
+    frameDrawCalls = 0;
+
     const time = options.getTime();
     writeParams(time, canvas.width, canvas.height);
+
+    const t0 = performance.now();
     const galaxyFrame = writeGalaxy(time, canvas.width, canvas.height);
+    const t1 = performance.now();
     const fieldFrame = writeField(time, canvas.width, canvas.height);
+    const t2 = performance.now();
     const v2Bodies = writeV2Bodies(time, canvas.width, canvas.height, galaxyFrame);
+    const t3 = performance.now();
     writePhenomenon(time, canvas.width, canvas.height);
+    const t4 = performance.now();
     writeScene(time, canvas.width, canvas.height, galaxyFrame?.lod ?? 0);
+    const t5 = performance.now();
 
     const encoder = device.createCommandEncoder({ label: 'stage0 frame' });
-    const depthTexture = ensureDepth(canvas.width, canvas.height);
-    const hdr =
-      (galaxyFrame?.count ?? 0) + (fieldFrame?.count ?? 0) + (v2Bodies?.count ?? 0) > 0
-        ? ensureGalaxyHdr(canvas.width, canvas.height)
-        : null;
+    const depthView = ensureDepth(canvas.width, canvas.height);
+    const hdrCount =
+      (galaxyFrame?.count ?? 0) + (fieldFrame?.count ?? 0) + (v2Bodies?.count ?? 0);
+    const hdr = hdrCount > 0 ? ensureGalaxyHdr(canvas.width, canvas.height) : null;
     const swapchainView = context.getCurrentTexture().createView();
     const maskEnv = maskController ? maskController.sample(now) : null;
+
+    let tsSlot: { buffer: GPUBuffer; state: 'idle' | 'pending' } | null = null;
+    if (timestampQuerySet && timestampResolveBuffer && !maskEnv) {
+      for (const slot of timestampReadbackSlots) {
+        if (slot.state === 'idle') {
+          tsSlot = slot;
+          break;
+        }
+      }
+    }
+    const useTimestamps = tsSlot !== null;
 
     if (maskEnv) {
       const maskTargets = ensureMaskTargets(canvas.width, canvas.height);
@@ -1605,21 +1764,55 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
       encodePass(
         encoder,
         maskTargets.sceneView,
-        depthTexture.createView(),
-        hdr ? hdr.texture.createView() : null,
+        depthView,
+        hdr ? hdr.view : null,
         hdr ? hdr.bindGroup : null,
+        false,
       );
       encodeMaskPasses(encoder, swapchainView, maskTargets.hdrView, maskTargets.compositeBindGroup);
+      frameDrawCalls += 2;
     } else {
       encodePass(
         encoder,
         swapchainView,
-        depthTexture.createView(),
-        hdr ? hdr.texture.createView() : null,
+        depthView,
+        hdr ? hdr.view : null,
         hdr ? hdr.bindGroup : null,
+        useTimestamps,
       );
     }
+
+    if (useTimestamps && tsSlot && timestampQuerySet && timestampResolveBuffer) {
+      encoder.resolveQuerySet(timestampQuerySet, 0, 4, timestampResolveBuffer, 0);
+      encoder.copyBufferToBuffer(timestampResolveBuffer, 0, tsSlot.buffer, 0, 4 * 8);
+    }
+
     device.queue.submit([encoder.finish()]);
+    const t6 = performance.now();
+
+    if (useTimestamps && tsSlot) {
+      const activeSlot = tsSlot;
+      activeSlot.state = 'pending';
+      const hadHdrPass = hdrCount > 0;
+      void activeSlot.buffer
+        .mapAsync(GPUMapMode.READ)
+        .then(() => {
+          if (disposed) return;
+          const stamps = new BigUint64Array(activeSlot.buffer.getMappedRange());
+          const hdrNs = hadHdrPass && stamps[1]! >= stamps[0]! ? stamps[1]! - stamps[0]! : 0n;
+          const mainNs = stamps[3]! >= stamps[2]! ? stamps[3]! - stamps[2]! : 0n;
+          activeSlot.buffer.unmap();
+          const hdrMs = hadHdrPass && hdrNs > 0n && hdrNs < 2_000_000_000n ? Number(hdrNs) / 1e6 : null;
+          const mainMs = mainNs > 0n && mainNs < 2_000_000_000n ? Number(mainNs) / 1e6 : null;
+          perf.recordGpuPassMs(hdrMs, mainMs);
+        })
+        .catch(() => {
+          // Ignore map rejections during teardown or device loss.
+        })
+        .finally(() => {
+          activeSlot.state = 'idle';
+        });
+    }
 
     frame += 1;
     if (frame === 1) options.onFirstFrame();
@@ -1632,6 +1825,30 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
       lastStatsAt = now;
       options.onStats({ fps, time, frame });
     }
+
+    perf.recordFrame({
+      frameDeltaMs,
+      cpuFrameMs: t6 - frameStart,
+      writeGalaxyMs: t1 - t0,
+      writeFieldMs: t2 - t1,
+      writeV2BodiesMs: t3 - t2,
+      writePhenomenonMs: t4 - t3,
+      writeSceneMs: t5 - t4,
+      encodeSubmitMs: t6 - t5,
+      galaxyRepacked: frameGalaxyRepacked,
+      v2SkyQueried: frameV2SkyQueried,
+      v2BodiesRepacked: frameV2BodiesRepacked,
+      galaxyInstances: galaxyFrame?.count ?? 0,
+      fieldInstances: fieldFrame?.count ?? 0,
+      v2BodyInstances: v2Bodies?.count ?? 0,
+      phenomenaDrawn: options.precision ? 0 : phenomDrawBindGroups.length,
+      drawCalls: frameDrawCalls,
+      viewportWidth: canvas.width,
+      viewportHeight: canvas.height,
+      dpr: renderPixelRatio(),
+      tier: qualityTier,
+      fps,
+    });
   }
 
   function precisionReportAt(): PrecisionReport | null {
@@ -1788,6 +2005,154 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     }
   }
 
+  async function captureFramePixels(
+    maxWidth: number = 1920,
+  ): Promise<{ width: number; height: number; rgba: Uint8ClampedArray }> {
+    if (disposed) throw new Error('The renderer has been disposed.');
+
+    const srcWidth = Math.max(1, canvas.width);
+    const srcHeight = Math.max(1, canvas.height);
+    const width = Math.max(1, Math.min(srcWidth, Math.round(maxWidth)));
+    const height = Math.max(1, Math.round((width * srcHeight) / srcWidth));
+    const bytesPerRow = Math.ceil((width * 4) / 256) * 256;
+
+    let texture: GPUTexture | undefined;
+    let capDepth: GPUTexture | undefined;
+    let capGalaxyHdr: GPUTexture | undefined;
+    let capMaskScene: GPUTexture | undefined;
+    let capMaskHdr: GPUTexture | undefined;
+    let readback: GPUBuffer | undefined;
+
+    try {
+      texture = device.createTexture({
+        label: 'capture frame target',
+        size: [width, height],
+        format,
+        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+      });
+      capDepth = device.createTexture({
+        label: 'capture depth',
+        size: [width, height],
+        format: DEPTH_FORMAT,
+        usage: GPUTextureUsage.RENDER_ATTACHMENT,
+      });
+      capGalaxyHdr = device.createTexture({
+        label: 'capture galaxy hdr',
+        size: [width, height],
+        format: GALAXY_HDR_FORMAT,
+        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+      });
+      const capGalaxyBindGroup = device.createBindGroup({
+        label: 'capture galaxy hdr view',
+        layout: galaxyCompositeTexLayout,
+        entries: [{ binding: 0, resource: capGalaxyHdr.createView() }],
+      });
+      readback = device.createBuffer({
+        label: 'capture pixel readback',
+        size: bytesPerRow * height,
+        usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+      });
+
+      const encoder = device.createCommandEncoder({ label: 'capture frame pixels' });
+      const time = options.getTime();
+      writeParams(time, width, height);
+      const galaxyFrame = writeGalaxy(time, width, height);
+      writeField(time, width, height);
+      writeV2Bodies(time, width, height, galaxyFrame);
+      writePhenomenon(time, width, height);
+      writeScene(time, width, height, galaxyFrame?.lod ?? 0);
+
+      const maskEnv = maskController ? maskController.peek(performance.now()) : null;
+      if (maskEnv) {
+        capMaskScene = device.createTexture({
+          label: 'capture mask scene',
+          size: [width, height],
+          format,
+          usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+        });
+        capMaskHdr = device.createTexture({
+          label: 'capture mask hdr',
+          size: [width, height],
+          format: GALAXY_HDR_FORMAT,
+          usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+        });
+        const departSource = departureTex ?? ensureFallbackDepart();
+        const capMaskBindGroup = device.createBindGroup({
+          label: 'capture mask views',
+          layout: maskCompositeTexLayout,
+          entries: [
+            { binding: 0, resource: capMaskHdr.createView() },
+            { binding: 1, resource: departSource.createView() },
+            { binding: 2, resource: capMaskScene.createView() },
+            { binding: 3, resource: maskSampler },
+          ],
+        });
+        writeMaskParams(maskEnv, width, height);
+        encodePass(
+          encoder,
+          capMaskScene.createView(),
+          capDepth.createView(),
+          capGalaxyHdr.createView(),
+          capGalaxyBindGroup,
+        );
+        encodeMaskPasses(
+          encoder,
+          texture.createView(),
+          capMaskHdr.createView(),
+          capMaskBindGroup,
+        );
+      } else {
+        encodePass(
+          encoder,
+          texture.createView(),
+          capDepth.createView(),
+          capGalaxyHdr.createView(),
+          capGalaxyBindGroup,
+        );
+      }
+      encoder.copyTextureToBuffer(
+        { texture },
+        { buffer: readback, bytesPerRow },
+        { width, height },
+      );
+      device.queue.submit([encoder.finish()]);
+
+      await readback.mapAsync(GPUMapMode.READ);
+      const bytes = new Uint8Array(readback.getMappedRange());
+      const bgra = format.startsWith('bgra');
+      const rgba = new Uint8ClampedArray(width * height * 4);
+
+      for (let y = 0; y < height; y += 1) {
+        const srcRow = y * bytesPerRow;
+        const dstRow = y * width * 4;
+        for (let x = 0; x < width; x += 1) {
+          const s = srcRow + x * 4;
+          const d = dstRow + x * 4;
+          if (bgra) {
+            rgba[d + 0] = bytes[s + 2] ?? 0;
+            rgba[d + 1] = bytes[s + 1] ?? 0;
+            rgba[d + 2] = bytes[s + 0] ?? 0;
+          } else {
+            rgba[d + 0] = bytes[s + 0] ?? 0;
+            rgba[d + 1] = bytes[s + 1] ?? 0;
+            rgba[d + 2] = bytes[s + 2] ?? 0;
+          }
+          rgba[d + 3] = 255;
+        }
+      }
+
+      return { width, height, rgba };
+    } finally {
+      readback?.unmap();
+      readback?.destroy();
+      texture?.destroy();
+      capDepth?.destroy();
+      capGalaxyHdr?.destroy();
+      capMaskScene?.destroy();
+      capMaskHdr?.destroy();
+    }
+  }
+
   function captureSnapshot(): FrameSnapshot | null {
     if (disposed || canvas.width <= 0 || canvas.height <= 0) return null;
     const width = canvas.width;
@@ -1807,7 +2172,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
       const v2Bodies = writeV2Bodies(time, width, height, galaxyFrame);
       writePhenomenon(time, width, height);
       writeScene(time, width, height, galaxyFrame?.lod ?? 0);
-      const depthTexture = ensureDepth(width, height);
+      const depthView = ensureDepth(width, height);
       const hdr =
         (galaxyFrame?.count ?? 0) + (fieldFrame?.count ?? 0) + (v2Bodies?.count ?? 0) > 0
           ? ensureGalaxyHdr(width, height)
@@ -1815,8 +2180,8 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
       encodePass(
         encoder,
         snapshotTex.createView(),
-        depthTexture.createView(),
-        hdr ? hdr.texture.createView() : null,
+        depthView,
+        hdr ? hdr.view : null,
         hdr ? hdr.bindGroup : null,
       );
       device.queue.submit([encoder.finish()]);
@@ -1847,6 +2212,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     uniformBuffer.destroy();
     sceneUniform.destroy();
     galaxyUniform.destroy();
+    fieldUniform.destroy();
     v2BodyUniform.destroy();
     phenomenonUniform.destroy();
     for (const slot of nearbyPhenomSlots) {
@@ -1854,11 +2220,17 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     }
     maskUniform.destroy();
     galaxyInstanceBuffer.destroy();
+    fieldInstanceBuffer.destroy();
     v2BodyBuffer.destroy();
     sphereVertexBuffer.destroy();
     sphereIndexBuffer.destroy();
     instanceBuffer.destroy();
     orbitBuffer.destroy();
+    timestampQuerySet?.destroy();
+    timestampResolveBuffer?.destroy();
+    for (const slot of timestampReadbackSlots) {
+      slot.buffer.destroy();
+    }
     if (activeReload && activeReload.sky === reloadSky) activeReload = null;
   }
 
@@ -1892,6 +2264,8 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     forceSlowFrames(frames: number) {
       debugSlowFrames = Math.max(0, Math.floor(frames));
     },
+    perfStats: () => perf.snapshot(),
+    resetPerf: () => perf.reset(),
     setPhenomenonOpacity(opacity: number) {
       phenomenonOpacity = Math.max(0, Math.min(1, opacity));
     },
@@ -1902,6 +2276,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
       nearbyPhenomena = targets;
     },
     sampleFrame,
+    captureFramePixels,
     captureSnapshot,
     interruptMask() {
       maskController?.interrupt();

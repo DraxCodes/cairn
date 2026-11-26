@@ -1,5 +1,5 @@
 import './styles.css';
-import { initDevice, type GpuContext } from './gpu/device';
+import { initDevice, describeAdapter, type GpuContext } from './gpu/device';
 import {
   createRenderer,
   type ApproachPhenomenon,
@@ -7,6 +7,14 @@ import {
   type RendererHandle,
 } from './gpu/renderer';
 import { pickGalaxyNode, type PickablePhenomenon } from './render/galaxy-pick';
+import { createPerfTracker, type PerfSnapshot, type PerfTracker } from './render/perf-metrics';
+import {
+  createDefaultDiagnosticsRegistry,
+  mountDiagnosticsPanel,
+  probeDevBridge,
+  type DiagnosticsContext,
+  type DiagnosticsPanelHandle,
+} from './diagnostics';
 import { createPrecisionProbe } from './frame/precision-probe';
 import { formatAddress, parseAddress, sameAddress, type Address } from './frame/address';
 import { mountHud, showFatal, type CompassEntry } from './ui/hud';
@@ -41,6 +49,7 @@ import {
   changeFlightDrive,
   classifyIntergalactic,
   classifyNode,
+  galacticAngularVelocity,
   galaxyCentreOffsetV2,
   galaxyDiscBasis,
   galaxyRecipe,
@@ -142,6 +151,94 @@ let configuredCanvas: {
 } | null = null;
 let spinAccumS = 0;
 let lastSpinWallMs = performance.now();
+let currentPerfTracker: PerfTracker | null = null;
+let currentSceneDescription = '—';
+let currentFlightStatus: string | null = null;
+let currentShaderError: string | null = null;
+let diagnosticsPanel: DiagnosticsPanelHandle | null = null;
+let diagnosticsBooted = false;
+
+function buildDiagnosticsContext(): DiagnosticsContext {
+  return {
+    getPerfSnapshot: () => renderer?.perfStats() ?? currentPerfTracker?.snapshot() ?? null,
+    resetPerf: () => {
+      if (renderer) renderer.resetPerf();
+      else currentPerfTracker?.reset();
+      const snap = renderer?.perfStats() ?? currentPerfTracker?.snapshot();
+      if (snap) {
+        document.getElementById('hud')?.setAttribute('data-perf', JSON.stringify(snap));
+      }
+    },
+    getSceneState: () => {
+      const gf = renderer?.galaxyFrame();
+      return {
+        seed: state.seed,
+        epoch: new Date(state.epochMs).toISOString(),
+        address: formatAddress(state.address),
+        from: state.from ? formatAddress(state.from) : null,
+        clockSeconds: clockSeconds(state, Date.now()),
+        clockPaused: state.t === null,
+        camera: cameraSnapshotAsObj(state.camera),
+        driveId: selectedDriveId,
+        driveManualOverride,
+        flightStatus: document.getElementById('hud-flight')?.hidden
+          ? null
+          : document.getElementById('hud-flight-text')?.textContent ?? currentFlightStatus,
+        sceneDescription: currentSceneDescription,
+        gpuDescription: gpu ? describeAdapter(gpu.info) : 'pending',
+        pipelineGeneration: renderer?.pipelineGeneration ?? 0,
+        shaderError: currentShaderError,
+        galaxySummary: gf
+          ? {
+              lod: gf.lod,
+              identity: gf.identity,
+              contrast: gf.contrast,
+              count: gf.count,
+              tier: renderer?.galaxyTier ?? 'rich',
+            }
+          : null,
+      };
+    },
+    captureWebGpuFrame: async (maxWidth?: number) => {
+      if (!renderer) throw new Error('Renderer is not ready yet.');
+      return renderer.captureFramePixels(maxWidth);
+    },
+    getFlightFxCanvas: () => document.querySelector<HTMLCanvasElement>('#flight-fx'),
+    getUrl: () => location.href,
+  };
+}
+
+function cameraSnapshotAsObj(cam: Camera): Camera {
+  return {
+    x: cam.x,
+    y: cam.y,
+    z: cam.z,
+    yaw: cam.yaw,
+    pitch: cam.pitch,
+    target: { x: cam.target.x, y: cam.target.y, z: cam.target.z },
+  };
+}
+
+function ensureDiagnosticsPanelMounted(): void {
+  if (diagnosticsPanel) {
+    diagnosticsPanel.setContext(buildDiagnosticsContext());
+    return;
+  }
+  if (diagnosticsBooted) return;
+  diagnosticsBooted = true;
+  const diagRoot = document.getElementById('diag-root');
+  if (!diagRoot) return;
+  void probeDevBridge().then((devStatus) => {
+    if (disposed) return;
+    const registry = createDefaultDiagnosticsRegistry(devStatus);
+    diagnosticsPanel = mountDiagnosticsPanel(
+      diagRoot,
+      registry,
+      buildDiagnosticsContext(),
+      devStatus,
+    );
+  });
+}
 
 function getVisualSpinTimeS(live: boolean): number {
   const now = performance.now();
@@ -297,6 +394,13 @@ window.__ugb = {
   },
   get precisionReport() {
     return renderer?.precisionReport() ?? null;
+  },
+  get perf() {
+    return renderer?.perfStats() ?? currentPerfTracker?.snapshot() ?? null;
+  },
+  resetPerf() {
+    if (renderer) renderer.resetPerf();
+    else currentPerfTracker?.reset();
   },
   /** The field's drawn counts and selection, for capture evidence. */
   get field() {
@@ -1527,13 +1631,93 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
       }
     }
 
+    const phenomCount = galaxyPhenomena.length;
+    const phenomDiscNormal = v2Recipe ? galaxyDiscBasis(v2Recipe.orientation).normal : null;
+    const phenomAxial = phenomDiscNormal && galaxy ? new Float64Array(phenomCount) : null;
+    const phenomRPerp = phenomDiscNormal && galaxy ? new Float64Array(phenomCount) : null;
+    const phenomRingCx = phenomDiscNormal && galaxy ? new Float64Array(phenomCount) : null;
+    const phenomRingCy = phenomDiscNormal && galaxy ? new Float64Array(phenomCount) : null;
+    const phenomRingCz = phenomDiscNormal && galaxy ? new Float64Array(phenomCount) : null;
+    const phenomPx = phenomDiscNormal && galaxy ? new Float64Array(phenomCount) : null;
+    const phenomPy = phenomDiscNormal && galaxy ? new Float64Array(phenomCount) : null;
+    const phenomPz = phenomDiscNormal && galaxy ? new Float64Array(phenomCount) : null;
+    const phenomCx = phenomDiscNormal && galaxy ? new Float64Array(phenomCount) : null;
+    const phenomCy = phenomDiscNormal && galaxy ? new Float64Array(phenomCount) : null;
+    const phenomCz = phenomDiscNormal && galaxy ? new Float64Array(phenomCount) : null;
+    const phenomOmega = phenomDiscNormal && galaxy ? new Float64Array(phenomCount) : null;
+
+    if (
+      phenomDiscNormal &&
+      galaxy &&
+      phenomAxial &&
+      phenomRPerp &&
+      phenomRingCx &&
+      phenomRingCy &&
+      phenomRingCz &&
+      phenomPx &&
+      phenomPy &&
+      phenomPz &&
+      phenomCx &&
+      phenomCy &&
+      phenomCz &&
+      phenomOmega
+    ) {
+      const nx = phenomDiscNormal.x;
+      const ny = phenomDiscNormal.y;
+      const nz = phenomDiscNormal.z;
+      const gcx = galaxy.centre.x;
+      const gcy = galaxy.centre.y;
+      const gcz = galaxy.centre.z;
+      const invR = galaxy.radius > 0 ? 1 / galaxy.radius : 0;
+
+      for (let i = 0; i < phenomCount; i += 1) {
+        const entry = galaxyPhenomena[i]!;
+        const rx = entry.x - gcx;
+        const ry = entry.y - gcy;
+        const rz = entry.z - gcz;
+        const axial = rx * nx + ry * ny + rz * nz;
+        const px = rx - nx * axial;
+        const py = ry - ny * axial;
+        const pz = rz - nz * axial;
+        const rPerp = Math.sqrt(px * px + py * py + pz * pz);
+        const rNorm = rPerp * invR;
+
+        phenomAxial[i] = axial;
+        phenomRPerp[i] = rPerp;
+        phenomRingCx[i] = gcx + nx * axial;
+        phenomRingCy[i] = gcy + ny * axial;
+        phenomRingCz[i] = gcz + nz * axial;
+        phenomPx[i] = px;
+        phenomPy[i] = py;
+        phenomPz[i] = pz;
+        phenomCx[i] = ny * pz - nz * py;
+        phenomCy[i] = nz * px - nx * pz;
+        phenomCz[i] = nx * py - ny * px;
+        phenomOmega[i] = rNorm < 1e-5 || invR <= 0 ? 0 : galacticAngularVelocity(rNorm);
+      }
+    }
+
+    const perfTracker = createPerfTracker();
+    currentPerfTracker = perfTracker;
+
+    let hasSyncedOnce = false;
+    let lastSyncAnchorX = 0;
+    let lastSyncAnchorY = 0;
+    let lastSyncAnchorZ = 0;
+    let lastSyncSpinTimeS = 0;
+    let lastSyncForcedAddr: Address | null = null;
+    const syncCandidates: Array<{ item: IndexedPhenomenon; distSq: number; rx: number; ry: number; rz: number }> = [];
+    const acceptedNebulaeX: number[] = [];
+    const acceptedNebulaeY: number[] = [];
+    const acceptedNebulaeZ: number[] = [];
+
     syncNearbyPhenomena = (
       forced: ApproachPhenomenon | null = null,
       forcedAddress: Address | null = null,
     ): void => {
       const activeRenderer = renderer;
       if (!activeRenderer?.setNearbyPhenomena) return;
-      if (!v2Mode || !galaxy || galaxyPhenomena.length === 0) {
+      if (!v2Mode || !galaxy || phenomCount === 0) {
         currentPickablePhenomena = [];
         activeRenderer.setNearbyPhenomena(forced ? [forced] : []);
         return;
@@ -1543,44 +1727,102 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
       const anchorY = activeFlight ? nodeOffsetM.y + state.camera.y : nodeOffsetM.y;
       const anchorZ = activeFlight ? nodeOffsetM.z + state.camera.z : nodeOffsetM.z;
       const spinTimeS = v2Recipe ? getVisualSpinTimeS(state.t !== null) : 0;
-      const discNormal = v2Recipe ? galaxyDiscBasis(v2Recipe.orientation).normal : null;
-      const maxFlybyM = 4_500 * LY_M;
 
-      const candidates: Array<{ item: IndexedPhenomenon; distSq: number; rx: number; ry: number; rz: number }> = [];
-      for (let i = 0; i < galaxyPhenomena.length; i += 1) {
-        const entry = galaxyPhenomena[i]!;
-        if (forcedAddress && sameAddress(entry.address, forcedAddress)) continue;
-        const pos =
-          v2Recipe && discNormal && spinTimeS !== 0
-            ? rotateGalacticPosition(entry, galaxy.centre, discNormal, galaxy.radius, spinTimeS)
-            : entry;
-        const dx = pos.x - anchorX;
-        const dy = pos.y - anchorY;
-        const dz = pos.z - anchorZ;
-        if (Math.abs(dx) > maxFlybyM || Math.abs(dy) > maxFlybyM || Math.abs(dz) > maxFlybyM) {
-          continue;
+      if (
+        forced === null &&
+        !activeFlight &&
+        hasSyncedOnce &&
+        forcedAddress === lastSyncForcedAddr &&
+        anchorX === lastSyncAnchorX &&
+        anchorY === lastSyncAnchorY &&
+        anchorZ === lastSyncAnchorZ &&
+        Math.abs(spinTimeS - lastSyncSpinTimeS) < 2.0
+      ) {
+        return;
+      }
+
+      const syncStart = performance.now();
+      const maxFlybyM = 4_500 * LY_M;
+      const maxFlybySq = maxFlybyM * maxFlybyM;
+      const spinActive = Boolean(v2Recipe && phenomDiscNormal && spinTimeS !== 0 && phenomOmega);
+
+      syncCandidates.length = 0;
+
+      if (spinActive && phenomDiscNormal && phenomAxial && phenomRPerp && phenomRingCx && phenomRingCy && phenomRingCz && phenomPx && phenomPy && phenomPz && phenomCx && phenomCy && phenomCz && phenomOmega) {
+        const arx = anchorX - galaxy.centre.x;
+        const ary = anchorY - galaxy.centre.y;
+        const arz = anchorZ - galaxy.centre.z;
+        const anchorAxial = arx * phenomDiscNormal.x + ary * phenomDiscNormal.y + arz * phenomDiscNormal.z;
+        const apx = arx - phenomDiscNormal.x * anchorAxial;
+        const apy = ary - phenomDiscNormal.y * anchorAxial;
+        const apz = arz - phenomDiscNormal.z * anchorAxial;
+        const anchorRPerp = Math.sqrt(apx * apx + apy * apy + apz * apz);
+
+        for (let i = 0; i < phenomCount; i += 1) {
+          if (Math.abs(phenomAxial[i]! - anchorAxial) > maxFlybyM) continue;
+          if (Math.abs(phenomRPerp[i]! - anchorRPerp) > maxFlybyM) continue;
+          const entry = galaxyPhenomena[i]!;
+          if (forcedAddress && sameAddress(entry.address, forcedAddress)) continue;
+
+          let rx = entry.x;
+          let ry = entry.y;
+          let rz = entry.z;
+          const w = phenomOmega[i]!;
+          if (w !== 0) {
+            const angle = w * spinTimeS;
+            const c = Math.cos(angle);
+            const s = Math.sin(angle);
+            rx = phenomRingCx[i]! + phenomPx[i]! * c + phenomCx[i]! * s;
+            ry = phenomRingCy[i]! + phenomPy[i]! * c + phenomCy[i]! * s;
+            rz = phenomRingCz[i]! + phenomPz[i]! * c + phenomCz[i]! * s;
+          }
+
+          const dx = rx - anchorX;
+          const dy = ry - anchorY;
+          const dz = rz - anchorZ;
+          if (dx > maxFlybyM || dx < -maxFlybyM || dy > maxFlybyM || dy < -maxFlybyM || dz > maxFlybyM || dz < -maxFlybyM) {
+            continue;
+          }
+          const distSq = dx * dx + dy * dy + dz * dz;
+          if (distSq <= maxFlybySq) {
+            syncCandidates.push({ item: entry, distSq, rx, ry, rz });
+          }
         }
-        const distSq = dx * dx + dy * dy + dz * dz;
-        if (distSq <= maxFlybyM * maxFlybyM) {
-          candidates.push({ item: entry, distSq, rx: pos.x, ry: pos.y, rz: pos.z });
+      } else {
+        for (let i = 0; i < phenomCount; i += 1) {
+          const entry = galaxyPhenomena[i]!;
+          if (forcedAddress && sameAddress(entry.address, forcedAddress)) continue;
+          const dx = entry.x - anchorX;
+          const dy = entry.y - anchorY;
+          const dz = entry.z - anchorZ;
+          if (dx > maxFlybyM || dx < -maxFlybyM || dy > maxFlybyM || dy < -maxFlybyM || dz > maxFlybyM || dz < -maxFlybyM) {
+            continue;
+          }
+          const distSq = dx * dx + dy * dy + dz * dz;
+          if (distSq <= maxFlybySq) {
+            syncCandidates.push({ item: entry, distSq, rx: entry.x, ry: entry.y, rz: entry.z });
+          }
         }
       }
-      candidates.sort((a, b) => a.distSq - b.distSq);
+
+      syncCandidates.sort((a, b) => a.distSq - b.distSq);
 
       const out: ApproachPhenomenon[] = [];
       const pickable: PickablePhenomenon[] = [];
       if (forced) out.push(forced);
       const maxExtra = 15;
       const minNebulaSepSq = (95 * LY_M) ** 2;
-      const acceptedNebulae: Array<{ rx: number; ry: number; rz: number }> = [];
-      for (let i = 0; i < candidates.length && out.length < maxExtra + (forced ? 1 : 0); i += 1) {
-        const c = candidates[i]!;
+      acceptedNebulaeX.length = 0;
+      acceptedNebulaeY.length = 0;
+      acceptedNebulaeZ.length = 0;
+      for (let i = 0; i < syncCandidates.length && out.length < maxExtra + (forced ? 1 : 0); i += 1) {
+        const c = syncCandidates[i]!;
         if (c.item.kind === 'nebula') {
           let tooClose = false;
-          for (const prev of acceptedNebulae) {
-            const nx = c.rx - prev.rx;
-            const ny = c.ry - prev.ry;
-            const nz = c.rz - prev.rz;
+          for (let j = 0; j < acceptedNebulaeX.length; j += 1) {
+            const nx = c.rx - acceptedNebulaeX[j]!;
+            const ny = c.ry - acceptedNebulaeY[j]!;
+            const nz = c.rz - acceptedNebulaeZ[j]!;
             if (nx * nx + ny * ny + nz * nz < minNebulaSepSq) {
               tooClose = true;
               break;
@@ -1595,7 +1837,9 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
         if (!desc) continue;
         if (Math.sqrt(c.distSq) >= Math.min(desc.radiusM * 600, maxFlybyM)) continue;
         if (c.item.kind === 'nebula') {
-          acceptedNebulae.push({ rx: c.rx, ry: c.ry, rz: c.rz });
+          acceptedNebulaeX.push(c.rx);
+          acceptedNebulaeY.push(c.ry);
+          acceptedNebulaeZ.push(c.rz);
         }
         const offsetM = {
           x: c.rx - nodeOffsetM.x,
@@ -1618,6 +1862,13 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
       }
       currentPickablePhenomena = pickable;
       activeRenderer.setNearbyPhenomena(out);
+      hasSyncedOnce = true;
+      lastSyncAnchorX = anchorX;
+      lastSyncAnchorY = anchorY;
+      lastSyncAnchorZ = anchorZ;
+      lastSyncSpinTimeS = spinTimeS;
+      lastSyncForcedAddr = forcedAddress;
+      perfTracker.recordSyncPhenomena(performance.now() - syncStart);
     };
 
     // A camera at the origin is inside the star. When the URL did not name one, the scene picks a
@@ -1658,9 +1909,16 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
 
     const format = navigator.gpu.getPreferredCanvasFormat();
 
+    const hudEl = document.getElementById('hud');
+    const syncHudPerf = (stats: PerfSnapshot): void => {
+      hudEl?.setAttribute('data-perf', JSON.stringify(stats));
+    };
+
     const created = await createRenderer({
       device: activeGpu.device,
       deviceId: activeGpu.deviceId,
+      hasTimestampQuery: activeGpu.hasTimestampQuery,
+      perfTracker,
       context,
       format,
       canvas,
@@ -1700,11 +1958,14 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
       onFirstFrame: () => {
         ready = true;
         hud.setStatus('ready');
+        syncHudPerf(created.perfStats());
         if (probe) hud.setPrecision(created.precisionReport(), state.precision);
       },
       onStats: (stats) => {
         hud.setFps(stats.fps);
         hud.setClock(stats.time, state.t !== null);
+        syncHudPerf(created.perfStats());
+        diagnosticsPanel?.setFpsBadge(stats.fps);
         // The probe's pixel spread depends on the canvas size, so it is refreshed with the
         // stats rather than set once: a resized window must not keep showing the old number.
         if (probe) hud.setPrecision(created.precisionReport(), state.precision);
@@ -1718,35 +1979,40 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
         // the default view is edge-on, and it would leave the row reading "K-type · 9 planets" at
         // 45 000 ly while the whole galaxy fills the frame.
         const identity = created.galaxyFrame()?.identity ?? 0;
+        let sceneText = currentSceneDescription;
         if (phenomenon) {
-          hud.setScene(`${phenomenon.name} · ${phenomenon.subtitle}`);
+          sceneText = `${phenomenon.name} · ${phenomenon.subtitle}`;
         } else if (system) {
           // The zoom rate follows the orbit distance (eye to target), not the eye's distance from
           // the frame origin: after a pan both move together, so the wheel keeps its feel.
           const distance = orbitDistance(state.camera);
           const boost = notchFactor(distance, WHEEL_BASE) / WHEEL_BASE;
           if (identity > 0.5) {
-            hud.setScene('one galaxy · ×1 real');
+            sceneText = 'one galaxy · ×1 real';
           } else if (boost > 1.02) {
-            hud.setScene(`${describeSystem(system)} · void ×${boost.toFixed(1)}`);
+            sceneText = `${describeSystem(system)} · void ×${boost.toFixed(1)}`;
           } else {
-            hud.setScene(describeSystem(system));
+            sceneText = describeSystem(system);
           }
         } else if (galaxy) {
           // No star at this rung: the galaxy is the whole scene (see `hasSystemScene`). It reads
           // the same as the zoom-out row, because it is the same picture and the same claim.
           if (v2Recipe) {
-            hud.setScene(
+            sceneText =
               identity > 0.5
                 ? `${v2Recipe.morphology} galaxy · ×1 real`
-                : `inside ${v2Recipe.morphology} galaxy · ×1 real`,
-            );
+                : `inside ${v2Recipe.morphology} galaxy · ×1 real`;
           } else {
-            hud.setScene(identity > 0.5 ? 'one galaxy · ×1 real' : 'inside one galaxy · ×1 real');
+            sceneText = identity > 0.5 ? 'one galaxy · ×1 real' : 'inside one galaxy · ×1 real';
           }
         }
+        currentSceneDescription = sceneText;
+        hud.setScene(sceneText);
       },
-      onPipeline: (generation, error) => hud.setPipeline(generation, error),
+      onPipeline: (generation, error) => {
+        currentShaderError = error;
+        hud.setPipeline(generation, error);
+      },
       onTierDrop: (tier) => hud.notice(`quality: ${tier} · long frames`),
     });
 
@@ -1764,9 +2030,12 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
     }
 
     hud.setCamera(state.camera);
-    if (phenomenon) hud.setScene(`${phenomenon.name} · ${phenomenon.subtitle}`);
-    else if (system) hud.setScene(describeSystem(system));
-    else if (galaxy) hud.setScene('one galaxy · ×1 real');
+    if (phenomenon) currentSceneDescription = `${phenomenon.name} · ${phenomenon.subtitle}`;
+    else if (system) currentSceneDescription = describeSystem(system);
+    else if (galaxy) currentSceneDescription = 'one galaxy · ×1 real';
+    hud.setScene(currentSceneDescription);
+    currentFlightStatus = null;
+    ensureDiagnosticsPanelMounted();
 
     // Framing controls. They mutate `state.camera` in place, so the renderer (which holds that
     // reference) picks the change up on the next frame. The URL is rewritten only when a gesture
@@ -1805,6 +2074,16 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
 
     const onKey = (event: KeyboardEvent): void => {
       if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
+      const target = event.target as HTMLElement | null;
+      if (
+        target &&
+        (target instanceof HTMLInputElement ||
+          target instanceof HTMLTextAreaElement ||
+          target instanceof HTMLSelectElement ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
 
       if (event.key === ' ') {
         if (activeFlight) {
@@ -1829,6 +2108,9 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
         hud.setCamera(state.camera);
       } else if (event.key.toLowerCase() === 'f') {
         toggleFullscreen();
+      } else if (event.key === 'F9') {
+        created.resetPerf();
+        syncHudPerf(created.perfStats());
       }
     };
 
@@ -1854,36 +2136,37 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
     //
     // Coordinates convert CSS px → device px with the same DPR clamp the renderer resizes with; the
     // hits are in device pixels because that is the frame the packer reasons in.
-    const onPointerMove = (event: PointerEvent): void => {
-      if (event.buttons !== 0) {
-        // A drag is a camera gesture, not a query. Leaving a label pinned mid-orbit is noise.
-        hud.setFieldLabel(null);
-        return;
-      }
-      // The same clamp the renderer resizes with, so the pointer lands on the pixel the packer meant.
+    let pendingHoverClientX = 0;
+    let pendingHoverClientY = 0;
+    let pickRafId = 0;
+
+    const runHoverPick = (): void => {
+      pickRafId = 0;
       const dpr = renderPixelRatio();
       const rect = canvas.getBoundingClientRect();
-      const x = (event.clientX - rect.left) * dpr;
-      const y = (event.clientY - rect.top) * dpr;
+      const x = (pendingHoverClientX - rect.left) * dpr;
+      const y = (pendingHoverClientY - rect.top) * dpr;
 
       let best: { text: string; distance: number } | null = null;
-      const nodeHit =
-        v2Mode && galaxy
-          ? pickGalaxyNode(
-              galaxy,
-              state.seed,
-              v2Recipe,
-              state.camera,
-              canvas.width,
-              canvas.height,
-              x,
-              y,
-              v2Recipe ? getVisualSpinTimeS(state.t !== null) : 0,
-              nodeOffsetM,
-              14,
-              currentPickablePhenomena,
-            )
-          : null;
+      let nodeHit: ReturnType<typeof pickGalaxyNode> = null;
+      if (v2Mode && galaxy) {
+        const pickStart = performance.now();
+        nodeHit = pickGalaxyNode(
+          galaxy,
+          state.seed,
+          v2Recipe,
+          state.camera,
+          canvas.width,
+          canvas.height,
+          x,
+          y,
+          v2Recipe ? getVisualSpinTimeS(state.t !== null) : 0,
+          nodeOffsetM,
+          14,
+          currentPickablePhenomena,
+        );
+        perfTracker.recordPick(performance.now() - pickStart);
+      }
       if (nodeHit) {
         best = {
           text: `${nodeHit.name} · ${nodeHit.subtitle} · click to travel`,
@@ -1896,7 +2179,7 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
           for (const hit of v2Hits) {
             const dx = hit.screenX - x;
             const dy = hit.screenY - y;
-            const distance = Math.hypot(dx, dy);
+            const distance = Math.sqrt(dx * dx + dy * dy);
             if (distance > hit.radiusPx) continue;
             const norm = distance / hit.radiusPx;
             if (!best || norm < best.distance) {
@@ -1915,7 +2198,7 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
             if (!hit.interactive) continue;
             const dx = hit.screenX - x;
             const dy = hit.screenY - y;
-            const distance = Math.hypot(dx, dy);
+            const distance = Math.sqrt(dx * dx + dy * dy);
             if (distance > hit.radiusPx) continue;
             if (!best || distance / hit.radiusPx < best.distance) {
               best = { text: fieldLabel(hit.address), distance: distance / hit.radiusPx };
@@ -1928,7 +2211,24 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
         hud.setFieldLabel(null);
         return;
       }
-      hud.setFieldLabel(best.text, event.clientX - rect.left, event.clientY - rect.top);
+      hud.setFieldLabel(best.text, pendingHoverClientX - rect.left, pendingHoverClientY - rect.top);
+    };
+
+    const onPointerMove = (event: PointerEvent): void => {
+      if (event.buttons !== 0) {
+        // A drag is a camera gesture, not a query. Leaving a label pinned mid-orbit is noise.
+        if (pickRafId !== 0) {
+          cancelAnimationFrame(pickRafId);
+          pickRafId = 0;
+        }
+        hud.setFieldLabel(null);
+        return;
+      }
+      pendingHoverClientX = event.clientX;
+      pendingHoverClientY = event.clientY;
+      if (pickRafId === 0) {
+        pickRafId = requestAnimationFrame(runHoverPick);
+      }
     };
 
     let clickDownX = 0;
@@ -1997,6 +2297,10 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
 
     const onPointerLeave = (): void => {
       clickTracking = false;
+      if (pickRafId !== 0) {
+        cancelAnimationFrame(pickRafId);
+        pickRafId = 0;
+      }
       canvas.style.cursor = '';
       hud.setFieldLabel(null);
     };
@@ -2012,6 +2316,10 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
     return {
       dispose() {
         cancelActiveFlightLoop();
+        if (pickRafId !== 0) {
+          cancelAnimationFrame(pickRafId);
+          pickRafId = 0;
+        }
         created.setNearbyPhenomena?.([]);
         window.removeEventListener('keydown', onKey);
         window.removeEventListener('ugb:device-lost', onDeviceLost);
@@ -2076,6 +2384,8 @@ if (import.meta.hot) {
   import.meta.hot.dispose(() => {
     disposed = true;
     clearPendingMask();
+    diagnosticsPanel?.dispose();
+    diagnosticsPanel = null;
     app?.dispose();
     app = null;
   });

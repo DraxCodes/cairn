@@ -162,6 +162,60 @@ const HII_PALETTES: readonly Rgb[] = [
   hexLinear('#ff5252'),
 ];
 
+const HOME_GALAXY_CORE_COLOR = hexLinear('#ffdfaa');
+const HOME_GALAXY_MID_COLOR = hexLinear('#f2c088');
+const HOME_GALAXY_ARM_COLOR = hexLinear('#66aeff');
+const HOME_GALAXY_HII_COLOR = hexLinear('#ff5280');
+const HOME_GALAXY_DUST_COLOR = hexLinear('#160c08');
+const DEFAULT_GALAXY_DUST_COLOR = hexLinear('#140805');
+
+const NEBULA_PALETTES: readonly [Rgb, Rgb, Rgb][] = [
+  [hexLinear('#1ad4ff'), hexLinear('#ff7d26'), hexLinear('#a82218')],
+  [hexLinear('#5ce1e6'), hexLinear('#a66cff'), hexLinear('#ff4d8d')],
+  [hexLinear('#ffd166'), hexLinear('#ef476f'), hexLinear('#5e239d')],
+  [hexLinear('#7ae582'), hexLinear('#00a5cf'), hexLinear('#004e64')],
+];
+const NEBULA_DUST_COLOR = hexLinear('#140804');
+
+const BH_BLAZAR_INNER_COLOR = hexLinear('#d9f2ff');
+const BH_WARM_INNER_COLOR = hexLinear('#fff0c8');
+const BH_BLAZAR_OUTER_COLOR = hexLinear('#4f86ff');
+const BH_WARM_OUTER_COLOR = hexLinear('#ff6a1a');
+
+const SUPERNOVA_CORE_COLOR = hexLinear('#e6f7ff');
+const SUPERNOVA_SHELL_PALETTES: readonly Rgb[] = [
+  hexLinear('#ff6b35'),
+  hexLinear('#3ec5ff'),
+  hexLinear('#ff4c98'),
+];
+
+const MEGA_METAL_BY_STYLE: Record<MegaStyle, Rgb> = {
+  'hard-scifi': hexLinear('#6b7888'),
+  forerunner: hexLinear('#9aa8b8'),
+  'cyber-circuit': hexLinear('#2a323d'),
+  crystalline: hexLinear('#7fa9c9'),
+};
+const MEGA_EMISSIVE_BY_STYLE: Record<MegaStyle, Rgb> = {
+  'hard-scifi': hexLinear('#ffaa44'),
+  forerunner: hexLinear('#38d9ff'),
+  'cyber-circuit': hexLinear('#00ffaa'),
+  crystalline: hexLinear('#c77dff'),
+};
+
+const ROGUE_STAR_COLORS = {
+  hot: hexLinear('#9fc4ff'),
+  warmWhite: hexLinear('#eef4ff'),
+  yellow: hexLinear('#ffe8b8'),
+  cool: hexLinear('#ffb47a'),
+} as const;
+
+const ROGUE_PLANET_PALETTES: readonly [Rgb, Rgb, Rgb][] = [
+  [hexLinear('#2f3f58'), hexLinear('#536d8e'), hexLinear('#b84522')],
+  [hexLinear('#3a324d'), hexLinear('#6e5c82'), hexLinear('#c96a38')],
+  [hexLinear('#263d3f'), hexLinear('#496f73'), hexLinear('#6ea8ff')],
+  [hexLinear('#47352e'), hexLinear('#7d5e4e'), hexLinear('#d95a2b')],
+];
+
 const NEBULA_MORPHOLOGIES: readonly NebulaMorphology[] = [
   'diffuse',
   'pillars',
@@ -241,11 +295,11 @@ export function galaxyRecipe(seed: string, objectAddress: Address): GalaxyRecipe
       dustOpacity: 0.85,
       emissionOpacity: 0.72,
       hiiDensity: 0.55,
-      coreColor: hexLinear('#ffdfaa'),
-      midDiskColor: hexLinear('#f2c088'),
-      outerArmColor: hexLinear('#66aeff'),
-      hiiColor: hexLinear('#ff5280'),
-      dustColor: hexLinear('#160c08'),
+      coreColor: HOME_GALAXY_CORE_COLOR,
+      midDiskColor: HOME_GALAXY_MID_COLOR,
+      outerArmColor: HOME_GALAXY_ARM_COLOR,
+      hiiColor: HOME_GALAXY_HII_COLOR,
+      dustColor: HOME_GALAXY_DUST_COLOR,
       orientation: {
         tiltRad: (-30 * Math.PI) / 180,
         yawRad: 0.35,
@@ -337,7 +391,7 @@ export function galaxyRecipe(seed: string, objectAddress: Address): GalaxyRecipe
     midDiskColor: jitterRgb(rng, [coreBase[0] * 0.85, coreBase[1] * 0.78, coreBase[2] * 0.72], 0.08),
     outerArmColor: jitterRgb(rng, armBase, 0.08),
     hiiColor: jitterRgb(rng, rng.pick(HII_PALETTES), 0.06),
-    dustColor: hexLinear('#140805'),
+    dustColor: DEFAULT_GALAXY_DUST_COLOR,
     orientation: { tiltRad, yawRad, rollRad },
     smbhEnabled: rng.chance(0.88),
     smbhMassScale: rng.range(0.5, 2.8),
@@ -348,13 +402,7 @@ export function galaxyRecipe(seed: string, objectAddress: Address): GalaxyRecipe
 export function nebulaRecipe(seed: string, address: Address): NebulaRecipe {
   const rng = createRng(fnv1a32(`${seed}|${formatAddress(address)}|nebula-recipe|v2`));
   const morphology = rng.pick(NEBULA_MORPHOLOGIES);
-  const palettes: readonly [Rgb, Rgb, Rgb][] = [
-    [hexLinear('#1ad4ff'), hexLinear('#ff7d26'), hexLinear('#a82218')],
-    [hexLinear('#5ce1e6'), hexLinear('#a66cff'), hexLinear('#ff4d8d')],
-    [hexLinear('#ffd166'), hexLinear('#ef476f'), hexLinear('#5e239d')],
-    [hexLinear('#7ae582'), hexLinear('#00a5cf'), hexLinear('#004e64')],
-  ];
-  const [innerColor, midColor, outerColor] = rng.pick(palettes);
+  const [innerColor, midColor, outerColor] = rng.pick(NEBULA_PALETTES);
   return {
     morphology,
     radiusM: rng.range(2, 45) * LY_M,
@@ -366,7 +414,7 @@ export function nebulaRecipe(seed: string, address: Address): NebulaRecipe {
     innerColor: jitterRgb(rng, innerColor, 0.05),
     midColor: jitterRgb(rng, midColor, 0.05),
     outerColor: jitterRgb(rng, outerColor, 0.05),
-    dustColor: hexLinear('#140804'),
+    dustColor: NEBULA_DUST_COLOR,
   };
 }
 
@@ -387,8 +435,8 @@ export function blackHoleRecipe(seed: string, address: Address): BlackHoleRecipe
       diskStyle,
       accretionOpacity: diskStyle === 'sgr-a-dim' ? 0.55 : rng.range(0.85, 1.3),
       accretionRadius: 11 + gal.smbhMassScale * 4,
-      innerColor: hexLinear(diskStyle === 'blazar-quasar' ? '#d9f2ff' : '#fff0c8'),
-      outerColor: hexLinear(diskStyle === 'blazar-quasar' ? '#4f86ff' : '#ff6a1a'),
+      innerColor: diskStyle === 'blazar-quasar' ? BH_BLAZAR_INNER_COLOR : BH_WARM_INNER_COLOR,
+      outerColor: diskStyle === 'blazar-quasar' ? BH_BLAZAR_OUTER_COLOR : BH_WARM_OUTER_COLOR,
       jetStrength: gal.smbhJetStrength,
       inclinationRad: rng.range(-0.65, 0.65),
     };
@@ -403,8 +451,8 @@ export function blackHoleRecipe(seed: string, address: Address): BlackHoleRecipe
     diskStyle,
     accretionOpacity: diskStyle === 'sgr-a-dim' ? rng.range(0.35, 0.65) : rng.range(0.8, 1.35),
     accretionRadius: rng.range(4.2, 8.5),
-    innerColor: hexLinear(diskStyle === 'blazar-quasar' ? '#d9f2ff' : '#fff0c8'),
-    outerColor: hexLinear(diskStyle === 'blazar-quasar' ? '#4f86ff' : '#ff6a1a'),
+    innerColor: diskStyle === 'blazar-quasar' ? BH_BLAZAR_INNER_COLOR : BH_WARM_INNER_COLOR,
+    outerColor: diskStyle === 'blazar-quasar' ? BH_BLAZAR_OUTER_COLOR : BH_WARM_OUTER_COLOR,
     jetStrength:
       diskStyle === 'blazar-quasar'
         ? rng.range(0.6, 1.2)
@@ -420,12 +468,8 @@ export function supernovaRecipe(seed: string, address: Address): SupernovaRecipe
   return {
     phase: rng.range(0.1, 0.92),
     radiusM: rng.range(0.8, 14) * LY_M,
-    coreColor: hexLinear('#e6f7ff'),
-    shellColor: rng.pick([
-      hexLinear('#ff6b35'),
-      hexLinear('#3ec5ff'),
-      hexLinear('#ff4c98'),
-    ]),
+    coreColor: SUPERNOVA_CORE_COLOR,
+    shellColor: rng.pick(SUPERNOVA_SHELL_PALETTES),
   };
 }
 
@@ -433,25 +477,13 @@ export function megastructureRecipe(seed: string, address: Address): Megastructu
   const rng = createRng(fnv1a32(`${seed}|${formatAddress(address)}|mega-recipe|v2`));
   const kind = rng.pick(MEGASTRUCTURE_KINDS);
   const style = rng.pick(MEGA_STYLES);
-  const metalByStyle: Record<MegaStyle, Rgb> = {
-    'hard-scifi': hexLinear('#6b7888'),
-    forerunner: hexLinear('#9aa8b8'),
-    'cyber-circuit': hexLinear('#2a323d'),
-    crystalline: hexLinear('#7fa9c9'),
-  };
-  const emissiveByStyle: Record<MegaStyle, Rgb> = {
-    'hard-scifi': hexLinear('#ffaa44'),
-    forerunner: hexLinear('#38d9ff'),
-    'cyber-circuit': hexLinear('#00ffaa'),
-    crystalline: hexLinear('#c77dff'),
-  };
   const isIntergalactic = address.levels.length <= 4;
   return {
     kind,
     style,
     radiusM: (isIntergalactic ? rng.range(8, 40) : rng.range(0.8, 3.5)) * AU_M,
-    metalColor: metalByStyle[style],
-    emissiveColor: emissiveByStyle[style],
+    metalColor: MEGA_METAL_BY_STYLE[style],
+    emissiveColor: MEGA_EMISSIVE_BY_STYLE[style],
     hostStarTempK: rng.range(3800, 9500),
   };
 }
@@ -461,12 +493,12 @@ export function rogueStarRecipe(seed: string, address: Address): RogueStarRecipe
   const tempK = rng.range(3100, 18000);
   const color: Rgb =
     tempK > 10000
-      ? hexLinear('#9fc4ff')
+      ? ROGUE_STAR_COLORS.hot
       : tempK > 6500
-        ? hexLinear('#eef4ff')
+        ? ROGUE_STAR_COLORS.warmWhite
         : tempK > 5000
-          ? hexLinear('#ffe8b8')
-          : hexLinear('#ffb47a');
+          ? ROGUE_STAR_COLORS.yellow
+          : ROGUE_STAR_COLORS.cool;
   return {
     tempK,
     radiusM: rng.range(0.05, 0.8) * AU_M,
@@ -477,13 +509,7 @@ export function rogueStarRecipe(seed: string, address: Address): RogueStarRecipe
 
 export function roguePlanetRecipe(seed: string, address: Address): RoguePlanetRecipe {
   const rng = createRng(fnv1a32(`${seed}|${formatAddress(address)}|rogue-planet|v2`));
-  const basePalettes: readonly [Rgb, Rgb, Rgb][] = [
-    [hexLinear('#2f3f58'), hexLinear('#536d8e'), hexLinear('#b84522')],
-    [hexLinear('#3a324d'), hexLinear('#6e5c82'), hexLinear('#c96a38')],
-    [hexLinear('#263d3f'), hexLinear('#496f73'), hexLinear('#6ea8ff')],
-    [hexLinear('#47352e'), hexLinear('#7d5e4e'), hexLinear('#d95a2b')],
-  ];
-  const [baseColor, bandColor, glowColor] = rng.pick(basePalettes);
+  const [baseColor, bandColor, glowColor] = rng.pick(ROGUE_PLANET_PALETTES);
   const hasRing = rng.chance(0.35);
   return {
     radiusM: rng.range(0.02, 0.08) * AU_M,

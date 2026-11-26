@@ -29,7 +29,7 @@ import {
   type NebulaMorphology,
   type Rgb,
 } from '../universe/v2';
-import { cameraBasis, multiply, reverseZProjection, viewFromBasis, type Vec3 } from './camera';
+import { cameraBasis, multiply, reverseZProjection, viewFromBasis, type CameraBasis, type Vec3 } from './camera';
 import { STAR_CORE_RADIUS, displayScaleM } from './system-scene';
 
 export type PhenomenonKind =
@@ -354,10 +354,12 @@ export function writePhenomenonUniform(
   time: number,
   opacity: number = 1,
   centerOffsetM: Vec3 = { x: 0, y: 0, z: 0 },
+  sharedView?: { readonly basis: CameraBasis; readonly viewProj: Float32Array },
 ): void {
   const scaleM = Math.max(desc.radiusM, 1);
-  const basis = cameraBasis(camera.yaw, camera.pitch);
-  const viewProj = multiply(reverseZProjection(aspect, NEAR_UNITS), viewFromBasis(basis));
+  const basis = sharedView?.basis ?? cameraBasis(camera.yaw, camera.pitch);
+  const viewProj =
+    sharedView?.viewProj ?? multiply(reverseZProjection(aspect, NEAR_UNITS), viewFromBasis(basis));
 
   out.set(viewProj, 0);
 

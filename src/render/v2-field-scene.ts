@@ -105,13 +105,122 @@ function formatDistanceLabel(distanceM: number): string {
   return `${kpc.toFixed(0)} kpc`;
 }
 
+interface PreparedSkyObject {
+  readonly kindCode: number;
+  readonly name: string;
+  readonly subtitlePrefix: string;
+  readonly radiusM: number;
+  readonly salt: number;
+  readonly arms: number;
+  readonly pitch: number;
+  readonly barStrength: number;
+  readonly bulgeRadius: number;
+  readonly armSpread: number;
+  readonly armNoise: number;
+  readonly dustOpacity: number;
+  readonly emissionOpacity: number;
+  readonly hiiDensity: number;
+  readonly coreColor: Rgb;
+  readonly armColor: Rgb;
+  readonly discU: Vec3 | null;
+  readonly discV: Vec3 | null;
+}
+
+const preparedSkyCache = new WeakMap<SpatialObject, { seed: string; data: PreparedSkyObject }>();
+const homeBasisCache = new WeakMap<GalaxyRecipe, { u: Vec3; v: Vec3 }>();
+const homeSaltCache = new Map<string, number>();
+
+function getPreparedSkyObject(seed: string, obj: SpatialObject): PreparedSkyObject {
+  const cached = preparedSkyCache.get(obj);
+  if (cached && cached.seed === seed) return cached.data;
+
+  const salt = (fnv1a32(`${seed}|${obj.address.levels.join('.')}`) % 10000) / 100;
+  let data: PreparedSkyObject;
+
+  if (obj.kind === 'galaxy') {
+    const recipe = galaxyRecipe(seed, obj.address);
+    const discBasis = galaxyDiscBasis(recipe.orientation);
+    data = {
+      kindCode: kindCodeFor('galaxy', recipe.morphology),
+      name: v2ObjectName(seed, obj.address, 'galaxy'),
+      subtitlePrefix: `${recipe.morphology} galaxy`,
+      radiusM: recipe.radiusM,
+      salt,
+      arms: recipe.armCount,
+      pitch: recipe.spiralPitch,
+      barStrength: recipe.barStrength,
+      bulgeRadius: recipe.bulgeRadius,
+      armSpread: recipe.armSpread,
+      armNoise: recipe.armNoise,
+      dustOpacity: recipe.dustOpacity,
+      emissionOpacity: recipe.emissionOpacity,
+      hiiDensity: recipe.hiiDensity,
+      coreColor: recipe.coreColor,
+      armColor: recipe.outerArmColor,
+      discU: discBasis.u,
+      discV: discBasis.v,
+    };
+  } else {
+    let coreColor: Rgb = [1, 0.9, 0.7];
+    let armColor: Rgb = [0.4, 0.85, 1.0];
+    let subtitlePrefix: string = obj.kind;
+
+    if (obj.kind === 'rogue-star') {
+      const r = rogueStarRecipe(seed, obj.address);
+      coreColor = r.color;
+      armColor = r.color;
+      subtitlePrefix = `rogue star (${Math.round(r.tempK)} K)`;
+    } else if (obj.kind === 'black-hole') {
+      const bh = blackHoleRecipe(seed, obj.address);
+      coreColor = bh.innerColor;
+      armColor = bh.outerColor;
+      subtitlePrefix = `${bh.diskStyle} black hole`;
+    } else if (obj.kind === 'megastructure') {
+      const mega = megastructureRecipe(seed, obj.address);
+      coreColor = mega.metalColor;
+      armColor = mega.emissiveColor;
+      subtitlePrefix = `${mega.style} ${mega.kind}`;
+    }
+
+    data = {
+      kindCode: kindCodeFor(obj.kind),
+      name: v2ObjectName(seed, obj.address, obj.kind),
+      subtitlePrefix,
+      radiusM: obj.radiusM,
+      salt,
+      arms: 0,
+      pitch: 0,
+      barStrength: 0,
+      bulgeRadius: 0.2,
+      armSpread: 0.4,
+      armNoise: 0.2,
+      dustOpacity: 0,
+      emissionOpacity: 0.6,
+      hiiDensity: 0,
+      coreColor,
+      armColor,
+      discU: null,
+      discV: null,
+    };
+  }
+
+  preparedSkyCache.set(obj, { seed, data });
+  return data;
+}
+
 function packBodyInstance(
   out: Float32Array,
   index: number,
-  centerUnits: Vec3,
+  cx: number,
+  cy: number,
+  cz: number,
   kindCode: number,
-  axisUUnits: Vec3,
-  axisVUnits: Vec3,
+  ux: number,
+  uy: number,
+  uz: number,
+  vx: number,
+  vy: number,
+  vz: number,
   arms: number,
   pitch: number,
   barStrength: number,
@@ -128,19 +237,19 @@ function packBodyInstance(
   radiusUnits: number,
 ): void {
   const b = index * BODY_INSTANCE_FLOATS;
-  out[b + 0] = centerUnits.x;
-  out[b + 1] = centerUnits.y;
-  out[b + 2] = centerUnits.z;
+  out[b + 0] = cx;
+  out[b + 1] = cy;
+  out[b + 2] = cz;
   out[b + 3] = kindCode;
 
-  out[b + 4] = axisUUnits.x;
-  out[b + 5] = axisUUnits.y;
-  out[b + 6] = axisUUnits.z;
+  out[b + 4] = ux;
+  out[b + 5] = uy;
+  out[b + 6] = uz;
   out[b + 7] = arms;
 
-  out[b + 8] = axisVUnits.x;
-  out[b + 9] = axisVUnits.y;
-  out[b + 10] = axisVUnits.z;
+  out[b + 8] = vx;
+  out[b + 9] = vy;
+  out[b + 10] = vz;
   out[b + 11] = pitch;
 
   out[b + 12] = barStrength;
@@ -182,33 +291,53 @@ export function writeV2BodyFrame(
   const focalPx = viewportHeightPx / (2 * Math.tan(FOV_Y_RAD / 2));
   const basis = cameraBasis(camera.yaw, camera.pitch);
   const viewProjection = multiply(reverseZProjection(aspect, NEAR_UNITS), viewFromBasis(basis));
+  const invScaleM = 1 / scaleM;
+  const invFocalPx = 1 / focalPx;
+  const ndcScaleX = focalPx / (viewportWidthPx * 0.5);
+  const ndcScaleY = focalPx / (viewportHeightPx * 0.5);
+  const fwdX = basis.forward.x;
+  const fwdY = basis.forward.y;
+  const fwdZ = basis.forward.z;
+  const rightX = basis.right.x;
+  const rightY = basis.right.y;
+  const rightZ = basis.right.z;
+  const upX = basis.up.x;
+  const upY = basis.up.y;
+  const upZ = basis.up.z;
 
   let write = 0;
 
   // Instance 0: home galaxy's continuous procedural gas/dust/bulge body behind the 60k stars.
   if (originRecipe && homeCentreRelM && homeBodyOpacity > 0.005 && write < V2_BODY_MAX_INSTANCES) {
-    const cx = (homeCentreRelM.x - camera.x) / scaleM;
-    const cy = (homeCentreRelM.y - camera.y) / scaleM;
-    const cz = (homeCentreRelM.z - camera.z) / scaleM;
-    const radiusUnits = originRecipe.radiusM / scaleM;
-    const discBasis = galaxyDiscBasis(originRecipe.orientation);
-    const salt = (fnv1a32(`${seed}|home-body`) % 10000) / 100;
+    const cx = (homeCentreRelM.x - camera.x) * invScaleM;
+    const cy = (homeCentreRelM.y - camera.y) * invScaleM;
+    const cz = (homeCentreRelM.z - camera.z) * invScaleM;
+    const radiusUnits = originRecipe.radiusM * invScaleM;
+    let discBasis = homeBasisCache.get(originRecipe);
+    if (!discBasis) {
+      const full = galaxyDiscBasis(originRecipe.orientation);
+      discBasis = { u: full.u, v: full.v };
+      homeBasisCache.set(originRecipe, discBasis);
+    }
+    let salt = homeSaltCache.get(seed);
+    if (salt === undefined) {
+      salt = (fnv1a32(`${seed}|home-body`) % 10000) / 100;
+      homeSaltCache.set(seed, salt);
+    }
 
     packBodyInstance(
       out,
       write,
-      { x: cx, y: cy, z: cz },
+      cx,
+      cy,
+      cz,
       kindCodeFor('galaxy', originRecipe.morphology),
-      {
-        x: discBasis.u.x * radiusUnits,
-        y: discBasis.u.y * radiusUnits,
-        z: discBasis.u.z * radiusUnits,
-      },
-      {
-        x: discBasis.v.x * radiusUnits,
-        y: discBasis.v.y * radiusUnits,
-        z: discBasis.v.z * radiusUnits,
-      },
+      discBasis.u.x * radiusUnits,
+      discBasis.u.y * radiusUnits,
+      discBasis.u.z * radiusUnits,
+      discBasis.v.x * radiusUnits,
+      discBasis.v.y * radiusUnits,
+      discBasis.v.z * radiusUnits,
       originRecipe.armCount,
       originRecipe.spiralPitch,
       originRecipe.barStrength,
@@ -243,36 +372,39 @@ export function writeV2BodyFrame(
     const dx = obj.position.x - camRootX;
     const dy = obj.position.y - camRootY;
     const dz = obj.position.z - camRootZ;
-    const distanceM = Math.hypot(dx, dy, dz);
+    const distanceM = Math.sqrt(dx * dx + dy * dy + dz * dz);
     if (!(distanceM > 0)) return;
 
     // Project camera-relative direction onto view basis for fast frustum culling + hit-box position.
-    const camDot = dx * basis.forward.x + dy * basis.forward.y + dz * basis.forward.z;
+    const camDot = dx * fwdX + dy * fwdY + dz * fwdZ;
     if (camDot <= 0) return;
 
-    const rightDot = dx * basis.right.x + dy * basis.right.y + dz * basis.right.z;
-    const upDot = dx * basis.up.x + dy * basis.up.y + dz * basis.up.z;
-    const ndcX = (rightDot / camDot) * (focalPx / (viewportWidthPx * 0.5));
-    const ndcY = (upDot / camDot) * (focalPx / (viewportHeightPx * 0.5));
+    const rightDot = dx * rightX + dy * rightY + dz * rightZ;
+    const upDot = dx * upX + dy * upY + dz * upZ;
+    const ndcX = (rightDot / camDot) * ndcScaleX;
+    const ndcY = (upDot / camDot) * ndcScaleY;
 
     // Allow generous margin so large nearby galaxies whose edges enter the frame still render.
-    if (Math.abs(ndcX) > 1.35 || Math.abs(ndcY) > 1.35) return;
+    if (ndcX > 1.35 || ndcX < -1.35 || ndcY > 1.35 || ndcY < -1.35) return;
 
     const screenX = (ndcX * 0.5 + 0.5) * viewportWidthPx;
     const screenY = (0.5 - ndcY * 0.5) * viewportHeightPx;
 
-    const centerUnits: Vec3 = { x: dx / scaleM, y: dy / scaleM, z: dz / scaleM };
-    const salt = (fnv1a32(`${seed}|${obj.address.levels.join('.')}`) % 10000) / 100;
+    const prep = getPreparedSkyObject(seed, obj);
+    const cx = dx * invScaleM;
+    const cy = dy * invScaleM;
+    const cz = dz * invScaleM;
 
     if (obj.kind === 'galaxy') {
-      const recipe = galaxyRecipe(seed, obj.address);
-      const apparentRadiusPx = (recipe.radiusM / distanceM) * focalPx;
+      const apparentRadiusPx = (prep.radiusM / distanceM) * focalPx;
       // Enforce a subtle minimum angular size so distant galaxies remain visible glowing smudges
       // rather than collapsing below sub-pixel visibility.
       const minPx = isDeep ? 2.6 : 3.4;
-      const effectiveRadiusM = Math.max(recipe.radiusM, (minPx * distanceM) / focalPx);
-      const radiusUnits = effectiveRadiusM / scaleM;
-      const discBasis = galaxyDiscBasis(recipe.orientation);
+      const minRadiusM = minPx * distanceM * invFocalPx;
+      const effectiveRadiusM = prep.radiusM > minRadiusM ? prep.radiusM : minRadiusM;
+      const radiusUnits = effectiveRadiusM * invScaleM;
+      const discU = prep.discU!;
+      const discV = prep.discV!;
 
       // Keep distant galaxies below `ceil_lum 0.79` while reading brightly in the open sky.
       const brightness = isDeep ? 0.24 : Math.min(0.42, 0.22 + apparentRadiusPx * 0.004);
@@ -280,41 +412,39 @@ export function writeV2BodyFrame(
       packBodyInstance(
         out,
         write,
-        centerUnits,
-        kindCodeFor('galaxy', recipe.morphology),
-        {
-          x: discBasis.u.x * radiusUnits,
-          y: discBasis.u.y * radiusUnits,
-          z: discBasis.u.z * radiusUnits,
-        },
-        {
-          x: discBasis.v.x * radiusUnits,
-          y: discBasis.v.y * radiusUnits,
-          z: discBasis.v.z * radiusUnits,
-        },
-        recipe.armCount,
-        recipe.spiralPitch,
-        recipe.barStrength,
-        recipe.bulgeRadius,
-        recipe.armSpread,
-        recipe.armNoise,
-        recipe.dustOpacity,
-        recipe.emissionOpacity,
+        cx,
+        cy,
+        cz,
+        prep.kindCode,
+        discU.x * radiusUnits,
+        discU.y * radiusUnits,
+        discU.z * radiusUnits,
+        discV.x * radiusUnits,
+        discV.y * radiusUnits,
+        discV.z * radiusUnits,
+        prep.arms,
+        prep.pitch,
+        prep.barStrength,
+        prep.bulgeRadius,
+        prep.armSpread,
+        prep.armNoise,
+        prep.dustOpacity,
+        prep.emissionOpacity,
         brightness,
-        salt,
-        recipe.coreColor,
-        recipe.hiiDensity,
-        recipe.outerArmColor,
+        prep.salt,
+        prep.coreColor,
+        prep.hiiDensity,
+        prep.armColor,
         radiusUnits,
       );
       write += 1;
 
-      const hitRadiusPx = Math.max(8, apparentRadiusPx);
+      const hitRadiusPx = apparentRadiusPx > 8 ? apparentRadiusPx : 8;
       hits.push({
         address: obj.address,
         kind: 'galaxy',
-        name: v2ObjectName(seed, obj.address, 'galaxy'),
-        subtitle: `${recipe.morphology} galaxy · ${formatDistanceLabel(distanceM)}`,
+        name: prep.name,
+        subtitle: `${prep.subtitlePrefix} · ${formatDistanceLabel(distanceM)}`,
         distanceM,
         screenX,
         screenY,
@@ -324,41 +454,31 @@ export function writeV2BodyFrame(
       // Intergalactic rogue star, black hole, or megastructure — enforce a visible beacon footprint
       // so the user can actually spot and visit intergalactic anomalies across Mpc voids.
       const minPx = obj.kind === 'rogue-star' ? 3.5 : 5.5;
-      const effectiveRadiusM = Math.max(obj.radiusM, (minPx * distanceM) / focalPx);
-      const radiusUnits = effectiveRadiusM / scaleM;
-
-      let coreColor: Rgb = [1, 0.9, 0.7];
-      let armColor: Rgb = [0.4, 0.85, 1.0];
-      let subtitle = `${obj.kind} · ${formatDistanceLabel(distanceM)}`;
-      let brightness = 0.45;
-
-      if (obj.kind === 'rogue-star') {
-        const r = rogueStarRecipe(seed, obj.address);
-        coreColor = r.color;
-        armColor = r.color;
-        subtitle = `rogue star (${Math.round(r.tempK)} K) · ${formatDistanceLabel(distanceM)}`;
-        brightness = 0.52;
-      } else if (obj.kind === 'black-hole') {
-        const bh = blackHoleRecipe(seed, obj.address);
-        coreColor = bh.innerColor;
-        armColor = bh.outerColor;
-        subtitle = `${bh.diskStyle} black hole · ${formatDistanceLabel(distanceM)}`;
-        brightness = 0.55;
-      } else if (obj.kind === 'megastructure') {
-        const mega = megastructureRecipe(seed, obj.address);
-        coreColor = mega.metalColor;
-        armColor = mega.emissiveColor;
-        subtitle = `${mega.style} ${mega.kind} · ${formatDistanceLabel(distanceM)}`;
-        brightness = 0.58;
-      }
+      const minRadiusM = minPx * distanceM * invFocalPx;
+      const effectiveRadiusM = obj.radiusM > minRadiusM ? obj.radiusM : minRadiusM;
+      const radiusUnits = effectiveRadiusM * invScaleM;
+      const brightness =
+        obj.kind === 'rogue-star'
+          ? 0.52
+          : obj.kind === 'black-hole'
+            ? 0.55
+            : obj.kind === 'megastructure'
+              ? 0.58
+              : 0.45;
 
       packBodyInstance(
         out,
         write,
-        centerUnits,
-        kindCodeFor(obj.kind),
-        { x: radiusUnits, y: 0, z: 0 },
-        { x: 0, y: radiusUnits, z: 0 },
+        cx,
+        cy,
+        cz,
+        prep.kindCode,
+        radiusUnits,
+        0,
+        0,
+        0,
+        radiusUnits,
+        0,
         0,
         0,
         0,
@@ -368,10 +488,10 @@ export function writeV2BodyFrame(
         0,
         0.6,
         brightness,
-        salt,
-        coreColor,
+        prep.salt,
+        prep.coreColor,
         0,
-        armColor,
+        prep.armColor,
         radiusUnits,
       );
       write += 1;
@@ -379,8 +499,8 @@ export function writeV2BodyFrame(
       hits.push({
         address: obj.address,
         kind: obj.kind,
-        name: v2ObjectName(seed, obj.address, obj.kind),
-        subtitle,
+        name: prep.name,
+        subtitle: `${prep.subtitlePrefix} · ${formatDistanceLabel(distanceM)}`,
         distanceM,
         screenX,
         screenY,

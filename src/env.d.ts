@@ -110,6 +110,8 @@ interface UniverseDebug {
   }[];
   /** Null unless the URL asked for `precision=fixed` or `precision=naive`. */
   readonly precisionReport: UniversePrecisionReport | null;
+  readonly perf: import('./render/perf-metrics').PerfSnapshot | null;
+  resetPerf(): void;
   sampleCanvas(): Promise<{ mean: number; stdev: number; samples: number }>;
   /** Debug only: stall the next N frames so the tier watchdog can be observed. */
   forceSlowFrames(frames: number): void;

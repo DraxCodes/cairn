@@ -81,3 +81,14 @@ fn fbm3(p: vec3f, salt: f32) -> f32 {
   }
   return sum;
 }
+
+// 2-octave fast variants matching fbm / fbm3 mean and dynamic range for distant LODs & secondary samples.
+fn fbm2(p: vec2f, salt: f32) -> f32 {
+  let q = p + vec2f(salt, salt * 0.61);
+  return value_noise(q) * 0.625 + value_noise(q * 2.03 + vec2f(1.7, 9.2)) * 0.3125;
+}
+
+fn fbm3_2(p: vec3f, salt: f32) -> f32 {
+  let q = p + vec3f(salt, salt * 0.61, salt * 0.37);
+  return value_noise3(q) * 0.5833 + value_noise3(q * 2.03 + vec3f(1.7, 9.2, 3.4)) * 0.2917;
+}

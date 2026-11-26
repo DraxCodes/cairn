@@ -43,6 +43,14 @@ fn vs_star(
   @location(1) radius: f32,
   @location(2) color: vec4f,
 ) -> StarOut {
+  if (color.a <= 0.0001) {
+    var out: StarOut;
+    out.position = vec4f(2.0, 2.0, 2.0, 1.0);
+    out.color = vec4f(0.0);
+    out.uv = vec2f(0.0);
+    return out;
+  }
+
   var corners = array<vec2f, 6>(
     vec2f(-1.0, -1.0), vec2f(1.0, -1.0), vec2f(-1.0, 1.0),
     vec2f(-1.0, 1.0), vec2f(1.0, -1.0), vec2f(1.0, 1.0),
@@ -54,12 +62,13 @@ fn vs_star(
   let spin = galaxy.disc_normal_spin.w;
   let disc_r = galaxy.disc_centre_radius.w;
   if (spin != 0.0 && disc_r > 0.0) {
+    let inv_disc_r = 1.0 / disc_r;
     let c = galaxy.disc_centre_radius.xyz;
     let n = normalize(galaxy.disc_normal_spin.xyz);
     let rel = center - c;
     let axial = dot(n, rel);
     let rel_perp = rel - n * axial;
-    let r_norm = length(rel_perp / disc_r);
+    let r_norm = length(rel_perp) * inv_disc_r;
     if (r_norm > 1e-5) {
       let r_core = 0.14;
       let r_clamp = max(r_norm, 0.015);
@@ -68,8 +77,8 @@ fn vs_star(
       let ca = cos(angle);
       let sa = sin(angle);
       rotated_center = c + n * axial + rel_perp * ca + cross(n, rel_perp) * sa;
-      let orig_dist = max(length(center / disc_r), 1e-12);
-      let rot_dist = length(rotated_center / disc_r);
+      let orig_dist = max(length(center) * inv_disc_r, 1e-12);
+      let rot_dist = length(rotated_center) * inv_disc_r;
       scaled_radius = radius * (rot_dist / orig_dist);
     }
   }

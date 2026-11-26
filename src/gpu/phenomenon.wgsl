@@ -64,15 +64,21 @@ fn rotate_tilt_x(p: vec3f, angle: f32) -> vec3f {
   return vec3f(p.x, p.y * c - p.z * s, p.y * s + p.z * c);
 }
 
-fn render_nebula(ro: vec3f, rd: vec3f) -> vec4f {
+fn ign(frag_xy: vec2f) -> f32 {
+  return fract(52.9829189 * fract(dot(frag_xy, vec2f(0.06711056, 0.00583715))));
+}
+
+fn render_nebula(ro: vec3f, rd: vec3f, frag_xy: vec2f, opacity: f32) -> vec4f {
   let hit = intersect_sphere(ro, rd, 1.55);
   if (hit.y < 0.0 || hit.x > hit.y) {
     return vec4f(0.0);
   }
   let t_start = max(0.0, hit.x);
   let t_end = hit.y;
-  let steps = 14;
+  let cam_dist = length(ro);
+  let steps = select(select(12, 9, cam_dist > 3.5), 6, cam_dist > 10.0 || opacity < 0.25);
   let dt = (t_end - t_start) / f32(steps);
+  let jitter = ign(frag_xy);
 
   let time = phenom.params_a.x;
   let salt = phenom.params_a.y;
@@ -86,14 +92,18 @@ fn render_nebula(ro: vec3f, rd: vec3f) -> vec4f {
   var transmit = 1.0;
 
   for (var i = 0; i < steps; i = i + 1) {
-    let t = t_start + (f32(i) + 0.5) * dt;
+    let t = t_start + (f32(i) + jitter) * dt;
     let p = ro + rd * t;
     let r = length(p);
     let radial = smoothstep(1.52, 0.35, r) * smoothstep(cavity * 0.45, cavity + 0.35, r);
+    if (radial <= 0.002) {
+      continue;
+    }
+    let wp = p * 1.4 + vec3f(salt, salt * 0.61, salt * 0.37);
     let warp_vec = vec3f(
-      fbm3(p * 1.4 + vec3f(time * 0.015, 0.0, 0.0), salt),
-      fbm3(p * 1.4 + vec3f(0.0, 3.1, 0.0), salt + 5.7),
-      fbm3(p * 1.4 + vec3f(0.0, 0.0, 7.3), salt + 11.3),
+      value_noise3(wp + vec3f(time * 0.015, 0.0, 0.0)),
+      value_noise3(wp + vec3f(0.0, 3.1, 0.0) + vec3f(5.7)),
+      value_noise3(wp + vec3f(0.0, 0.0, 7.3) + vec3f(11.3)),
     ) - vec3f(0.5);
     let q = p * noise_scale + warp_vec * warp_strength;
     let d_raw = fbm3(q, salt + 1.9);
@@ -106,7 +116,10 @@ fn render_nebula(ro: vec3f, rd: vec3f) -> vec4f {
         mix(phenom.color_a.rgb, phenom.color_b.rgb, col_t * 2.0),
         col_t < 0.5,
       );
-      let dust = clamp(fbm3(q * 1.9, salt + 21.0) * dust_density * 0.35, 0.0, 0.65);
+      var dust = 0.0;
+      if (dust_density > 0.01) {
+        dust = clamp(fbm3_2(q * 1.9, salt + 21.0) * dust_density * 0.35, 0.0, 0.65);
+      }
       let step_alpha = 1.0 - exp(-density * dt * 2.1);
       accum = accum + transmit * emit_col * step_alpha * (1.0 - dust * 0.5);
       transmit = transmit * exp(-(density + dust * density) * dt * 1.15);
@@ -184,15 +197,17 @@ fn render_black_hole(ro: vec3f, rd: vec3f) -> vec4f {
   return vec4f(total, alpha);
 }
 
-fn render_supernova(ro: vec3f, rd: vec3f) -> vec4f {
+fn render_supernova(ro: vec3f, rd: vec3f, frag_xy: vec2f, opacity: f32) -> vec4f {
   let hit = intersect_sphere(ro, rd, 1.55);
   if (hit.y < 0.0 || hit.x > hit.y) {
     return vec4f(0.0);
   }
   let t_start = max(0.0, hit.x);
   let t_end = hit.y;
-  let steps = 28;
+  let cam_dist = length(ro);
+  let steps = select(18, 12, cam_dist > 5.0 || opacity < 0.25);
   let dt = (t_end - t_start) / f32(steps);
+  let jitter = ign(frag_xy);
   let time = phenom.params_a.x;
   let salt = phenom.params_a.y;
   let phase = clamp(phenom.params_a.z, 0.1, 0.95);
@@ -202,17 +217,24 @@ fn render_supernova(ro: vec3f, rd: vec3f) -> vec4f {
   var transmit = 1.0;
 
   for (var i = 0; i < steps; i = i + 1) {
-    let t = t_start + (f32(i) + 0.5) * dt;
+    let t = t_start + (f32(i) + jitter) * dt;
     let p = ro + rd * t;
     let r = length(p);
     let shell_dist = abs(r - shell_r);
+    let shell_env = exp(-(shell_dist * shell_dist) / 0.09);
+    if (shell_env < 0.008) {
+      continue;
+    }
     let fil = fbm3(p * 3.2 + vec3f(time * 0.03), salt);
-    let density = exp(-(shell_dist * shell_dist) / 0.09) * smoothstep(0.26, 0.76, fil) * 1.65;
+    let density = shell_env * smoothstep(0.26, 0.76, fil) * 1.65;
     if (density > 0.005) {
       let col = mix(phenom.color_a.rgb, phenom.color_b.rgb, clamp(r / 1.3, 0.0, 1.0));
       let a = 1.0 - exp(-density * dt * 2.2);
       accum = accum + transmit * col * a;
       transmit = transmit * exp(-density * dt * 1.2);
+      if (transmit < 0.02) {
+        break;
+      }
     }
   }
 
@@ -466,11 +488,11 @@ fn fs_phenomenon(in: PhenomOut) -> @location(0) vec4f {
 
   var out_col = vec4f(0.0);
   if (kind == 0) {
-    out_col = render_nebula(ro, rd);
+    out_col = render_nebula(ro, rd, in.position.xy, opacity);
   } else if (kind == 1) {
     out_col = render_black_hole(ro, rd);
   } else if (kind == 2) {
-    out_col = render_supernova(ro, rd);
+    out_col = render_supernova(ro, rd, in.position.xy, opacity);
   } else if (kind == 3) {
     out_col = render_rogue_star(ro, rd);
   } else if (kind == 5) {

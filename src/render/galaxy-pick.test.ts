@@ -162,4 +162,28 @@ describe('pickGalaxyNode', () => {
     expect(poiHit!.address).toEqual(poi.address);
     expect(poiHit!.name).toBe(poi.name);
   });
+
+  it('produces identical hits across cached hover queries at timeS > 0 and invalidates on camera change', () => {
+    const galaxy = generateGalaxyV2('ugb-0', V2_HOME_GALAXY_ADDRESS, 'low');
+    const recipe = galaxyRecipe('ugb-0', V2_HOME_GALAXY_ADDRESS);
+    const smbh = galaxy.stars.find((s) => isSmbhAddress(s.address))!;
+    const horiz = Math.hypot(smbh.x, smbh.z);
+    const yaw = Math.atan2(-smbh.x, -smbh.z);
+    const pitch = Math.atan2(smbh.y, horiz);
+    const cam = { x: 0, y: 0, z: 0, yaw, pitch, target: { x: 0, y: 0, z: 0 } };
+
+    // Query misses around the center, then hits center on a cached pass at the same time bucket.
+    const missHit = pickGalaxyNode(galaxy, 'ugb-0', recipe, cam, 1280, 800, 80, 80, 12.5);
+    const smbhHit = pickGalaxyNode(galaxy, 'ugb-0', recipe, cam, 1280, 800, 640, 400, 12.5);
+    const smbhHit2 = pickGalaxyNode(galaxy, 'ugb-0', recipe, cam, 1280, 800, 640, 400, 12.5);
+    expect(smbhHit).not.toBeNull();
+    expect(smbhHit!.name).toBe('Sagittarius A*');
+    expect(smbhHit2).toEqual(smbhHit);
+    expect(missHit?.name).not.toBe('Sagittarius A*');
+
+    // Rotating the camera away must invalidate the cached grid immediately.
+    const awayCam = { x: 0, y: 0, z: 0, yaw: yaw + Math.PI, pitch: -pitch, target: { x: 0, y: 0, z: 0 } };
+    const awayHit = pickGalaxyNode(galaxy, 'ugb-0', recipe, awayCam, 1280, 800, 640, 400, 12.5);
+    expect(awayHit?.name).not.toBe('Sagittarius A*');
+  });
 });
