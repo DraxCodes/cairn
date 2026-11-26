@@ -4,10 +4,13 @@ import { DEFAULT_CAMERA } from '../../state/url-state';
 import { GALAXY_TIER_STARS } from '../galaxy';
 import {
   V2_HOME_GALAXY_ADDRESS,
+  classifyNode,
+  galaxyCentreOffsetV2,
   galaxyRecipe,
   generateGalaxyV2,
   v2ObjectAddress,
   type GalaxyMorphology,
+  type NodeKind,
 } from './index';
 
 describe('generateGalaxyV2', () => {
@@ -54,5 +57,63 @@ describe('generateGalaxyV2', () => {
 
   it('keeps DEFAULT_CAMERA importable and does not mutate recipe state', () => {
     expect(DEFAULT_CAMERA.x).toBe(0);
+  });
+
+  it('places the Milky Way centre 0.55 R from the home star', () => {
+    const recipe = galaxyRecipe('ugb-0', V2_HOME_GALAXY_ADDRESS);
+    const centre = galaxyCentreOffsetV2(recipe);
+    const distanceM = Math.hypot(centre.x, centre.y, centre.z);
+    const expected = 0.55 * recipe.radiusM;
+    expect(distanceM / expected).toBeCloseTo(1, 12);
+  });
+
+  it('is deterministic for the same seed, address and tier, and differs across seeds', () => {
+    const a = generateGalaxyV2('ugb-0', V2_HOME_GALAXY_ADDRESS, 'low');
+    const b = generateGalaxyV2('ugb-0', V2_HOME_GALAXY_ADDRESS, 'low');
+    expect(a.stars).toHaveLength(b.stars.length);
+
+    for (let i = 0; i < a.stars.length; i += 137) {
+      const sa = a.stars[i]!;
+      const sb = b.stars[i]!;
+      expect(sb.x).toBe(sa.x);
+      expect(sb.y).toBe(sa.y);
+      expect(sb.z).toBe(sa.z);
+      expect(sb.brightness).toBe(sa.brightness);
+      expect(sb.size).toBe(sa.size);
+      expect(sb.color).toEqual(sa.color);
+      expect(formatAddress(sb.address)).toBe(formatAddress(sa.address));
+    }
+
+    const other = generateGalaxyV2('ugb-1', V2_HOME_GALAXY_ADDRESS, 'low');
+    expect(other.stars).toHaveLength(a.stars.length);
+    let differences = 0;
+    for (let i = 1; i < a.stars.length; i += 137) {
+      if (other.stars[i]!.x !== a.stars[i]!.x || other.stars[i]!.z !== a.stars[i]!.z) {
+        differences += 1;
+      }
+    }
+    expect(differences).toBeGreaterThan(0);
+  });
+
+  it('emits nebula, black-hole, supernova and megastructure node addresses in the rich home galaxy', () => {
+    const galaxy = generateGalaxyV2('ugb-0', V2_HOME_GALAXY_ADDRESS, 'rich');
+    expect(galaxy.stars).toHaveLength(
+      1 + GALAXY_TIER_STARS.rich.local + GALAXY_TIER_STARS.rich.disc,
+    );
+
+    const firstAddressByKind = new Map<NodeKind, string>();
+    for (const star of galaxy.stars) {
+      if (star.home || star.address.levels.length !== 6) continue;
+      const kind = classifyNode('ugb-0', star.address);
+      if (!firstAddressByKind.has(kind)) {
+        firstAddressByKind.set(kind, formatAddress(star.address));
+      }
+    }
+
+    for (const kind of ['nebula', 'black-hole', 'supernova', 'megastructure'] as const) {
+      const address = firstAddressByKind.get(kind);
+      expect(address).toBeDefined();
+      expect(address).toMatch(/^v2\/0\.0\.0\.0\.\d+\.\d+$/);
+    }
   });
 });
