@@ -99,23 +99,27 @@ describe('v2 interruptible continuous flight', () => {
     expect(flight.currentRootPos).toEqual(flight.targetRootPos);
   });
 
-  it('advances slipstream across intergalactic distances and arrives cleanly', () => {
-    const dest = v2ObjectAddress(1, 0, -1, 0);
+  it('advances slipstream across galactic distances and arrives cleanly', () => {
+    const dest = v2NodeAddress(V2_HOME_GALAXY_ADDRESS, 0, 42);
     const drive = DEFAULT_DRIVE_REGISTRY.get('slipstream')!;
-    let flight = startFlight('ugb-0', V2_HOME_GALAXY_ADDRESS, dest, drive)!;
+    let flight = startFlight(
+      'ugb-0',
+      V2_HOME_GALAXY_ADDRESS,
+      dest,
+      drive,
+      { x: 0, y: 0, z: 0 },
+      { x: 24_000 * LY_M, y: 0, z: 0 },
+    )!;
     expect(flight).not.toBeNull();
     expect(flight.progress).toBe(0);
     expect(flight.arrived).toBe(false);
 
     const simScale = visualSimTimeScale(drive, flight.totalDistanceM);
-    let prevRemaining = flight.remainingM;
-    for (let i = 0; i < 4; i += 1) {
-      flight = stepFlight(flight, 0.5, simScale);
-      expect(flight.remainingM).toBeLessThanOrEqual(prevRemaining);
-      prevRemaining = flight.remainingM;
-    }
+    flight = stepFlight(flight, 2.0, simScale);
+    expect(flight.arrived).toBe(false);
+    expect(flight.remainingM).toBeCloseTo(16_000 * LY_M, -14);
 
-    for (let i = 0; i < 40 && !flight.arrived; i += 1) {
+    for (let i = 0; i < 12 && !flight.arrived; i += 1) {
       flight = stepFlight(flight, 0.5, simScale);
     }
 
