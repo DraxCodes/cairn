@@ -20,15 +20,27 @@ import { GALAXY_RADIUS_MAX_M } from './render/scale';
 import {
   V2_HOME_GALAXY_ADDRESS,
   V2_OBJECT_DEPTH,
+  V2_SOL_ADDRESS,
+  classifyIntergalactic,
   classifyNode,
   galaxyCentreOffsetV2,
   galaxyRecipe,
   generateGalaxyV2,
   isV2Address,
+  objectPositionV2,
+  queryLocalField,
   v2KindOf,
+  v2NodeName,
+  v2ObjectName,
   v2ObjectOf,
   type GalaxyRecipe,
+  type NodeKind,
 } from './universe/v2';
+import {
+  defaultPhenomenonCamera,
+  resolveV2Phenomenon,
+  type V2PhenomenonDescriptor,
+} from './render/v2-phenomenon-scene';
 import { placement } from './universe/placement';
 import { galaxyFraming, nearestAnchors, planZoomOut } from './universe/navigation';
 import { planTravel, type TravelPlan } from './universe/travel';
@@ -365,9 +377,40 @@ const COMPASS_ANCHOR_LIMIT = 3;
  * The pin is only offered when it sits in the same galaxy as the current place: distance across
  * galaxies is unmodelled (ADR-0010), so a row for one would show a made-up number.
  */
-function compassEntries(galaxy: Galaxy, address: Address, from: Address | null): CompassEntry[] {
+function compassEntries(
+  galaxy: Galaxy | null,
+  address: Address,
+  from: Address | null,
+): CompassEntry[] {
   const v2Mode = isV2Address(address);
   const v2Obj = v2Mode ? v2ObjectOf(address) : null;
+
+  if (v2Mode && !galaxy && v2Obj) {
+    // Intergalactic anomaly in the void: offer the 3 nearest neighbouring galaxies.
+    const pos = objectPositionV2(state.seed, v2Obj);
+    if (!pos) return [];
+    return queryLocalField(state.seed, pos, 1)
+      .filter((o) => o.kind === 'galaxy' && !sameAddress(o.address, v2Obj))
+      .map((o) => {
+        const offset = {
+          x: o.position.x - pos.x,
+          y: o.position.y - pos.y,
+          z: o.position.z - pos.z,
+        };
+        return {
+          address: o.address,
+          label: v2ObjectName(state.seed, o.address, 'galaxy'),
+          distanceM: Math.hypot(offset.x, offset.y, offset.z),
+          offset,
+          note: 'galaxy',
+        };
+      })
+      .sort((a, b) => a.distanceM - b.distanceM)
+      .slice(0, 3);
+  }
+
+  if (!galaxy) return [];
+
   let origin = { x: 0, y: 0, z: 0 };
   if (v2Mode) {
     if (v2Obj && !sameAddress(address, v2Obj)) {
@@ -377,15 +420,55 @@ function compassEntries(galaxy: Galaxy, address: Address, from: Address | null):
   } else {
     origin = placement(state.seed, address) ?? { x: 0, y: 0, z: 0 };
   }
-  const anchors = nearestAnchors(galaxy.stars, address, origin, COMPASS_ANCHOR_LIMIT);
 
-  const entries: CompassEntry[] = anchors.map((anchor) => ({
-    address: anchor.address,
-    label: anchor.home ? 'home star' : formatAddress(anchor.address),
-    distanceM: anchor.distanceM,
-    offset: anchor.offset,
-    note: anchor.home ? 'home' : null,
-  }));
+  const entries: CompassEntry[] = [];
+
+  if (v2Mode && v2Obj) {
+    // Surface Sol (in Milky Way) plus one nearby sample of each phenomenon kind.
+    if (sameAddress(v2Obj, V2_HOME_GALAXY_ADDRESS) && !sameAddress(address, V2_SOL_ADDRESS)) {
+      const solDist = Math.hypot(origin.x, origin.y, origin.z) || LY_M;
+      entries.push({
+        address: V2_SOL_ADDRESS,
+        label: 'Sol',
+        distanceM: solDist,
+        offset: { x: -origin.x, y: -origin.y, z: -origin.z },
+        note: 'home star',
+      });
+    }
+
+    const wanted: NodeKind[] = ['nebula', 'black-hole', 'supernova', 'megastructure'];
+    const found = new Set<NodeKind>();
+    for (let i = 1; i < galaxy.stars.length && found.size < wanted.length; i += 1) {
+      const star = galaxy.stars[i]!;
+      if (sameAddress(star.address, address)) continue;
+      const kind = classifyNode(state.seed, star.address);
+      if (kind === 'star-system' || found.has(kind)) continue;
+      found.add(kind);
+      const offset = {
+        x: star.x - origin.x,
+        y: star.y - origin.y,
+        z: star.z - origin.z,
+      };
+      entries.push({
+        address: star.address,
+        label: v2NodeName(state.seed, star.address, kind),
+        distanceM: Math.hypot(offset.x, offset.y, offset.z),
+        offset,
+        note: kind,
+      });
+    }
+  } else {
+    const anchors = nearestAnchors(galaxy.stars, address, origin, COMPASS_ANCHOR_LIMIT);
+    for (const anchor of anchors) {
+      entries.push({
+        address: anchor.address,
+        label: anchor.home ? 'home star' : formatAddress(anchor.address),
+        distanceM: anchor.distanceM,
+        offset: anchor.offset,
+        note: anchor.home ? 'home' : null,
+      });
+    }
+  }
 
   const sameParentGalaxy = v2Mode
     ? Boolean(from && v2Obj && v2ObjectOf(from) && sameAddress(v2ObjectOf(from)!, v2Obj))
@@ -527,8 +610,10 @@ function openingCamera(
   seed: string,
   address: Address,
   system: StarSystem | null,
+  phenomenon: V2PhenomenonDescriptor | null = null,
 ): Camera | null {
   if (system) return defaultSystemCamera(system);
+  if (phenomenon) return defaultPhenomenonCamera(phenomenon);
   if (isV2Address(address)) {
     const v2Obj = v2ObjectOf(address);
     if (!v2Obj) return null;
@@ -555,11 +640,13 @@ function plainCamera(): Camera {
  * keeps "reload the arrival link" and "arrive by travel" the same state.
  */
 function arrivalCamera(seed: string, address: Address): Camera {
+  const phenomenon = isV2Address(address) ? resolveV2Phenomenon(seed, address) : null;
+  if (phenomenon) return defaultPhenomenonCamera(phenomenon);
   const systemAllowed = isV2Address(address)
     ? v2KindOf(address) === 'node' && classifyNode(seed, address) === 'star-system'
     : hasSystemScene(address);
   const system = systemAllowed ? resolveSystem(seed, address) : null;
-  return openingCamera(seed, address, system) ?? plainCamera();
+  return openingCamera(seed, address, system, null) ?? plainCamera();
 }
 
 async function init(attempt: number): Promise<AppHandle> {
@@ -611,15 +698,20 @@ async function init(attempt: number): Promise<AppHandle> {
     // `galaxy` below supplies even when `system` is null.
     const v2Mode = isV2Address(state.address);
     const v2Obj = v2Mode ? v2ObjectOf(state.address) : null;
+    const v2IsGalaxy = Boolean(v2Obj && classifyIntergalactic(state.seed, v2Obj) === 'galaxy');
+    const phenomenon = !probe && v2Mode ? resolveV2Phenomenon(state.seed, state.address) : null;
     const systemAllowed = v2Mode
       ? v2KindOf(state.address) === 'node' && classifyNode(state.seed, state.address) === 'star-system'
       : hasSystemScene(state.address);
 
     const system = probe || !systemAllowed ? null : resolveSystem(state.seed, state.address);
-    const v2Recipe: GalaxyRecipe | null = !probe && v2Obj ? galaxyRecipe(state.seed, v2Obj) : null;
+    const v2Recipe: GalaxyRecipe | null =
+      !probe && v2Obj && v2IsGalaxy ? galaxyRecipe(state.seed, v2Obj) : null;
     const galaxy = !probe
       ? v2Obj
-        ? generateGalaxyV2(state.seed, v2Obj, GALAXY_TIER)
+        ? v2IsGalaxy
+          ? generateGalaxyV2(state.seed, v2Obj, GALAXY_TIER)
+          : null
         : state.address.levels.length >= GALAXY_DEPTH
           ? generateGalaxy(state.seed, state.address, GALAXY_TIER)
           : null
@@ -630,7 +722,7 @@ async function init(attempt: number): Promise<AppHandle> {
     // framing that shows what is there and writes it back to the URL. The precision probe is
     // exempt: its camera is part of the negative control and must stay exactly as the link set it.
     if (!state.cameraExplicit && !probe) {
-      const framing = openingCamera(state.seed, state.address, system);
+      const framing = openingCamera(state.seed, state.address, system, phenomenon);
       if (framing) {
         state.camera = framing;
         state.cameraExplicit = true;
@@ -640,8 +732,8 @@ async function init(attempt: number): Promise<AppHandle> {
     // The compass is built from the population the picture already draws, so an anchor is a light
     // you can see (ADR-0011) and the search costs one pass over an array that exists anyway. The
     // `from` pin is appended only when the link carried one and it is not the place itself.
-    currentCompass = galaxy ? compassEntries(galaxy, state.address, state.from) : [];
-    if (galaxy) hud.setCompass(currentCompass);
+    currentCompass = v2Mode || galaxy ? compassEntries(galaxy, state.address, state.from) : [];
+    if (currentCompass.length > 0) hud.setCompass(currentCompass);
 
     gpu = await initDevice();
     if (disposed || attempt !== bootGeneration) {
@@ -677,6 +769,7 @@ async function init(attempt: number): Promise<AppHandle> {
       galaxyAddress: !v2Mode && galaxy ? galaxyAddressOf(state.address) : null,
       v2GalaxyAddress: v2Obj,
       v2GalaxyRecipe: v2Recipe,
+      phenomenon,
       galaxyTier: GALAXY_TIER,
       precision: probe,
       precisionMode: state.precision ?? 'fixed',
@@ -709,7 +802,9 @@ async function init(attempt: number): Promise<AppHandle> {
         // the default view is edge-on, and it would leave the row reading "K-type · 9 planets" at
         // 45 000 ly while the whole galaxy fills the frame.
         const identity = created.galaxyFrame()?.identity ?? 0;
-        if (system) {
+        if (phenomenon) {
+          hud.setScene(`${phenomenon.name} · ${phenomenon.subtitle}`);
+        } else if (system) {
           // The zoom rate follows the orbit distance (eye to target), not the eye's distance from
           // the frame origin: after a pan both move together, so the wheel keeps its feel.
           const distance = orbitDistance(state.camera);
@@ -752,7 +847,8 @@ async function init(attempt: number): Promise<AppHandle> {
     }
 
     hud.setCamera(state.camera);
-    if (system) hud.setScene(describeSystem(system));
+    if (phenomenon) hud.setScene(`${phenomenon.name} · ${phenomenon.subtitle}`);
+    else if (system) hud.setScene(describeSystem(system));
     else if (galaxy) hud.setScene('one galaxy · ×1 real');
 
     // Framing controls. They mutate `state.camera` in place, so the renderer (which holds that
@@ -763,11 +859,17 @@ async function init(attempt: number): Promise<AppHandle> {
     // the galaxy, so it gets the same orbit/pan/zoom. The zoom ceiling is the **current galaxy's**
     // own (`galaxyMaxDistanceM(radius)`): a small galaxy's wheel would otherwise retreat four
     // decades past anything it can show, and a large one's ceiling would be inside its own disc.
-    const frameScaleM = system ? displayScaleM(system) : SYSTEM_EXTENT_M;
+    const frameScaleM = system
+      ? displayScaleM(system)
+      : phenomenon
+        ? phenomenon.radiusM
+        : SYSTEM_EXTENT_M;
     const maxDistanceM = galaxy
       ? galaxyMaxDistanceM(galaxy.radius)
-      : GALAXY_MAX_DISTANCE_M;
-    const controls = system || galaxy
+      : phenomenon
+        ? phenomenon.radiusM * 40
+        : GALAXY_MAX_DISTANCE_M;
+    const controls = system || galaxy || phenomenon
       ? attachOrbitControls({
           element: canvas,
           camera: state.camera,
@@ -851,12 +953,14 @@ async function init(attempt: number): Promise<AppHandle> {
           const norm = distance / hit.radiusPx;
           if (!best || norm < best.distance) {
             best = {
-              text: `${hit.name} · ${hit.subtitle} · ${formatAddress(hit.address)}`,
+              text: `${hit.name} · ${hit.subtitle} · click to travel`,
               distance: norm,
             };
           }
         }
+        canvas.style.cursor = best ? 'pointer' : '';
       } else {
+        canvas.style.cursor = '';
         for (const hit of created.fieldHits()) {
           // Only a smudge is named. A point-tier galaxy is deliberately a star, and labelling it would
           // answer the ambiguity ADR-0022's point tier exists to create.
@@ -878,12 +982,58 @@ async function init(attempt: number): Promise<AppHandle> {
       hud.setFieldLabel(best.text, event.clientX - rect.left, event.clientY - rect.top);
     };
 
-    const onPointerLeave = (): void => hud.setFieldLabel(null);
+    let clickDownX = 0;
+    let clickDownY = 0;
+    let clickTracking = false;
+
+    const onPointerDown = (event: PointerEvent): void => {
+      if (event.button !== 0) return;
+      clickDownX = event.clientX;
+      clickDownY = event.clientY;
+      clickTracking = true;
+    };
+
+    const onPointerUp = (event: PointerEvent): void => {
+      if (!clickTracking || event.button !== 0) return;
+      clickTracking = false;
+      if (Math.hypot(event.clientX - clickDownX, event.clientY - clickDownY) >= 5) return;
+
+      const v2Hits = created.v2FieldHits();
+      if (v2Hits.length === 0) return;
+      const dpr = renderPixelRatio();
+      const rect = canvas.getBoundingClientRect();
+      const x = (event.clientX - rect.left) * dpr;
+      const y = (event.clientY - rect.top) * dpr;
+
+      let chosen: Address | null = null;
+      let bestNorm = Infinity;
+      for (const hit of v2Hits) {
+        const dist = Math.hypot(hit.screenX - x, hit.screenY - y);
+        if (dist > hit.radiusPx) continue;
+        const norm = dist / hit.radiusPx;
+        if (norm < bestNorm) {
+          bestNorm = norm;
+          chosen = hit.address;
+        }
+      }
+      if (chosen) {
+        hud.setFieldLabel(null);
+        commitTravel(formatAddress(chosen));
+      }
+    };
+
+    const onPointerLeave = (): void => {
+      clickTracking = false;
+      canvas.style.cursor = '';
+      hud.setFieldLabel(null);
+    };
 
     window.addEventListener('keydown', onKey);
     window.addEventListener('ugb:device-lost', onDeviceLost);
     window.addEventListener('popstate', onPopState);
     canvas.addEventListener('pointermove', onPointerMove);
+    canvas.addEventListener('pointerdown', onPointerDown);
+    canvas.addEventListener('pointerup', onPointerUp);
     canvas.addEventListener('pointerleave', onPointerLeave);
 
     return {
@@ -892,7 +1042,10 @@ async function init(attempt: number): Promise<AppHandle> {
         window.removeEventListener('ugb:device-lost', onDeviceLost);
         window.removeEventListener('popstate', onPopState);
         canvas.removeEventListener('pointermove', onPointerMove);
+        canvas.removeEventListener('pointerdown', onPointerDown);
+        canvas.removeEventListener('pointerup', onPointerUp);
         canvas.removeEventListener('pointerleave', onPointerLeave);
+        canvas.style.cursor = '';
         hud.setFieldLabel(null);
         controls?.dispose();
         created.dispose();

@@ -39,11 +39,22 @@
  *   this file can make alone.
  */
 
-import { sameAddress, type Address } from '../frame/address';
+import { ancestorAddress, formatAddress, sameAddress, type Address } from '../frame/address';
+import { fnv1a32 } from '../lib/hash';
+import { createRng } from '../lib/random';
 import { GALAXY_DEPTH, LY_M, galaxyAddressOf } from './disc';
 import { galaxyPosition } from './layout';
 import { SYSTEM_DEPTH, SECTOR_DEPTH } from './levels';
 import { placement, starKind } from './placement';
+import {
+  V2_NODE_DEPTH,
+  V2_OBJECT_DEPTH,
+  V2_SOL_ADDRESS_STR,
+  galaxyRecipe,
+  isV2Address,
+  objectPositionV2,
+  v2ObjectOf,
+} from './v2';
 
 const SECONDS_PER_DAY = 86_400;
 const SPEED_OF_LIGHT_M_PER_S = 299_792_458;
@@ -88,6 +99,26 @@ export const WORMHOLE_ELAPSED_S = 3_600;
 /** The root-frame position of any place, metres: the galaxy's position plus its offset inside it. */
 export function rootPosition(seed: string, address: Address): { x: number; y: number; z: number } | null {
   if (address.levels.length === 0) return null;
+  if (isV2Address(address)) {
+    const obj = v2ObjectOf(address);
+    if (!obj) return null;
+    const base = objectPositionV2(seed, obj);
+    if (!base) return null;
+    if (address.levels.length <= V2_OBJECT_DEPTH) return base;
+    const nodeAddr = ancestorAddress(address, V2_NODE_DEPTH);
+    if (formatAddress(nodeAddr) === V2_SOL_ADDRESS_STR) return base;
+
+    const recipe = galaxyRecipe(seed, obj);
+    const rng = createRng(fnv1a32(`${seed}|${formatAddress(nodeAddr)}|node-pos|v2`));
+    const r = recipe.radiusM * (0.05 + 0.8 * Math.sqrt(rng.next()));
+    const theta = rng.range(0, Math.PI * 2);
+    const z = rng.range(-0.06, 0.06) * recipe.radiusM;
+    return {
+      x: base.x + r * Math.cos(theta),
+      y: base.y + z,
+      z: base.z + r * Math.sin(theta),
+    };
+  }
   const galaxy = galaxyPosition(seed, galaxyAddressOf(address));
   if (!galaxy) return null;
   const offset = placement(seed, address) ?? { x: 0, y: 0, z: 0 };
@@ -191,6 +222,19 @@ function refused(
 
 /** The recommended method for a pair: hyperspace across galaxies, else the same-galaxy rule. */
 function recommendedMethod(from: Address, to: Address): TravelMethod {
+  if (isV2Address(from) && isV2Address(to)) {
+    const objA = v2ObjectOf(from);
+    const objB = v2ObjectOf(to);
+    if (objA && objB && !sameAddress(objA, objB)) return 'hyperspace';
+    if (
+      from.levels.length >= V2_NODE_DEPTH &&
+      to.levels.length >= V2_NODE_DEPTH &&
+      sameAddress(ancestorAddress(from, V2_NODE_DEPTH), ancestorAddress(to, V2_NODE_DEPTH))
+    ) {
+      return 'impulse';
+    }
+    return 'warp';
+  }
   if (!sameAddress(galaxyAddressOf(from), galaxyAddressOf(to))) return 'hyperspace';
   return methodForPair(from, to);
 }

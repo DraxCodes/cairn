@@ -1,0 +1,299 @@
+/**
+ * Resolves v2 non-galaxy addresses (nebulae, black holes, supernovae, rogue stars,
+ * megastructures) into scene descriptors and packs the uniform buffer for `phenomenon.wgsl`.
+ */
+
+import { formatAddress, type Address } from '../frame/address';
+import { orbitTo } from '../input/orbit-controls';
+import { fnv1a32 } from '../lib/hash';
+import type { Camera } from '../state/url-state';
+import {
+  V2_OBJECT_DEPTH,
+  blackHoleRecipe,
+  classifyIntergalactic,
+  classifyNode,
+  isV2Address,
+  megastructureRecipe,
+  nebulaRecipe,
+  rogueStarRecipe,
+  supernovaRecipe,
+  v2KindOf,
+  v2NodeName,
+  v2ObjectName,
+  type BlackHoleDiskStyle,
+  type MegastructureKind,
+  type NebulaMorphology,
+  type Rgb,
+} from '../universe/v2';
+import { cameraBasis, multiply, reverseZProjection, viewFromBasis } from './camera';
+
+export type PhenomenonKind =
+  | 'nebula'
+  | 'black-hole'
+  | 'supernova'
+  | 'rogue-star'
+  | 'megastructure';
+
+/** 48 floats (192 bytes): mat4 + 8 vec4f. */
+export const PHENOMENON_FLOATS = 48;
+export const PHENOMENON_BYTES = PHENOMENON_FLOATS * 4;
+
+const NEAR_UNITS = 0.002;
+
+const KIND_CODE: Record<PhenomenonKind, number> = {
+  nebula: 0,
+  'black-hole': 1,
+  supernova: 2,
+  'rogue-star': 3,
+  megastructure: 4,
+};
+
+const NEBULA_MORPHOLOGY_CODE: Record<NebulaMorphology, number> = {
+  diffuse: 0,
+  pillars: 1,
+  planetary: 2,
+  bipolar: 3,
+  filament: 4,
+  reflection: 5,
+  crab: 6,
+  horsehead: 7,
+  'hand-of-god': 8,
+  rosette: 9,
+  'cats-eye': 10,
+  'witch-head': 11,
+};
+
+const BH_STYLE_CODE: Record<BlackHoleDiskStyle, number> = {
+  'thin-keplerian': 0,
+  'blazar-quasar': 1,
+  'sgr-a-dim': 2,
+  'tidal-disruption': 3,
+};
+
+const MEGA_KIND_CODE: Record<MegastructureKind, number> = {
+  'dyson-swarm': 0,
+  'dyson-sphere': 1,
+  ringworld: 2,
+  gate: 3,
+  'derelict-array': 4,
+};
+
+export interface V2PhenomenonDescriptor {
+  readonly kind: PhenomenonKind;
+  readonly address: Address;
+  readonly name: string;
+  readonly subtitle: string;
+  readonly radiusM: number;
+  readonly subkindCode: number;
+  readonly param1: number;
+  readonly param2: number;
+  readonly param3: number;
+  readonly param4: number;
+  readonly param5: number;
+  readonly colorA: Rgb;
+  readonly colorB: Rgb;
+  readonly colorC: Rgb;
+  readonly seedSalt: number;
+}
+
+function buildDescriptor(
+  seed: string,
+  address: Address,
+  kind: PhenomenonKind,
+  name: string,
+): V2PhenomenonDescriptor {
+  const salt = (fnv1a32(`${seed}|${formatAddress(address)}|phenom`) % 10000) / 100;
+
+  if (kind === 'nebula') {
+    const r = nebulaRecipe(seed, address);
+    return {
+      kind,
+      address,
+      name,
+      subtitle: `${r.morphology} nebula`,
+      radiusM: r.radiusM,
+      subkindCode: NEBULA_MORPHOLOGY_CODE[r.morphology],
+      param1: r.cavityRadius,
+      param2: r.gasDensity,
+      param3: r.dustDensity,
+      param4: r.noiseScale,
+      param5: r.warpStrength,
+      colorA: r.innerColor,
+      colorB: r.midColor,
+      colorC: r.outerColor,
+      seedSalt: salt,
+    };
+  }
+
+  if (kind === 'black-hole') {
+    const r = blackHoleRecipe(seed, address);
+    return {
+      kind,
+      address,
+      name,
+      subtitle: `${r.diskStyle} black hole`,
+      radiusM: r.radiusM,
+      subkindCode: BH_STYLE_CODE[r.diskStyle],
+      param1: r.spin,
+      param2: r.accretionOpacity,
+      param3: r.jetStrength,
+      param4: r.inclinationRad,
+      param5: r.accretionRadius,
+      colorA: r.innerColor,
+      colorB: r.outerColor,
+      colorC: [0.05, 0.05, 0.08],
+      seedSalt: salt,
+    };
+  }
+
+  if (kind === 'supernova') {
+    const r = supernovaRecipe(seed, address);
+    return {
+      kind,
+      address,
+      name,
+      subtitle: `supernova remnant`,
+      radiusM: r.radiusM,
+      subkindCode: 0,
+      param1: r.phase,
+      param2: 1.0,
+      param3: 0.4,
+      param4: 2.8,
+      param5: 1.0,
+      colorA: r.coreColor,
+      colorB: r.shellColor,
+      colorC: r.shellColor,
+      seedSalt: salt,
+    };
+  }
+
+  if (kind === 'rogue-star') {
+    const r = rogueStarRecipe(seed, address);
+    return {
+      kind,
+      address,
+      name,
+      subtitle: `rogue star (${Math.round(r.tempK)} K)`,
+      radiusM: r.radiusM,
+      subkindCode: 0,
+      param1: r.luminosity,
+      param2: 1.0,
+      param3: 0,
+      param4: 1.0,
+      param5: 1.0,
+      colorA: r.color,
+      colorB: r.color,
+      colorC: r.color,
+      seedSalt: salt,
+    };
+  }
+
+  const r = megastructureRecipe(seed, address);
+  return {
+    kind: 'megastructure',
+    address,
+    name,
+    subtitle: `${r.style} ${r.kind}`,
+    radiusM: r.radiusM,
+    subkindCode: MEGA_KIND_CODE[r.kind],
+    param1: 1.0,
+    param2: 1.0,
+    param3: 0,
+    param4: 1.0,
+    param5: 1.0,
+    colorA: r.metalColor,
+    colorB: r.emissiveColor,
+    colorC: [1.0, 0.88, 0.68],
+    seedSalt: salt,
+  };
+}
+
+/**
+ * Resolve a v2 address to its phenomenon scene descriptor, or `null` if the address is a
+ * galaxy or a normal star system (which use the galaxy / orrery scenes instead).
+ */
+export function resolveV2Phenomenon(
+  seed: string,
+  address: Address,
+): V2PhenomenonDescriptor | null {
+  if (!isV2Address(address)) return null;
+  const levelKind = v2KindOf(address);
+
+  if (levelKind === 'intergalactic' && address.levels.length === V2_OBJECT_DEPTH) {
+    const igKind = classifyIntergalactic(seed, address);
+    if (igKind === 'galaxy') return null;
+    return buildDescriptor(seed, address, igKind, v2ObjectName(seed, address, igKind));
+  }
+
+  if (levelKind === 'node') {
+    const nodeKind = classifyNode(seed, address);
+    if (nodeKind === 'star-system') return null;
+    return buildDescriptor(seed, address, nodeKind, v2NodeName(seed, address, nodeKind));
+  }
+
+  return null;
+}
+
+export function defaultPhenomenonCamera(desc: V2PhenomenonDescriptor): Camera {
+  return orbitTo(0.45, -0.35, desc.radiusM * 3.2);
+}
+
+export function writePhenomenonUniform(
+  out: Float32Array,
+  desc: V2PhenomenonDescriptor,
+  camera: Camera,
+  aspect: number,
+  time: number,
+): void {
+  const scaleM = Math.max(desc.radiusM, 1);
+  const basis = cameraBasis(camera.yaw, camera.pitch);
+  const viewProj = multiply(reverseZProjection(aspect, NEAR_UNITS), viewFromBasis(basis));
+
+  out.set(viewProj, 0);
+
+  // camera_pos_radius: camera in display units (radius === 1.0)
+  out[16] = camera.x / scaleM;
+  out[17] = camera.y / scaleM;
+  out[18] = camera.z / scaleM;
+  out[19] = 1.0;
+
+  // camera_right_kind
+  out[20] = basis.right.x;
+  out[21] = basis.right.y;
+  out[22] = basis.right.z;
+  out[23] = KIND_CODE[desc.kind];
+
+  // camera_up_subkind
+  out[24] = basis.up.x;
+  out[25] = basis.up.y;
+  out[26] = basis.up.z;
+  out[27] = desc.subkindCode;
+
+  // params_a
+  out[28] = time;
+  out[29] = desc.seedSalt;
+  out[30] = desc.param1;
+  out[31] = desc.param2;
+
+  // params_b
+  out[32] = desc.param3;
+  out[33] = desc.param4;
+  out[34] = desc.param5;
+  out[35] = 1.0;
+
+  // color_a, color_b, color_c
+  out[36] = desc.colorA[0];
+  out[37] = desc.colorA[1];
+  out[38] = desc.colorA[2];
+  out[39] = 1;
+
+  out[40] = desc.colorB[0];
+  out[41] = desc.colorB[1];
+  out[42] = desc.colorB[2];
+  out[43] = 1;
+
+  out[44] = desc.colorC[0];
+  out[45] = desc.colorC[1];
+  out[46] = desc.colorC[2];
+  out[47] = 1;
+}

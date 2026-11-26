@@ -2,6 +2,7 @@ import stage0Source from './stage0.wgsl?raw';
 import sceneSource from './scene.wgsl?raw';
 import galaxySource from './galaxy.wgsl?raw';
 import galaxyBodySource from './galaxy-body.wgsl?raw';
+import phenomenonSource from './phenomenon.wgsl?raw';
 import tierMaskSource from './tier-mask.wgsl?raw';
 import noiseSource from './noise.wgsl?raw';
 import { seedUnit } from '../lib/hash';
@@ -54,6 +55,12 @@ import {
   type V2FieldHit,
   type V2SkySelection,
 } from '../render/v2-field-scene';
+import {
+  PHENOMENON_BYTES,
+  PHENOMENON_FLOATS,
+  writePhenomenonUniform,
+  type V2PhenomenonDescriptor,
+} from '../render/v2-phenomenon-scene';
 import { objectPositionV2, type GalaxyRecipe } from '../universe/v2';
 import type { Address } from '../frame/address';
 import {
@@ -117,6 +124,8 @@ export interface RendererOptions {
   /** Optional v2 galaxy address & recipe for hybrid continuous body + dense v2 sky. */
   v2GalaxyAddress?: Address | null;
   v2GalaxyRecipe?: GalaxyRecipe | null;
+  /** Optional v2 non-galaxy focal phenomenon scene (nebula, black hole, supernova, rogue star, megastructure). */
+  phenomenon?: V2PhenomenonDescriptor | null;
   /** The initial impostor budget; the watchdog may drop it. */
   galaxyTier: GalaxyTier;
   /** When set, the frame draws the precision probe instead of the starfield. */
@@ -201,6 +210,7 @@ type Reload = {
   scene?: (source: string) => Promise<void>;
   galaxy?: (source: string) => Promise<void>;
   body?: (source: string) => Promise<void>;
+  phenomenon?: (source: string) => Promise<void>;
   mask?: (source: string) => Promise<void>;
 };
 
@@ -391,6 +401,38 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     device,
     noiseSource + galaxyBodySource,
     galaxyPipelineLayout,
+  );
+
+  // ---- v2 Focal Phenomenon (nebula, black hole, supernova, rogue star, megastructure)
+  const phenomenonParams = new Float32Array(PHENOMENON_FLOATS);
+  const phenomenonUniform = device.createBuffer({
+    label: 'phenomenon params',
+    size: PHENOMENON_BYTES,
+    usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+  });
+  const phenomenonLayout = device.createBindGroupLayout({
+    label: 'phenomenon layout',
+    entries: [
+      {
+        binding: 0,
+        visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+        buffer: { type: 'uniform' },
+      },
+    ],
+  });
+  const phenomenonPipelineLayout = device.createPipelineLayout({
+    bindGroupLayouts: [phenomenonLayout],
+  });
+  const phenomenonBindGroup = device.createBindGroup({
+    label: 'phenomenon params',
+    layout: phenomenonLayout,
+    entries: [{ binding: 0, resource: { buffer: phenomenonUniform } }],
+  });
+  let phenomenonPipeline = await buildPhenomenonPipeline(
+    device,
+    format,
+    noiseSource + phenomenonSource,
+    phenomenonPipelineLayout,
   );
 
   // ---- Tier mask (HDR effect + departure/destination composite) -------------
@@ -706,7 +748,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     galaxyFrame: GalaxyFrame | null,
   ): V2BodyFrame | null {
     const origin = options.v2GalaxyAddress ?? null;
-    if (!origin || !options.galaxy || options.precision) {
+    if (!origin || options.precision) {
       lastV2Bodies = null;
       lastV2BodyKey = '';
       lastV2Sky = null;
@@ -729,14 +771,16 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     const identity = galaxyFrame?.identity ?? 0;
     const key = `${skyKey},${width},${height},${camera.yaw},${camera.pitch},${identity.toFixed(3)}`;
     if (key !== lastV2BodyKey || !lastV2Bodies) {
-      const scaleM = system ? displayScaleM(system) : 1;
-      const homeBodyOpacity = 0.55 * Math.min(1, Math.max(0, (identity - 0.12) / 0.65));
+      const scaleM = system ? displayScaleM(system) : options.phenomenon ? options.phenomenon.radiusM : 1;
+      const homeBodyOpacity = options.galaxy
+        ? 0.55 * Math.min(1, Math.max(0, (identity - 0.12) / 0.65))
+        : 0;
       const next = writeV2BodyFrame(
         v2BodyData,
         options.seed,
         origin,
         options.v2GalaxyRecipe ?? null,
-        options.galaxy.centre,
+        options.galaxy?.centre ?? null,
         homeBodyOpacity,
         lastV2Sky,
         camera,
@@ -763,6 +807,14 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     }
 
     return lastV2Bodies;
+  }
+
+  function writePhenomenon(time: number, width: number, height: number): void {
+    const phenom = options.phenomenon ?? null;
+    if (!phenom || options.precision) return;
+    const aspect = width / Math.max(1, height);
+    writePhenomenonUniform(phenomenonParams, phenom, camera, aspect, time);
+    device.queue.writeBuffer(phenomenonUniform, 0, phenomenonParams);
   }
 
   function writeScene(
@@ -1109,6 +1161,12 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
       pass.draw(3);
     }
 
+    if (options.phenomenon && !options.precision) {
+      pass.setPipeline(phenomenonPipeline);
+      pass.setBindGroup(0, phenomenonBindGroup);
+      pass.draw(6);
+    }
+
     if (system && lastScene) {
       // Orbits first, so the star's glare sits over them and the planets occlude both.
       if (orbitVertexCount > 0) {
@@ -1265,11 +1323,34 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     }
   }
 
+  async function reloadPhenomenon(source: string): Promise<void> {
+    const token = ++reloadToken;
+    try {
+      const next = await buildPhenomenonPipeline(
+        device,
+        format,
+        noiseSource + source,
+        phenomenonPipelineLayout,
+      );
+      if (disposed || token !== reloadToken) return;
+      phenomenonPipeline = next;
+      generation += 1;
+      options.onPipeline(generation, null);
+      console.info(`[ugb] phenomenon rebuilt → pipeline generation ${generation}`);
+    } catch (error) {
+      if (disposed || token !== reloadToken) return;
+      const message = error instanceof Error ? error.message : String(error);
+      console.error(`[ugb] phenomenon rebuild failed; previous pipeline is still live.\n${message}`);
+      options.onPipeline(generation, message);
+    }
+  }
+
   activeReload = {
     sky: reloadSky,
     scene: reloadScene,
     galaxy: reloadGalaxy,
     body: reloadBody,
+    phenomenon: reloadPhenomenon,
     mask: reloadMask,
   };
 
@@ -1311,6 +1392,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     const galaxyFrame = writeGalaxy(time, canvas.width, canvas.height);
     const fieldFrame = writeField(time, canvas.width, canvas.height);
     const v2Bodies = writeV2Bodies(time, canvas.width, canvas.height, galaxyFrame);
+    writePhenomenon(time, canvas.width, canvas.height);
     writeScene(time, canvas.width, canvas.height, galaxyFrame?.lod ?? 0);
 
     const encoder = device.createCommandEncoder({ label: 'stage0 frame' });
@@ -1416,6 +1498,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
       const galaxyFrame = writeGalaxy(time, width, height);
       writeField(time, width, height);
       writeV2Bodies(time, width, height, galaxyFrame);
+      writePhenomenon(time, width, height);
       writeScene(time, width, height, galaxyFrame?.lod ?? 0);
 
       const maskEnv = maskController ? maskController.peek(performance.now()) : null;
@@ -1527,6 +1610,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
       const galaxyFrame = writeGalaxy(time, width, height);
       const fieldFrame = writeField(time, width, height);
       const v2Bodies = writeV2Bodies(time, width, height, galaxyFrame);
+      writePhenomenon(time, width, height);
       writeScene(time, width, height, galaxyFrame?.lod ?? 0);
       const depthTexture = ensureDepth(width, height);
       const hdr =
@@ -1569,6 +1653,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     sceneUniform.destroy();
     galaxyUniform.destroy();
     v2BodyUniform.destroy();
+    phenomenonUniform.destroy();
     maskUniform.destroy();
     galaxyInstanceBuffer.destroy();
     v2BodyBuffer.destroy();
@@ -1832,6 +1917,37 @@ async function buildGalaxyBodyPipeline(
   );
 }
 
+async function buildPhenomenonPipeline(
+  device: GPUDevice,
+  format: GPUTextureFormat,
+  source: string,
+  layout: GPUPipelineLayout,
+): Promise<GPURenderPipeline> {
+  const module = await compileModule(device, 'phenomenon', source);
+  return guardPipeline(device, 'phenomenon', () =>
+    device.createRenderPipelineAsync({
+      label: 'v2 phenomenon',
+      layout,
+      vertex: { module, entryPoint: 'vs_phenomenon' },
+      fragment: {
+        module,
+        entryPoint: 'fs_phenomenon',
+        targets: [
+          {
+            format,
+            blend: {
+              color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+              alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+            },
+          },
+        ],
+      },
+      primitive: { topology: 'triangle-list', cullMode: 'none' },
+      depthStencil: { format: DEPTH_FORMAT, depthWriteEnabled: false, depthCompare: 'always' },
+    }),
+  );
+}
+
 async function buildPlanetPipeline(
   device: GPUDevice,
   format: GPUTextureFormat,
@@ -2028,6 +2144,10 @@ if (import.meta.hot) {
     const source = (module as { default?: unknown } | undefined)?.default;
     if (typeof source === 'string') void activeReload?.body?.(source);
   });
+  import.meta.hot.accept('./phenomenon.wgsl?raw', (module) => {
+    const source = (module as { default?: unknown } | undefined)?.default;
+    if (typeof source === 'string') void activeReload?.phenomenon?.(source);
+  });
   import.meta.hot.accept('./tier-mask.wgsl?raw', (module) => {
     const source = (module as { default?: unknown } | undefined)?.default;
     if (typeof source === 'string') void activeReload?.mask?.(source);
@@ -2037,6 +2157,7 @@ if (import.meta.hot) {
     if (typeof stage0Source === 'string') void activeReload?.sky?.(stage0Source);
     if (typeof sceneSource === 'string') void activeReload?.scene?.(sceneSource);
     if (typeof galaxyBodySource === 'string') void activeReload?.body?.(galaxyBodySource);
+    if (typeof phenomenonSource === 'string') void activeReload?.phenomenon?.(phenomenonSource);
     if (typeof tierMaskSource === 'string') void activeReload?.mask?.(tierMaskSource);
   });
 }
