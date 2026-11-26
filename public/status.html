@@ -90,49 +90,133 @@
   <body>
     <main>
       <h1>Cairn <span>build status</span></h1>
-      <p class="meta">Updated 2026-11-25 · update 11 · branch <code>main</code> · edited in the same commit as <code>docs/issues/status.md</code></p>
+      <p class="meta">Updated 2026-11-26 · update 12 · branch <code>agent/antigravity-v2-skeleton</code> · 415 tests passing · see also <code>docs/issues/status.md</code></p>
       <p class="lede">
-        <strong>The target, in one sentence:</strong> standing still — in a system, on an orbit, anywhere
-        — the first three seconds should say <em>this is enormous</em>. Arriving in a system should show
-        neighbouring galaxies the way Earth's sky shows Andromeda, and beyond those the sky is a
-        continuum where some of the brightest dots are also galaxies. And anywhere you point at, you can
-        get to — slow if you want the journey, a wormhole if you want to arrive now.
+        <strong>The target, in one sentence:</strong> an infinite, seamlessly explorable procedural
+        universe where every light in the sky — 60,000 nodes per galaxy, hundreds of neighbouring and
+        deep-field galaxies, rogue stars, nebulae, supernovae, black holes, and sci-fi megastructures
+        — is real, addressable, and visitable using the drive tier of your choice.
       </p>
       <p class="lede">
-        <strong>V1 is:</strong> fly from a galaxy arm down to a lit planet, cross the distance between
-        systems with a real travel time, <strong>reach other galaxies</strong>, and send a friend the
-        view. No gameplay. Multiple galaxies are in V1 (roadmap 4b); Layer 6 (walking on a surface) is
-        not.
-      </p>
-      <p class="lede">
-        <strong>Neon's tier masks are back</strong> (2026-11-25): HDR warp streaks and a transwarp
-        slipstream, plus an end-to-end probe, on <code>agent/antigravity-tier-masks</code>. Next is the
-        review and the <code>perception</code> gate here — not in Neon's workflow.
+        <strong>V2 skeleton status (2026-11-26):</strong> All 4 structural milestones are complete and
+        verified on <code>agent/antigravity-v2-skeleton</code> (branched from <code>0cd4121</code>).
+        The architectural seams are now proven end-to-end; next up is dialing in
+        <code>celestial-lab</code>-grade visual fidelity and cleaning up the remaining UX edges.
       </p>
 
       <h2>Right now</h2>
       <p class="lede">
-        Travel works end to end. A jump is one committed state change: the address becomes the
-        destination, the clock advances by distance over speed, and the view lands on the destination's
-        opening view. Back and Forward walk between the places you have been, not mouse moves. The
-        address is clickable lines that zoom out to the galaxy for free, a compass lists the nearest
-        drawn stars plus where you came from, and right-drag pans the view. Layer 3 is finished at the
-        rubric's ship bar: the galaxy reads as a band of light, the core is graded rather than clipped,
-        and the home star stays findable. The repo is now one line — <code>main</code> — with the
-        handoff branches and review worktrees removed.
+        Booting the app now lands in <strong><code>v2/0.0.0.0</code> (Milky Way)</strong> on an
+        infinite <code>O(1)</code> 3D spatial cell grid (4 Mpc local cells + 32 Mpc super-cell heroes).
+        The home galaxy renders via a <strong>two-layer hybrid pipeline</strong>: a continuous procedural
+        gas/dust/bulge WGSL body pass behind 60,000 discrete addressable nodes sampled from the same
+        <code>GalaxyRecipe</code> law, surrounded by hundreds of addressable distant galaxies and
+        intergalactic anomalies.
       </p>
       <p class="lede">
-        <strong>Many galaxies now have a skeleton.</strong> The address ladder has one authority
-        (universe → galaxy → sector → system → body), a galaxy has a real size for the first time, and
-        every galaxy has a position in the root frame — so <strong>a trip to another galaxy is a real
-        journey now</strong>, priced like any other, instead of being refused for want of a layout. Any
-        method prices any trip; a wormhole costs the same fixed hour whether it is next door or
-        6×10²² metres away. Next is the part you actually see: sectors in the address, then the field
-        of neighbours — resolved galaxies, smudges, and ambiguous points. Nebulae are beauty and wait
-        until after the base.
+        Every cosmic and hard-sci-fi object type has a live 3D procedural scene you can visit via the
+        compass or by clicking directly on the sky, driven by an extensible
+        <strong><code>TravelDrive</code> registry</strong> (<code>Sublight</code>, <code>Warp</code>,
+        <code>Transwarp</code>, <code>Slipstream</code>, <code>Wormhole</code>) with smooth
+        interruptible 3D flight (<kbd>Space</kbd> or <code>Stop</code> rebases you to the nearest
+        object at your exact stopped coordinate).
       </p>
 
-      <h2>Remaining to V1</h2>
+      <h2>v2 Skeleton Milestones</h2>
+      <table>
+        <thead>
+          <tr><th>Step</th><th>Milestone</th><th>Status</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>M1</td>
+            <td class="task">v2 address ladder, 3D infinite spatial grid &amp; taxonomy<em><code>src/universe/v2/{address,taxonomy,recipes,spatial-grid}.ts</code> — <code>v2/cx.cy.cz.slot.sector.node</code> grid, super-cell deep field, <code>celestial-lab</code>-compatible linear-RGB recipes, and <code>v2/0.0.0.0.0.0</code> Sol anchor (<code>c154be3</code>).</em></td>
+            <td class="status s-done">Done · Neon</td>
+          </tr>
+          <tr>
+            <td>T1</td>
+            <td class="task">v2 deterministic naming &amp; recipe bounds<em><code>src/universe/v2/names.ts</code> + <code>names.test.ts</code> + <code>recipes.test.ts</code> across all intergalactic and intra-galactic kinds (<code>182f5fc</code>).</em></td>
+            <td class="status s-done">Done · DeepSeek</td>
+          </tr>
+          <tr>
+            <td>M2</td>
+            <td class="task">Hybrid procedural galaxy-body WGSL &amp; dense multi-galaxy sky<em><code>src/gpu/galaxy-body.wgsl</code>, <code>galaxy-population.ts</code>, and <code>v2-field-scene.ts</code> — replaces cinnamon-roll spirals with 6 morphologies, dust lanes, H-II knots, and hundreds of addressable sky galaxies (<code>bd1b411</code>).</em></td>
+            <td class="status s-done">Done · Neon</td>
+          </tr>
+          <tr>
+            <td>T2</td>
+            <td class="task">v2 field culling, distant-cell &amp; node-kind test suite<em>Behind-camera culling, distant-cell queries, zero-opacity and all-kind node emission checks (<code>c9da154</code>).</em></td>
+            <td class="status s-done">Done · DeepSeek</td>
+          </tr>
+          <tr>
+            <td>M3</td>
+            <td class="task">3D phenomenon scenes, click-to-visit &amp; v2 travel routing<em><code>src/gpu/phenomenon.wgsl</code> + <code>v2-phenomenon-scene.ts</code> — volumetric nebulae, lensed black holes, supernovae, rogue stars, and 5 megastructure types; canvas click-to-visit and rich compass (<code>af325fe</code>).</em></td>
+            <td class="status s-done">Done · Neon</td>
+          </tr>
+          <tr>
+            <td>T3</td>
+            <td class="task">Megastructure variants &amp; v2 travel edge-case tests<em>Covers all 5 <code>MegastructureKind</code> subkinds, root/cell/sector guards, and multi-method v2 travel (<code>ae0e40a</code>).</em></td>
+            <td class="status s-done">Done · DeepSeek</td>
+          </tr>
+          <tr>
+            <td>M4</td>
+            <td class="task">Extensible TravelDrive registry &amp; interruptible continuous flight<em><code>src/universe/v2/{drives,flight}.ts</code> + HUD drive selector and live flight stop bar — 5 built-in drives, dynamic <code>register()</code>, smooth 3D flight with <kbd>Space</kbd>/<code>Stop</code> grid rebase (<code>b16471e</code>).</em></td>
+            <td class="status s-done">Done · Neon</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <h2>Next Steps &amp; Open Work</h2>
+      <table>
+        <thead>
+          <tr><th>Area</th><th>Task</th><th>Status</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>V2-Vis</td>
+            <td class="task">Galaxy visual fidelity pass (celestial-lab parity)<em>Dial in spiral/barred/elliptical/ring shaders: fix the tiny dark eye at the galactic core center, enrich dark dust lanes, H-II knots, and bulge-to-arm color gradients.</em></td>
+            <td class="status s-now">Next up</td>
+          </tr>
+          <tr>
+            <td>V2-Sky</td>
+            <td class="task">Dense deep-field sky legibility &amp; dynamic scale curve<em>Boost distant galaxy brightness/angular floor and populate background cosmic variety so empty viewport space feels richly inhabited under the HDR ceiling.</em></td>
+            <td class="status s-now">Next up</td>
+          </tr>
+          <tr>
+            <td>V2-Fx</td>
+            <td class="task">Phenomenon shader polish (noise &amp; detail)<em>Replace axis-aligned <code>value_noise3</code> with smooth 3D simplex/gradient noise + raymarch jitter to eliminate banding on supernovae/nebulae; upgrade black-hole lensing &amp; megastructure detail.</em></td>
+            <td class="status s-next">Planned</td>
+          </tr>
+          <tr>
+            <td>V2-Nav</td>
+            <td class="task">Universe root view (<code>v2/</code>), travel FX &amp; seamless zoom<em>Support zooming out above a galaxy to the <code>v2/</code> universe view, drive-specific flight streaks/tunnels during continuous flight, and entering any galaxy's 60k star nodes directly from space.</em></td>
+            <td class="status s-later">Later</td>
+          </tr>
+          <tr>
+            <td>V2-Ship</td>
+            <td class="task">Merge to <code>main</code> &amp; update docs/capture baselines<em>Sync <code>docs/issues/status.md</code>, update capture seeds/shots for v2, and merge <code>agent/antigravity-v2-skeleton</code> back into <code>main</code> once visual pass lands.</em></td>
+            <td class="status s-later">Later</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <h2>Resume Notes &amp; Division of Labor</h2>
+      <ul>
+        <li>
+          <strong>Active branch &amp; preview:</strong> <code>agent/antigravity-v2-skeleton</code> (head above <code>b16471e</code>). Dev server runs on <code>http://127.0.0.1:5173/</code>. Pre-existing local edits in <code>opencode.json</code> and <code>package-lock.json</code> are intentionally uncommitted.
+        </li>
+        <li>
+          <strong>Reference repo:</strong> <code>C:\Users\joelp\code\celestial-lab</code> holds the source schemas and reference visuals used to guide v2 galaxies, nebulae, black holes, and megastructures.
+        </li>
+        <li>
+          <strong>Neon vs DeepSeek split:</strong> Neon owns v2 architecture, spatial grid, WGSL shaders, and renderer/navigation seams. DeepSeek handles strictly scoped grunt-work tickets (unit tests, naming/data tables, HUD wiring) with explicit instructions not to run <code>/council</code> or enforce old v1 freezes.
+        </li>
+      </ul>
+
+      <h2>Previous V1 Baseline (pre-v2)</h2>
+      <p class="lede">
+        <strong>V1 baseline on <code>main</code> (<code>0cd4121</code>):</strong> original single-galaxy + 20-neighbour field loop, preserved for <code>?addr=v1/...</code> links and regression tests.
+      </p>
       <table>
         <thead>
           <tr><th>Layer</th><th>Task</th><th>Status</th></tr>
@@ -140,13 +224,13 @@
         <tbody>
           <tr>
             <td>L4</td>
-            <td class="task">Tier masks<em>Warp streaks and a transwarp tunnel that hide the frame swap. <strong>Mechanics merged</strong> — address swaps once, interrupts clamp cleanly, end frame is pixel-identical to a fresh arrival link. <strong>Finish deferred:</strong> the perception gate scored it 6/10 (warp focal point, transwarp veil, HDR ceiling). <code>tickets/07-tier-mask-finish.md</code></em></td>
-            <td class="status s-now">Mechanics in, polish open</td>
+            <td class="task">Tier masks<em>Warp streaks and a transwarp tunnel that hide the frame swap. Mechanics merged on <code>main</code>; visual finish deferred to v2 flight FX. <code>tickets/07-tier-mask-finish.md</code></em></td>
+            <td class="status s-done">Merged (v1)</td>
           </tr>
           <tr>
             <td>L4b</td>
-            <td class="task">Universe scale: many galaxies<em>The skeleton is in: an address ladder with one authority (universe → galaxy → sector → system → body), a real per-galaxy size, and a root position for every galaxy — so <strong>galaxy-to-galaxy travel works now</strong> instead of being refused, and any method prices any trip — a wormhole costs the same fixed hour whether the hop is 104 light years or 6.4 million. <code>probe:ladder</code> 10/10. Still to come: sectors actually appearing in addresses, and the visual field — resolved neighbours, smudges, ambiguous points. <code>tickets/06-universe-scale.md</code></em></td>
-            <td class="status s-now">Skeleton in, field next</td>
+            <td class="task">Universe scale: many galaxies<em>v1 20-galaxy field &amp; hover identity shipped on <code>main</code> (<code>0cd4121</code>); superseded for default boot by the v2 3D grid. <code>tickets/06-universe-scale.md</code></em></td>
+            <td class="status s-done">Superseded by v2</td>
           </tr>
           <tr>
             <td>V1</td>
@@ -155,32 +239,8 @@
           </tr>
           <tr>
             <td>V1</td>
-            <td class="task">Performance on a mid-range GPU<em>No 1650-class hardware to measure on, so the envelope is an argument, not a number.</em></td>
+            <td class="task">Performance on a mid-range GPU<em>No 1650-class hardware to measure on yet; profile pass planned after v2 visual tuning.</em></td>
             <td class="status s-later">Later</td>
-          </tr>
-        </tbody>
-      </table>
-
-      <h2>After V1</h2>
-      <p class="lede">
-        <strong>Beauty lives here, not in the list above.</strong> Nothing on this table blocks the base
-        loop, and none of it forces a rearchitecture: appearance sits behind versioned constants, so a
-        later pass is a deliberate re-roll — bump the version, re-run the captures, re-gate.
-      </p>
-      <table>
-        <thead>
-          <tr><th>Layer</th><th>Task</th><th>Status</th></tr>
-        </thead>
-        <tbody>
-          <tr>
-            <td>L5</td>
-            <td class="task">Nebulae<em>Volumetric pass plus real and procedural populations. Where beauty earns its keep.</em></td>
-            <td class="status s-later">Beauty — after the base</td>
-          </tr>
-          <tr>
-            <td>L6</td>
-            <td class="task">Planet surfaces<em>Cube-sphere, terrain LOD, ground atmosphere. Flagged "possibly never" in the spec.</em></td>
-            <td class="status s-off">Possibly never</td>
           </tr>
         </tbody>
       </table>
