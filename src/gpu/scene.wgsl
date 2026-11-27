@@ -320,18 +320,100 @@ fn vs_planet(
   return out;
 }
 
-fn earth_clouds(dir: vec3f, seed: f32, drift: f32) -> f32 {
-  let spin_p = vec3f(drift, drift * 0.14, drift * 0.35);
+fn dual_phase_planet(t: f32) -> vec3f {
+  let pa = fract(t);
+  return vec3f(pa, fract(t + 0.5), abs(2.0 * pa - 1.0));
+}
+
+fn rotate_y_vec(v: vec3f, ang: f32) -> vec3f {
+  let c = cos(ang);
+  let s = sin(ang);
+  return vec3f(c * v.x + s * v.z, v.y, -s * v.x + c * v.z);
+}
+
+fn sample_cumulus_core(dir: vec3f, seed: f32, ph: vec3f) -> f32 {
+  let s_off = vec3f(seed * 0.41, seed * 0.73, seed * 0.19);
   let swirl = vec3f(sin(dir.y * 5.5 + dir.z * 2.4) * 0.07, 0.0, cos(dir.y * 5.5 + dir.x * 2.4) * 0.07);
-  let warp = sample_lut(dir * 0.24 + spin_p * 0.55 + vec3f(seed)).rg - vec2f(0.5);
-  let p1 = dir * 0.38 + spin_p + swirl + vec3f(warp.x, 0.0, warp.y) * 0.32;
-  let p2 = dir * 0.88 + spin_p * 1.25 - swirl + vec3f(seed * 0.41);
-  let p3 = dir * 2.35 + spin_p * 1.6 + vec3f(warp.y * 0.24, warp.x * 0.12, seed * 0.77);
-  let c1 = sample_lut(p1).r;
-  let c2 = sample_lut(p2).b;
-  let c3 = sample_lut(p3).a;
-  let deck = smoothstep(0.47, 0.74, c1 * 0.52 + c2 * 0.28 + c3 * 0.20);
-  return clamp(deck, 0.0, 1.0);
+  let eq_shears = (ph.xy - vec2f(0.5)) * (0.042 + 0.028 * (1.0 - abs(dir.y)));
+
+  let d_a = rotate_y_vec(dir, eq_shears.x);
+  let w_a = sample_lut(d_a * 0.38 + swirl + s_off + vec3f(ph.x * 0.06, 0.0, 0.0));
+  let f_a = sample_lut(d_a * 1.45 - swirl + vec3f(w_a.r * 0.14, ph.x * 0.04, seed * 0.61));
+  let deck_a = smoothstep(0.46, 0.74, w_a.r * 0.56 + f_a.b * 0.24 + f_a.a * 0.20);
+
+  let d_b = rotate_y_vec(dir, eq_shears.y);
+  let w_b = sample_lut(d_b * 0.38 + swirl + s_off + vec3f(ph.y * 0.06, 0.0, 0.0));
+  let f_b = sample_lut(d_b * 1.45 - swirl + vec3f(w_b.r * 0.14, ph.y * 0.04, seed * 0.61));
+  let deck_b = smoothstep(0.46, 0.74, w_b.r * 0.56 + f_b.b * 0.24 + f_b.a * 0.20);
+
+  return clamp(mix(deck_a, deck_b, ph.z), 0.0, 1.0);
+}
+
+fn sample_cirrus_core(dir: vec3f, seed: f32, ph: vec3f) -> f32 {
+  let s_off = vec3f(seed * 0.23, seed * 0.89, seed * 0.57);
+  let jet = (ph.xy - vec2f(0.5)) * (0.075 + 0.045 * exp(-pow((abs(dir.y) - 0.55) / 0.25, 2.0)));
+
+  let d_a = rotate_y_vec(dir, jet.x);
+  let s_a = sample_lut(d_a * vec3f(0.65, 1.4, 0.65) + s_off + vec3f(ph.x * 0.09, 0.0, 0.0));
+  let c_a = smoothstep(0.56, 0.84, s_a.b * 0.62 + s_a.a * 0.38);
+
+  let d_b = rotate_y_vec(dir, jet.y);
+  let s_b = sample_lut(d_b * vec3f(0.65, 1.4, 0.65) + s_off + vec3f(ph.y * 0.09, 0.0, 0.0));
+  let c_b = smoothstep(0.56, 0.84, s_b.b * 0.62 + s_b.a * 0.38);
+
+  return clamp(mix(c_a, c_b, ph.z), 0.0, 1.0);
+}
+
+fn sample_venus_upper(d: vec3f, seed: f32, ph_v: vec3f) -> vec4f {
+  let shear_hi = (ph_v.xy - vec2f(0.5)) * (0.058 + 0.034 * (1.0 - abs(d.y)));
+  let dh_a = rotate_y_vec(d, shear_hi.x);
+  let dh_b = rotate_y_vec(d, shear_hi.y);
+  let chev = vec3f(seed * 0.7, 0.0, -abs(d.y) * 0.42);
+  let b_a = sample_lut(dh_a * vec3f(0.28, 0.95, 0.28) + chev);
+  let b_b = sample_lut(dh_b * vec3f(0.28, 0.95, 0.28) + chev + vec3f(0.41));
+  return mix(b_a, b_b, ph_v.z);
+}
+
+// Returns vec4f(totalCloudCover, groundCloudShadow, cloudTopReliefShade, cirrusBlendWeight).
+fn eval_earth_cloud_stack(
+  dir: vec3f,
+  v_step: vec3f,
+  sun_tan: vec3f,
+  sun_len_scale: f32,
+  seed: f32,
+  detail: f32,
+  anim_t: f32,
+  atmo: f32,
+) -> vec4f {
+  let atmo_gate = clamp(atmo * 1.15, 0.0, 1.0);
+  if (atmo_gate <= 0.01) {
+    return vec4f(0.0, 1.0, 1.0, 0.0);
+  }
+  let ph_c = dual_phase_planet(anim_t * 0.032);
+  let ph_h = dual_phase_planet(anim_t * 0.058);
+
+  let dir_lo = normalize(dir + v_step * (0.0075 * detail));
+  let cumulus = sample_cumulus_core(dir_lo, seed, ph_c);
+
+  var cirrus = 0.0;
+  var relief_shade = 1.0;
+  if (detail > 0.14) {
+    let dir_hi = normalize(dir + v_step * (0.0155 * detail));
+    cirrus = sample_cirrus_core(dir_hi, seed, ph_h) * 0.58 * smoothstep(0.14, 0.42, detail);
+    if (cumulus > 0.06) {
+      let c_sun = sample_cumulus_core(normalize(dir_lo + sun_tan * 0.0075), seed, ph_c);
+      relief_shade = clamp(1.0 + (cumulus - c_sun) * 0.95, 0.66, 1.24);
+    }
+  }
+
+  let sh_off = sun_tan * (0.0085 * sun_len_scale);
+  let sh_cumulus = sample_cumulus_core(normalize(dir + sh_off), seed, ph_c);
+  let sh_soft = mix(0.44, 0.24, smoothstep(1.4, 3.0, sun_len_scale));
+  let ground_shadow = 1.0 - sh_cumulus * clamp(atmo, 0.0, 1.0) * sh_soft;
+
+  let cover = clamp(max(cumulus, cirrus * 0.92 + cumulus * 0.35) * atmo_gate, 0.0, 1.0);
+  let cirrus_w = clamp(cirrus / max(cumulus + cirrus, 1e-4), 0.0, 1.0);
+  return vec4f(cover, ground_shadow, relief_shade, cirrus_w);
 }
 
 fn storm_shape(dir: vec3f, center: vec3f) -> vec4f {
@@ -400,6 +482,16 @@ fn fs_planet(in: PlanetOut) -> @location(0) vec4f {
   let profile = i32(in.visual_info.x + 0.5);
   let anim_t = scene.star_info.y;
   let ndl_geom = dot(base_geom_n, light);
+  let ndv_geom = clamp(dot(base_geom_n, view), 0.0, 1.0);
+  let v_tan = view - dir * dot(view, dir);
+  let v_tan_len = length(v_tan);
+  let v_step = select(
+    vec3f(0.0),
+    (v_tan / max(v_tan_len, 1e-6)) * min(v_tan_len / max(ndv_geom, 0.24), 2.2),
+    v_tan_len > 1e-5,
+  );
+  let sun_tan = normalize(light - dir * dot(light, dir) + vec3f(1e-5));
+  let sun_len_scale = min(1.0 / max(ndl_geom, 0.18), 3.0);
 
   var albedo = in.color;
   var emissive = vec3f(0.0);
@@ -407,6 +499,15 @@ fn fs_planet(in: PlanetOut) -> @location(0) vec4f {
   var specular_str = 0.0;
   var cloud_cover = 0.0;
   var cloud_shadow = 1.0;
+  var cloud_shade = 1.0;
+  var cloud_cirrus_w = 0.0;
+  if (profile == 2) {
+    let cloud_res = eval_earth_cloud_stack(dir, v_step, sun_tan, sun_len_scale, seed, detail, anim_t, in.atmosphere);
+    cloud_cover = cloud_res.x;
+    cloud_shadow = cloud_res.y;
+    cloud_shade = cloud_res.z;
+    cloud_cirrus_w = cloud_res.w;
+  }
   var polar_ice_mask = 0.0;
   var land_mask = 0.0;
   var mountain_mask = 0.0;
@@ -430,12 +531,6 @@ fn fs_planet(in: PlanetOut) -> @location(0) vec4f {
       mountain_mask = smoothstep(0.05, 0.22, length(baked_n - base_geom_n));
       coastal_factor = 0.45 + 0.55 * smoothstep(0.0, 0.85, 1.0 - abs(land_mask - 0.55) * 1.8);
       roughness = mix(0.24, 0.88, land_mask);
-
-      let cloud_drift = fract(anim_t * 0.004);
-      cloud_cover = earth_clouds(dir, seed, cloud_drift) * clamp(in.atmosphere * 1.15, 0.0, 1.0);
-      let sun_tan = normalize(light - dir * dot(light, dir) + vec3f(1e-5));
-      let shadow_sample = earth_clouds(normalize(dir + sun_tan * 0.022), seed, cloud_drift);
-      cloud_shadow = 1.0 - shadow_sample * clamp(in.atmosphere, 0.0, 1.0) * 0.40;
       specular_str = (1.0 - land_mask) * (1.0 - polar_ice_mask) * (1.0 - cloud_cover * 0.85);
     } else if (profile == 3) {
       roughness = 0.94;
@@ -501,18 +596,29 @@ fn fs_planet(in: PlanetOut) -> @location(0) vec4f {
 
   // --- Profile-specific surface coloring & physical traits ---
   if (profile == 1) {
-    // Venus: dense super-rotating golden-ivory sulfuric clouds with V-chevron bands
-    let drift = fract(anim_t * 0.0015);
-    let lat = dir.y;
-    let chevron = abs(lat) * 2.2;
-    let lon_shift = vec3f(drift - chevron * 0.35, drift * 0.08, drift * 0.25);
-    let band_n = sample_lut(dir * vec3f(0.22, 0.85, 0.22) + lon_shift + vec3f(seed));
-    let swirl = sample_lut(dir * 0.58 + lon_shift * 1.4).b;
-    let v_wave = 0.5 + 0.5 * sin(lat * 9.5 + (band_n.r - 0.5) * 3.4 + chevron);
-    let cloud_val = clamp(v_wave * 0.48 + band_n.r * 0.32 + swirl * 0.20, 0.0, 1.0);
-    let warm_ochre = vec3f(0.68, 0.50, 0.24);
-    let cream = vec3f(0.96, 0.88, 0.68);
-    albedo = mix(warm_ochre, cream, smoothstep(0.22, 0.82, cloud_val));
+    // Venus: dense lower sulfuric deck + parallax-elevated super-rotating ivory V-chevron canopy
+    let ph_v = dual_phase_planet(anim_t * 0.042);
+    let chevron = abs(dir.y) * 2.2;
+    let d_lo = rotate_y_vec(dir, (ph_v.x - 0.5) * 0.032);
+    let d_lob = rotate_y_vec(dir, (ph_v.y - 0.5) * 0.032);
+    let lo_a = sample_lut(d_lo * vec3f(0.24, 0.85, 0.24) + vec3f(seed, 0.0, -chevron * 0.18)).r;
+    let lo_b = sample_lut(d_lob * vec3f(0.24, 0.85, 0.24) + vec3f(seed, 0.0, -chevron * 0.18) + vec3f(0.31)).r;
+    let lo_val = mix(lo_a, lo_b, ph_v.z);
+    let warm_ochre = vec3f(0.62, 0.44, 0.20);
+    let mid_sulf = vec3f(0.84, 0.72, 0.48);
+    let lower_deck = mix(warm_ochre, mid_sulf, smoothstep(0.25, 0.78, lo_val));
+
+    let dir_hi = normalize(dir + v_step * (0.011 * detail));
+    let band_n = sample_venus_upper(dir_hi, seed, ph_v);
+    let v_wave = 0.5 + 0.5 * sin(dir_hi.y * 9.5 + (band_n.r - 0.5) * 3.4 + abs(dir_hi.y) * 2.2);
+    let upper_cloud = clamp(v_wave * 0.48 + band_n.r * 0.30 + band_n.b * 0.22, 0.0, 1.0);
+    var relief_v = 1.0;
+    if (detail > 0.18) {
+      let v_sun = sample_venus_upper(normalize(dir_hi + sun_tan * 0.008), seed, ph_v).r;
+      relief_v = clamp(1.0 + (band_n.r - v_sun) * 0.55, 0.80, 1.18);
+    }
+    let cream = vec3f(0.97, 0.90, 0.71) * relief_v;
+    albedo = mix(lower_deck, cream, smoothstep(0.32, 0.80, upper_cloud) * 0.82);
     bump_strength = detail * 0.06;
     roughness = 0.92;
   } else if (profile == 2) {
@@ -542,12 +648,6 @@ fn fs_planet(in: PlanetOut) -> @location(0) vec4f {
     polar_ice_mask = smoothstep(cap_edge, cap_edge + 0.06, abs(dir.y));
     let ice_col = mix(vec3f(0.72, 0.80, 0.89), vec3f(0.92, 0.95, 0.98), lut_hi.a);
     albedo = mix(albedo, ice_col, polar_ice_mask);
-
-    let cloud_drift = fract(anim_t * 0.004);
-    cloud_cover = earth_clouds(dir, seed, cloud_drift) * clamp(in.atmosphere * 1.15, 0.0, 1.0);
-    let sun_tan = normalize(light - dir * dot(light, dir) + vec3f(1e-5));
-    let shadow_sample = earth_clouds(normalize(dir + sun_tan * 0.022), seed, cloud_drift);
-    cloud_shadow = 1.0 - shadow_sample * clamp(in.atmosphere, 0.0, 1.0) * 0.40;
 
     bump_strength = detail * (0.04 + 0.95 * land_mask * (0.35 + 0.65 * mountain_mask) * (1.0 - polar_ice_mask * 0.7));
     roughness = mix(0.24, 0.88, land_mask);
@@ -686,16 +786,26 @@ fn fs_planet(in: PlanetOut) -> @location(0) vec4f {
     bump_strength = detail * 0.34;
     roughness = 0.88;
   } else if (profile == 11) {
-    // Titan haze: warm amber-ochre photochemical smog bands, subtle zonal waves & dark polar vortex
+    // Titan haze: lower amber smog deck + parallax-elevated stratospheric waves & dark polar vortex hood
+    let ph_t = dual_phase_planet(anim_t * 0.032);
     let lat_warp = dir.y + (lut_a.r - 0.5) * 0.09;
     let band = 0.5 + 0.32 * sin(lat_warp * 11.0) + 0.18 * cos(lat_warp * 23.0 + lut_hi.b * 2.4);
     let haze_detail = sample_lut(dir * vec3f(0.65, 1.8, 0.65) + vec3f(seed * 0.41)).g;
     var color = mix(vec3f(0.56, 0.35, 0.13), vec3f(0.86, 0.62, 0.29), clamp(band * 0.62 + base_h * 0.24 + haze_detail * 0.14, 0.0, 1.0));
     let eq_belt = exp(-pow((dir.y + 0.06) / 0.20, 2.0));
     color = mix(color, vec3f(0.92, 0.71, 0.38), eq_belt * 0.24);
-    let polar_hood = smoothstep(0.66, 0.94, abs(dir.y));
-    let vortex_ring = exp(-pow((abs(dir.y) - 0.78) / 0.055, 2.0));
-    color = mix(color, vec3f(0.28, 0.33, 0.44), polar_hood * 0.58);
+
+    let dir_hi = normalize(dir + v_step * (0.012 * detail));
+    let dh_a = rotate_y_vec(dir_hi, (ph_t.x - 0.5) * 0.042);
+    let dh_b = rotate_y_vec(dir_hi, (ph_t.y - 0.5) * 0.042);
+    let str_a = sample_lut(dh_a * vec3f(0.55, 1.75, 0.55) + vec3f(seed * 0.31)).r;
+    let str_b = sample_lut(dh_b * vec3f(0.55, 1.75, 0.55) + vec3f(seed * 0.31) + vec3f(0.29)).r;
+    let strat_veil = smoothstep(0.42, 0.82, mix(str_a, str_b, ph_t.z));
+    color = mix(color, vec3f(0.94, 0.74, 0.40), strat_veil * 0.28 * detail);
+
+    let polar_hood = smoothstep(0.66, 0.94, abs(dir_hi.y));
+    let vortex_ring = exp(-pow((abs(dir_hi.y) - 0.78) / 0.055, 2.0));
+    color = mix(color, vec3f(0.28, 0.33, 0.44), polar_hood * 0.60);
     color = mix(color, vec3f(0.46, 0.38, 0.26), vortex_ring * 0.32);
     albedo = color;
     bump_strength = 0.0;
@@ -817,15 +927,26 @@ fn fs_planet(in: PlanetOut) -> @location(0) vec4f {
     color = color + lin_albedo * ms_sky * star_tint * atmo_w * 0.52;
   }
 
-  // Specular sun glint on Earth oceans (linear HDR micro-roughness highlight).
+  // Specular sun glint on Earth oceans (with live micro-wave shimmer at close range).
   if (specular_str > 0.01) {
+    var spec_n = normal;
+    if (profile == 2 && detail > 0.15) {
+      let ph_w = dual_phase_planet(anim_t * 0.24);
+      let w0 = sample_lut(dir * 9.5 + vec3f(ph_w.x * 0.45, ph_w.x * 0.18, seed)).ga - vec2f(0.5);
+      let w1 = sample_lut(dir * 9.5 + vec3f(ph_w.y * 0.45, ph_w.y * 0.18, seed) + vec3f(0.37)).ga - vec2f(0.5);
+      let w_off = mix(w0, w1, ph_w.z);
+      let pole_w = select(vec3f(0.0, 1.0, 0.0), vec3f(1.0, 0.0, 0.0), abs(normal.y) > 0.94);
+      let t_w = normalize(cross(pole_w, normal));
+      let b_w = cross(normal, t_w);
+      spec_n = normalize(normal + (t_w * w_off.x + b_w * w_off.y) * (0.042 * detail));
+    }
     let half_v = normalize(light + view);
-    let ndh = max(dot(normal, half_v), 0.0);
+    let ndh = max(dot(spec_n, half_v), 0.0);
     let glint = pow(ndh, 52.0) * 1.9 + pow(ndh, 12.0) * 0.14;
     color = color + vec3f(1.0, 0.95, 0.84) * mix(vec3f(1.0), t_sun, 0.65 * atmo_w) * star_tint * glint * specular_str * smoothstep(-0.05, 0.25, ndl_geom);
   }
 
-  // Earth 2-layer clouds + night-side city lights + polar auroral ovals.
+  // Earth 2-layer parallax clouds + night-side city lights + elevated polar auroral ovals.
   if (profile == 2) {
     let night_mask = smoothstep(0.04, -0.22, ndl_geom);
     if (night_mask > 0.01) {
@@ -840,23 +961,26 @@ fn fs_planet(in: PlanetOut) -> @location(0) vec4f {
       color = color + vec3f(1.85, 0.92, 0.28) * city_glow * (0.45 + 1.35 * detail);
     }
 
-    let aurora_lat = exp(-pow((abs(dir.y) - 0.908) / 0.014, 2.0));
+    let dir_aurora = normalize(dir + v_step * (0.018 * detail));
+    let aurora_lat = exp(-pow((abs(dir_aurora.y) - 0.908) / 0.014, 2.0));
     if (aurora_lat > 0.01) {
-      let aurora_t = fract(anim_t * 0.004);
-      let az_break = smoothstep(0.58, 0.86, sample_lut(dir * 0.85 + vec3f(0.17, 0.0, 0.43)).r);
-      let curtain = sample_lut(dir * 2.8 + vec3f(aurora_t, 0.0, aurora_t * 0.7)).b;
-      let aurora_vis = aurora_lat * az_break * smoothstep(0.66, 0.92, curtain) * smoothstep(-0.18, -0.45, ndl_geom);
-      let aurora_tint = sample_lut(dir * 1.55 + vec3f(seed * 0.77, seed * 0.19, seed * 0.43)).r;
+      let ph_au = dual_phase_planet(anim_t * 0.085);
+      let az_break = smoothstep(0.56, 0.86, sample_lut(dir_aurora * 0.85 + vec3f(0.17, 0.0, 0.43)).r);
+      let c_a = sample_lut(dir_aurora * 2.8 + vec3f(ph_au.x * 0.35, 0.0, ph_au.x * 0.25)).b;
+      let c_b = sample_lut(dir_aurora * 2.8 + vec3f(ph_au.y * 0.35, 0.0, ph_au.y * 0.25) + vec3f(0.31)).b;
+      let curtain = mix(c_a, c_b, ph_au.z);
+      let aurora_vis = aurora_lat * az_break * smoothstep(0.64, 0.92, curtain) * smoothstep(-0.18, -0.45, ndl_geom);
+      let aurora_tint = sample_lut(dir_aurora * 1.55 + vec3f(seed * 0.77, seed * 0.19, seed * 0.43)).r;
       let aurora_col = mix(vec3f(0.08, 0.82, 0.22), vec3f(0.28, 0.10, 0.72), aurora_tint);
-      color = color + aurora_col * aurora_vis * 0.45;
+      color = color + aurora_col * aurora_vis * 0.55;
     }
 
     let cloud_ndl = clamp((ndl_geom + 0.14) / 1.14, 0.0, 1.0);
-    let cloud_relief = 0.92 + 0.14 * (sample_lut(dir * 2.1 + vec3f(anim_t * 0.002)).r - 0.5);
-    let cloud_lit = vec3f(0.84, 0.88, 0.96)
+    let cloud_albedo = mix(vec3f(0.84, 0.88, 0.96), vec3f(0.94, 0.96, 1.0), cloud_cirrus_w * 0.65);
+    let cloud_lit = cloud_albedo
       * (ambient + pow(cloud_ndl, 0.85) * 1.08 * mix(vec3f(1.0), t_sun, atmo_w * 0.72) * star_tint + ms_sky * 0.35)
-      * cloud_relief;
-    color = mix(color, cloud_lit, cloud_cover * 0.84);
+      * cloud_shade;
+    color = mix(color, cloud_lit, cloud_cover * 0.86);
   }
 
   // Subtle limb darkening on dense cloud/gas giants + Hillaire grazing aerial perspective.
