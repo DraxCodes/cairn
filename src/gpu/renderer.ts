@@ -9,6 +9,13 @@ import noiseSource from './noise.wgsl?raw';
 import skyDustSource from './sky-dust.wgsl?raw';
 import { getOrCreateAtmoLuts } from './atmosphere-lut';
 import {
+  createPlanetCubemapManager,
+  isCubemapBakeableProfile,
+  PLANET_CUBEMAP_MIN_DETAIL,
+  type PlanetBakeRequest,
+  type PlanetMacroOverlayProvider,
+} from './planet-cubemap';
+import {
   buildStarProminenceInstances,
   createProminenceRibbonMesh,
   MAX_STAR_PROMINENCES,
@@ -193,6 +200,8 @@ export interface RendererOptions {
   precisionMode: PrecisionMode;
   /** Optional active tier mask playing across a committed travel arrival. */
   travelMask?: TravelMaskOptions | null;
+  /** Optional provider supplying real-data macro surface overlays blended into baked cubemaps. */
+  macroOverlayProvider?: PlanetMacroOverlayProvider;
   getTime(): number;
   /** Wall-clock spin time (seconds) driving differential galactic rotation & phenomenon animation. */
   getSpinTime?(): number;
@@ -285,7 +294,7 @@ const MAX_NEARBY_PHENOMENA = 8;
 const MASK_FLOATS = 20;
 const MASK_BYTES = MASK_FLOATS * 4;
 
-/** Per body: centre+radius, colour+atmosphere, tilt+spin+seed+class, detail+ringInfo, visualProfile+oblate+seed2. */
+/** Per body: centre+radius, colour+atmosphere, tilt+spin+seed+class, detail+ringInfo, visualProfile+oblate+seed2+cubemapSlot. */
 const INSTANCE_FLOATS = 20;
 const MAX_BODIES = 80;
 const RING_INSTANCE_FLOATS = 16;
@@ -435,6 +444,9 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
   // ---- Shared 128³ 3D Noise LUT (sky Milky Way gas/dust + phenomena) --------
   const noiseLut = await getOrCreateNoise3dLut(device);
   const atmoLuts = await getOrCreateAtmoLuts(device);
+  const planetCubemaps = await createPlanetCubemapManager(device, noiseLut, {
+    macroOverlayProvider: options.macroOverlayProvider,
+  });
   const phenomenonLutLayout = device.createBindGroupLayout({
     label: 'phenomenon 3d lut layout',
     entries: [
@@ -595,7 +607,12 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     ],
   });
   const scenePipelineLayout = device.createPipelineLayout({
-    bindGroupLayouts: [sceneLayout, phenomenonLutLayout, atmoLuts.bindGroupLayout],
+    bindGroupLayouts: [
+      sceneLayout,
+      phenomenonLutLayout,
+      atmoLuts.bindGroupLayout,
+      planetCubemaps.bindGroupLayout,
+    ],
   });
   const sceneBindGroup = device.createBindGroup({
     label: 'scene params',
@@ -1699,7 +1716,13 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     }
   }
 
-  function packBodyInstance(dest: Float32Array, base: number, body: ScenePlanet, detail: number): void {
+  function packBodyInstance(
+    dest: Float32Array,
+    base: number,
+    body: ScenePlanet,
+    detail: number,
+    cubemapSlot: number = -1,
+  ): void {
     dest[base + 0] = body.center.x;
     dest[base + 1] = body.center.y;
     dest[base + 2] = body.center.z;
@@ -1719,8 +1742,20 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     dest[base + 16] = body.visualProfile;
     dest[base + 17] = body.oblateness;
     dest[base + 18] = body.surfaceSeed * 0.73 + 0.19;
-    dest[base + 19] = 0;
+    dest[base + 19] = cubemapSlot;
   }
+
+  const systemCacheIds = new WeakMap<StarSystem, number>();
+  let nextSystemCacheId = 1;
+  const getSystemCacheId = (sys: StarSystem): number => {
+    let id = systemCacheIds.get(sys);
+    if (id === undefined) {
+      id = nextSystemCacheId;
+      nextSystemCacheId += 1;
+      systemCacheIds.set(sys, id);
+    }
+    return id;
+  };
 
   function writeScene(
     time: number,
@@ -1848,10 +1883,10 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     atmoInstanceCount = 0;
     const focalPx = height / (2 * Math.tan(FOV_Y_RAD / 2));
 
-    const buckets: Array<Array<{ body: ScenePlanet; detail: number }>> = Array.from(
-      { length: bodyMeshes.length },
-      () => [],
-    );
+    const buckets: Array<Array<{ body: ScenePlanet; detail: number; bodyKey: string | null }>> =
+      Array.from({ length: bodyMeshes.length }, () => []);
+    const bakeRequests: PlanetBakeRequest[] = [];
+    const systemPrefix = `${options.seed}:sys${getSystemCacheId(activeSystem)}:`;
 
     for (let index = 0; index < count; index += 1) {
       const body = scene.bodies[index]!;
@@ -1862,13 +1897,28 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
         body.meshKind >= BODY_MESH_KIND.sphere && body.meshKind < bodyMeshes.length
           ? body.meshKind
           : BODY_MESH_KIND.sphere;
-      buckets[meshIdx]!.push({ body, detail });
+      let bodyKey: string | null = null;
+      if (isCubemapBakeableProfile(body.visualProfile, meshIdx) && detail >= PLANET_CUBEMAP_MIN_DETAIL) {
+        bodyKey = `${systemPrefix}${body.id}`;
+        bakeRequests.push({
+          bodyKey,
+          id: body.id,
+          profile: body.visualProfile,
+          meshKind: meshIdx,
+          detail,
+          surfaceSeed: body.surfaceSeed,
+          color: body.color,
+        });
+      }
+      buckets[meshIdx]!.push({ body, detail, bodyKey });
 
       if (hasAtmosphereShell(body)) {
-        packBodyInstance(atmoInstanceData, atmoInstanceCount * INSTANCE_FLOATS, body, detail);
+        packBodyInstance(atmoInstanceData, atmoInstanceCount * INSTANCE_FLOATS, body, detail, -1);
         atmoInstanceCount += 1;
       }
     }
+
+    const readyCubemaps = planetCubemaps.prepareFrame(frame, bakeRequests);
 
     let cursor = 0;
     for (let meshIndex = 0; meshIndex < buckets.length; meshIndex += 1) {
@@ -1876,7 +1926,8 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
       if (entries.length === 0) continue;
       const firstInstance = cursor;
       for (const entry of entries) {
-        packBodyInstance(instanceData, cursor * INSTANCE_FLOATS, entry.body, entry.detail);
+        const cubemapSlot = entry.bodyKey !== null ? (readyCubemaps.get(entry.bodyKey) ?? -1) : -1;
+        packBodyInstance(instanceData, cursor * INSTANCE_FLOATS, entry.body, entry.detail, cubemapSlot);
         cursor += 1;
       }
       activeMeshBuckets.push({ meshIndex, firstInstance, instanceCount: entries.length });
@@ -2209,6 +2260,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     postOpts: PostEncodeOptions,
     useTimestamps: boolean = false,
   ): void {
+    planetCubemaps.encodePendingBakes(encoder);
     const hasHome = Boolean(lastGalaxy && lastGalaxy.count > 0);
     const hasField = Boolean(lastField && lastField.count > 0);
     const hasV2 = Boolean(lastV2Bodies && lastV2Bodies.count > 0);
@@ -2335,6 +2387,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
       pass.setBindGroup(0, sceneBindGroup);
       pass.setBindGroup(1, phenomenonLutBindGroup);
       pass.setBindGroup(2, atmoLuts.bindGroup);
+      pass.setBindGroup(3, planetCubemaps.bindGroup);
 
       const activeOrbitBuffer = activeSceneUsesApproach ? approachOrbitBuffer : orbitBuffer;
       const activeOrbitCount = activeSceneUsesApproach ? approachOrbitVertexCount : orbitVertexCount;
@@ -3226,6 +3279,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     sceneHdr?.destroy();
     galaxyHdr?.destroy();
     postProcess.dispose();
+    planetCubemaps.dispose();
     maskSceneTex?.destroy();
     maskHdrTex?.destroy();
     fallbackDepartTex?.destroy();

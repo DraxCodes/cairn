@@ -45,6 +45,10 @@ struct AtmoArchetypeTable {
 @group(2) @binding(2) var atmo_lut_sampler: sampler;
 @group(2) @binding(3) var<uniform> atmo_table: AtmoArchetypeTable;
 
+@group(3) @binding(0) var planet_albedo_cube: texture_cube_array<f32>;
+@group(3) @binding(1) var planet_normal_cube: texture_cube_array<f32>;
+@group(3) @binding(2) var planet_cube_sampler: sampler;
+
 const ATMO_R_BOTTOM_KM: f32 = 6360.0;
 const ATMO_R_TOP_KM: f32 = 6460.0;
 const ATMO_HEIGHT_KM: f32 = 100.0;
@@ -267,8 +271,8 @@ struct PlanetOut {
   @location(0) color: vec3f,
   @location(1) atmosphere: f32,
   @location(2) surface: vec3f,
-  // x: per-body seed, y: surface class, z: detail 0..1.
-  @location(3) extras: vec3f,
+  // x: per-body seed, y: surface class, z: detail 0..1, w: baked cubemap slot (-1 = procedural).
+  @location(3) extras: vec4f,
   @location(4) light: vec3f,
   @location(5) view: vec3f,
   @location(6) fade: f32,
@@ -289,7 +293,7 @@ fn vs_planet(
   @location(4) tilt_spin: vec4f,
   // Per-instance: detail (x), ringInnerRatio (y), ringOuterRatio (z), ringOpacity (w).
   @location(5) extra: vec4f,
-  // Per-instance: visualProfile (x), oblateness (y), bodySeed2 (z), reserved (w).
+  // Per-instance: visualProfile (x), oblateness (y), bodySeed2 (z), cubemapSlot (w).
   @location(6) visual_in: vec4f,
 ) -> PlanetOut {
   let oblateness = max(visual_in.y, 0.5);
@@ -306,7 +310,7 @@ fn vs_planet(
   out.color = color_atmosphere.rgb;
   out.atmosphere = color_atmosphere.w;
   out.surface = local;
-  out.extras = vec3f(tilt_spin.z, tilt_spin.w, extra.x);
+  out.extras = vec4f(tilt_spin.z, tilt_spin.w, extra.x, visual_in.w);
   out.light = to_local(normalize(scene.star_center.xyz - world), spin, tilt);
   out.view = to_local(normalize(-world), spin, tilt);
   out.fade = 1.0 - smoothstep(0.15, 0.65, scene.lod_meta.x);
@@ -379,26 +383,23 @@ fn surface_height_for_profile(dir: vec3f, profile: i32, seed: f32) -> f32 {
 
 @fragment
 fn fs_planet(in: PlanetOut) -> @location(0) vec4f {
+  let dir = normalize(in.surface);
+  // Uniform-control-flow derivatives so conditional textureSampleGrad on the baked cubemap is valid WGSL.
+  let dir_ddx = dpdx(dir);
+  let dir_ddy = dpdy(dir);
   if (in.fade <= 0.01) {
     discard;
   }
 
-  let dir = normalize(in.surface);
   let base_geom_n = normalize(in.geom_normal);
   let light = normalize(in.light);
   let view = normalize(in.view);
   let seed = in.extras.x;
   let detail = clamp(in.extras.z, 0.0, 1.0);
+  let cube_slot = select(-1, i32(in.extras.w + 0.5), in.extras.w >= -0.5);
   let profile = i32(in.visual_info.x + 0.5);
   let anim_t = scene.star_info.y;
-
-  let pole = select(vec3f(0.0, 1.0, 0.0), vec3f(1.0, 0.0, 0.0), abs(base_geom_n.y) > 0.94);
-  let tangent = normalize(cross(pole, base_geom_n));
-  let bitangent = cross(base_geom_n, tangent);
-
-  let base_h = surface_height_for_profile(dir, profile, seed);
-  let lut_a = sample_lut(dir * 0.45 + vec3f(seed * 0.31, seed * 0.67, seed * 0.13));
-  let lut_hi = sample_lut(dir * 1.55 + vec3f(seed * 0.77, seed * 0.19, seed * 0.43));
+  let ndl_geom = dot(base_geom_n, light);
 
   var albedo = in.color;
   var emissive = vec3f(0.0);
@@ -406,13 +407,62 @@ fn fs_planet(in: PlanetOut) -> @location(0) vec4f {
   var specular_str = 0.0;
   var cloud_cover = 0.0;
   var cloud_shadow = 1.0;
-  var bump_strength = detail * 0.24;
-  var crater_grad = vec3f(0.0);
-  var crater_h = 0.0;
   var polar_ice_mask = 0.0;
   var land_mask = 0.0;
   var mountain_mask = 0.0;
   var lunar_maria = 0.0;
+  var coastal_factor = 0.45;
+  var normal = base_geom_n;
+
+  if (cube_slot >= 0) {
+    let baked_albedo_m = textureSampleGrad(planet_albedo_cube, planet_cube_sampler, dir, cube_slot, dir_ddx, dir_ddy);
+    let baked_normal_m = textureSampleGrad(planet_normal_cube, planet_cube_sampler, dir, cube_slot, dir_ddx, dir_ddy);
+    albedo = baked_albedo_m.rgb;
+    let baked_n = normalize(baked_normal_m.rgb * 2.0 - vec3f(1.0));
+    let reg_term = select(1.0, smoothstep(-0.08, 0.35, ndl_geom), profile == 3 || profile == 8 || profile == 9);
+    // Keep open Earth ocean specular glint in full f32 precision instead of 8-bit quantized normal steps.
+    let ocean_weight = select(1.0, 0.05 + 0.95 * baked_albedo_m.a, profile == 2);
+    normal = normalize(mix(base_geom_n, baked_n, detail * reg_term * ocean_weight));
+
+    if (profile == 2) {
+      land_mask = baked_albedo_m.a;
+      polar_ice_mask = baked_normal_m.a;
+      mountain_mask = smoothstep(0.05, 0.22, length(baked_n - base_geom_n));
+      coastal_factor = 0.45 + 0.55 * smoothstep(0.0, 0.85, 1.0 - abs(land_mask - 0.55) * 1.8);
+      roughness = mix(0.24, 0.88, land_mask);
+
+      let cloud_drift = fract(anim_t * 0.004);
+      cloud_cover = earth_clouds(dir, seed, cloud_drift) * clamp(in.atmosphere * 1.15, 0.0, 1.0);
+      let sun_tan = normalize(light - dir * dot(light, dir) + vec3f(1e-5));
+      let shadow_sample = earth_clouds(normalize(dir + sun_tan * 0.022), seed, cloud_drift);
+      cloud_shadow = 1.0 - shadow_sample * clamp(in.atmosphere, 0.0, 1.0) * 0.40;
+      specular_str = (1.0 - land_mask) * (1.0 - polar_ice_mask) * (1.0 - cloud_cover * 0.85);
+    } else if (profile == 3) {
+      roughness = 0.94;
+    } else if (profile == 8) {
+      lunar_maria = baked_albedo_m.a;
+      roughness = 0.96;
+    } else if (profile == 9) {
+      roughness = 0.58;
+    } else if (profile == 10) {
+      emissive = vec3f(1.85, 0.48, 0.04) * baked_albedo_m.a * (0.45 + 0.65 * detail);
+      roughness = 0.88;
+    } else if (profile == 12) {
+      roughness = 0.84;
+    }
+  } else {
+    let pole = select(vec3f(0.0, 1.0, 0.0), vec3f(1.0, 0.0, 0.0), abs(base_geom_n.y) > 0.94);
+    let tangent = normalize(cross(pole, base_geom_n));
+    let bitangent = cross(base_geom_n, tangent);
+
+    let base_h = surface_height_for_profile(dir, profile, seed);
+    let lut_a = sample_lut(dir * 0.45 + vec3f(seed * 0.31, seed * 0.67, seed * 0.13));
+    let lut_hi = sample_lut(dir * 1.55 + vec3f(seed * 0.77, seed * 0.19, seed * 0.43));
+    coastal_factor = 0.45 + 0.55 * smoothstep(0.16, 0.0, abs(base_h - 0.54));
+
+    var bump_strength = detail * 0.24;
+    var crater_grad = vec3f(0.0);
+    var crater_h = 0.0;
 
   if (profile == 8) {
     let ms = vec3f(seed * 0.53, seed * 0.29, seed * 0.71);
@@ -682,24 +732,23 @@ fn fs_planet(in: PlanetOut) -> @location(0) vec4f {
     albedo = in.color * (0.65 + 0.60 * base_h);
   }
 
-  // --- Perturb local normal from LUT micro-relief + analytic crater gradients ---
-  let ndl_geom = dot(base_geom_n, light);
-  var normal = base_geom_n;
-  if (bump_strength > 0.02) {
-    let eps = 0.018;
-    let h_t = surface_height_for_profile(normalize(dir + tangent * eps), profile, seed);
-    let h_b = surface_height_for_profile(normalize(dir + bitangent * eps), profile, seed);
-    let lut_s_raw = vec2f((h_t - base_h) / eps, (h_b - base_h) / eps) * bump_strength * 0.16;
-    let lut_s_len = length(lut_s_raw);
-    let lut_slope = select(lut_s_raw, lut_s_raw * (0.16 / lut_s_len), lut_s_len > 0.16);
-    let crater_s_raw = vec2f(dot(crater_grad, tangent), dot(crater_grad, bitangent)) * clamp(detail * 0.028, 0.0, 0.028);
-    let crater_s_len = length(crater_s_raw);
-    let crater_slope = select(crater_s_raw, crater_s_raw * (0.34 / crater_s_len), crater_s_len > 0.34);
-    let reg_term = select(1.0, smoothstep(-0.08, 0.35, ndl_geom), profile == 3 || profile == 8 || profile == 9 || profile == 13 || profile == 14);
-    let total_s_raw = (lut_slope + crater_slope) * reg_term;
-    let total_s_len = length(total_s_raw);
-    let total_slope = select(total_s_raw, total_s_raw * (0.38 / total_s_len), total_s_len > 0.38);
-    normal = normalize(base_geom_n - tangent * total_slope.x - bitangent * total_slope.y);
+    // --- Perturb local normal from LUT micro-relief + analytic crater gradients ---
+    if (bump_strength > 0.02) {
+      let eps = 0.018;
+      let h_t = surface_height_for_profile(normalize(dir + tangent * eps), profile, seed);
+      let h_b = surface_height_for_profile(normalize(dir + bitangent * eps), profile, seed);
+      let lut_s_raw = vec2f((h_t - base_h) / eps, (h_b - base_h) / eps) * bump_strength * 0.16;
+      let lut_s_len = length(lut_s_raw);
+      let lut_slope = select(lut_s_raw, lut_s_raw * (0.16 / lut_s_len), lut_s_len > 0.16);
+      let crater_s_raw = vec2f(dot(crater_grad, tangent), dot(crater_grad, bitangent)) * clamp(detail * 0.028, 0.0, 0.028);
+      let crater_s_len = length(crater_s_raw);
+      let crater_slope = select(crater_s_raw, crater_s_raw * (0.34 / crater_s_len), crater_s_len > 0.34);
+      let reg_term = select(1.0, smoothstep(-0.08, 0.35, ndl_geom), profile == 3 || profile == 8 || profile == 9 || profile == 13 || profile == 14);
+      let total_s_raw = (lut_slope + crater_slope) * reg_term;
+      let total_s_len = length(total_s_raw);
+      let total_slope = select(total_s_raw, total_s_raw * (0.38 / total_s_len), total_s_len > 0.38);
+      normal = normalize(base_geom_n - tangent * total_slope.x - bitangent * total_slope.y);
+    }
   }
 
   // --- Physical lighting (Oren-Nayar / Lommel-Seeliger regolith vs smooth cloud/ocean) ---
@@ -778,14 +827,14 @@ fn fs_planet(in: PlanetOut) -> @location(0) vec4f {
   if (profile == 2) {
     let night_mask = smoothstep(0.04, -0.22, ndl_geom);
     if (night_mask > 0.01) {
-      let metro_region = smoothstep(0.50, 0.78, lut_a.g);
+      let metro_n = sample_lut(dir * 0.45 + vec3f(seed * 0.31, seed * 0.67, seed * 0.13)).g;
+      let metro_region = smoothstep(0.50, 0.78, metro_n);
       let fine_cities = sample_lut(dir * 5.6 + vec3f(seed * 0.37)).a;
       let micro_sparks = sample_lut(dir * 12.4 + vec3f(seed * 0.81)).b;
-      let coastal_bias = 0.45 + 0.55 * smoothstep(0.16, 0.0, abs(base_h - 0.54));
       let city_pinpoints = pow(smoothstep(0.56, 0.86, fine_cities), 2.0) * smoothstep(0.42, 0.80, micro_sparks);
       let habitable = land_mask * (1.0 - mountain_mask * 0.85) * (1.0 - polar_ice_mask);
       let temp_band = 1.0 - smoothstep(0.48, 0.78, abs(dir.y));
-      let city_glow = metro_region * city_pinpoints * coastal_bias * habitable * temp_band * night_mask * (1.0 - cloud_cover * 0.70);
+      let city_glow = metro_region * city_pinpoints * coastal_factor * habitable * temp_band * night_mask * (1.0 - cloud_cover * 0.70);
       color = color + vec3f(1.85, 0.92, 0.28) * city_glow * (0.45 + 1.35 * detail);
     }
 
@@ -795,7 +844,8 @@ fn fs_planet(in: PlanetOut) -> @location(0) vec4f {
       let az_break = smoothstep(0.58, 0.86, sample_lut(dir * 0.85 + vec3f(0.17, 0.0, 0.43)).r);
       let curtain = sample_lut(dir * 2.8 + vec3f(aurora_t, 0.0, aurora_t * 0.7)).b;
       let aurora_vis = aurora_lat * az_break * smoothstep(0.66, 0.92, curtain) * smoothstep(-0.18, -0.45, ndl_geom);
-      let aurora_col = mix(vec3f(0.08, 0.82, 0.22), vec3f(0.28, 0.10, 0.72), lut_hi.r);
+      let aurora_tint = sample_lut(dir * 1.55 + vec3f(seed * 0.77, seed * 0.19, seed * 0.43)).r;
+      let aurora_col = mix(vec3f(0.08, 0.82, 0.22), vec3f(0.28, 0.10, 0.72), aurora_tint);
       color = color + aurora_col * aurora_vis * 0.45;
     }
 
