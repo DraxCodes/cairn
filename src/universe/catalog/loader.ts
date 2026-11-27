@@ -291,6 +291,10 @@ export class CatalogRegistry {
     return this.nodesByGalaxy.get(formatAddress(obj)) ?? [];
   }
 
+  allNodes(): readonly ResolvedCatalogNode[] {
+    return [...this.nodeByAddr.values()];
+  }
+
   nodeByAddress(address: Address): ResolvedCatalogNode | null {
     return this.nodeByAddr.get(formatAddress(address)) ?? null;
   }

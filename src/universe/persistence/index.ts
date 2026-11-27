@@ -8,7 +8,17 @@ import { v2ObjectOf } from '../v2/address';
 import { DEFAULT_ARCHETYPE_REGISTRY } from './archetypes';
 import { IndexedDbWorldStore } from './indexeddb-store';
 import { RemoteWorldStore } from './remote-store';
-import type { WorldStore, WorldStoreStatus } from './types';
+import {
+  clampSearchLimit,
+  matchDirectAddressResult,
+  searchInMemoryWorld,
+} from './search-helpers';
+import type {
+  WorldSearchOptions,
+  WorldSearchResult,
+  WorldStore,
+  WorldStoreStatus,
+} from './types';
 import { ACTIVE_WORLD_CACHE } from './world-cache';
 
 export * from './types';
@@ -17,6 +27,7 @@ export * from './indexeddb-store';
 export * from './remote-store';
 export * from './archetypes';
 export * from './world-cache';
+export * from './search-helpers';
 
 let activeStore: WorldStore | null = null;
 let activeStatus: WorldStoreStatus | null = null;
@@ -143,16 +154,101 @@ export async function hydrateWorldForGalaxy(
   }
 }
 
-export async function prefetchCatalogStarDetail(address: Address): Promise<void> {
-  if (!ACTIVE_WORLD_CACHE.hasCatalogStar(address)) return;
-  if (ACTIVE_WORLD_CACHE.catalogStarDetail(address)) return;
-  const store = await initWorldStore();
-  if (!store.getCatalogStarByAddress) return;
+async function fetchAndCacheCatalogStarDetail(store: WorldStore, address: Address): Promise<void> {
+  if (!store.getCatalogStarByAddress || ACTIVE_WORLD_CACHE.catalogStarDetail(address)) return;
   try {
     const detail = await store.getCatalogStarByAddress(formatAddress(address));
     if (detail) ACTIVE_WORLD_CACHE.setCatalogStarDetail(detail);
   } catch {
     // Graceful non-fatal fallback if offline or pre-restart server.
+  }
+}
+
+export async function prefetchCatalogStarDetail(address: Address): Promise<void> {
+  if (!ACTIVE_WORLD_CACHE.hasCatalogStar(address)) return;
+  const store = await initWorldStore();
+  await fetchAndCacheCatalogStarDetail(store, address);
+}
+
+/**
+ * Search across direct `v2/...` addresses, canonical origins (Sol, Milky Way, Sgr A*),
+ * persistent WorldStore (`regions`, `entities`, `catalog_stars`, `civilizations`),
+ * and the local static `public/catalog/` registry.
+ */
+export async function searchUniverse(
+  query: string,
+  options: WorldSearchOptions = {},
+): Promise<readonly WorldSearchResult[]> {
+  const limit = clampSearchLimit(options.limit, 24);
+  const clampedOpts: WorldSearchOptions = { ...options, limit };
+  const direct = matchDirectAddressResult(query);
+  const store = await initWorldStore();
+
+  const [storeResults, localFallback] = await Promise.all([
+    store.searchWorld
+      ? store.searchWorld(query, clampedOpts).catch(() => [] as readonly WorldSearchResult[])
+      : Promise.resolve([] as readonly WorldSearchResult[]),
+    Promise.resolve(
+      searchInMemoryWorld(query, clampedOpts, {
+        regions: ACTIVE_WORLD_CACHE.listRegions(),
+        entities: ACTIVE_WORLD_CACHE.listCachedEntities(),
+        civilizations: ACTIVE_WORLD_CACHE.listCivilizations(),
+        includeCatalogRegistry: true,
+      }),
+    ),
+  ]);
+
+  const merged: WorldSearchResult[] = [];
+  const seen = new Set<string>();
+  const add = (item: WorldSearchResult | null): void => {
+    if (!item || seen.has(item.address)) return;
+    seen.add(item.address);
+    merged.push(item);
+  };
+
+  add(direct);
+  // Keep built-in Sol / Milky Way / Sgr A* near the top when relevant, alongside remote DB hits.
+  for (const item of localFallback) {
+    if (item.category === 'origin' || item.category === 'region') add(item);
+  }
+  for (const item of storeResults) add(item);
+  for (const item of localFallback) add(item);
+
+  return merged.slice(0, limit);
+}
+
+/**
+ * Ensure the target entity (and its host galaxy entity when intergalactic) is hydrated into
+ * `ACTIVE_WORLD_CACHE` before `engageTravel` or `commitTravel` runs.
+ */
+export async function prefetchWorldDestination(address: Address): Promise<void> {
+  const store = await initWorldStore();
+  const addrStr = formatAddress(address);
+  const hostObj = v2ObjectOf(address);
+  const hostStr = hostObj ? formatAddress(hostObj) : null;
+
+  try {
+    const tasks: Promise<void>[] = [];
+    if (!ACTIVE_WORLD_CACHE.intergalacticByAddress(address) && !ACTIVE_WORLD_CACHE.nodeByAddr(address)) {
+      tasks.push(
+        store.getEntityByAddress(addrStr).then((entity) => {
+          if (entity) ACTIVE_WORLD_CACHE.upsertEntityCache(entity);
+        }),
+      );
+    }
+    if (hostObj && hostStr && hostStr !== addrStr && !ACTIVE_WORLD_CACHE.intergalacticByAddress(hostObj)) {
+      tasks.push(
+        store.getEntityByAddress(hostStr).then((hostEntity) => {
+          if (hostEntity) ACTIVE_WORLD_CACHE.upsertEntityCache(hostEntity);
+        }),
+      );
+    }
+    if (address.version === 2 && address.levels.length >= 6 && store.getCatalogStarByAddress) {
+      tasks.push(fetchAndCacheCatalogStarDetail(store, address));
+    }
+    await Promise.all(tasks);
+  } catch {
+    // Graceful non-fatal fallback if offline or procedural-only destination.
   }
 }
 

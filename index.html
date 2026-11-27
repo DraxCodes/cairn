@@ -18,6 +18,14 @@
           <span class="hud__layer">layer 3 · one galaxy</span>
           <a class="hud__status" href="/status.html" target="_blank" rel="noopener">status ↗</a>
           <button
+            id="hud-search-toggle"
+            type="button"
+            class="hud__toggle hud__search-toggle"
+            aria-expanded="false"
+            aria-controls="hud-search-wrap"
+            title="Search universe (/ or Ctrl+K)"
+          >⌕</button>
+          <button
             id="hud-toggle"
             type="button"
             class="hud__toggle"
@@ -27,6 +35,32 @@
           >−</button>
         </span>
       </header>
+
+      <div id="hud-search-wrap" class="hud__search-wrap">
+        <div class="hud__search-row">
+          <input
+            id="hud-search-input"
+            class="hud__search-input"
+            type="search"
+            placeholder="Search stars, nebulae, galaxies, regions… (/)"
+            autocomplete="off"
+            spellcheck="false"
+            aria-label="Search universe"
+            aria-controls="hud-search-results"
+            aria-autocomplete="list"
+          />
+          <button
+            id="hud-search-clear"
+            type="button"
+            class="hud__search-clear"
+            title="Clear search"
+            hidden
+          >×</button>
+        </div>
+        <div id="hud-search-filters" class="hud__search-filters" hidden></div>
+        <div id="hud-search-regions" class="hud__search-regions" hidden></div>
+        <div id="hud-search-results" class="hud__search-results" role="listbox" hidden></div>
+      </div>
 
       <div id="hud-body" class="hud__body">
         <dl class="hud__rows">
@@ -82,7 +116,7 @@
         </div>
 
         <p id="hud-issues" class="hud__issues" hidden></p>
-        <p class="hud__hint">drag orbit <span>·</span> click focus <span>·</span> wheel zoom <span>·</span> <kbd>Ctrl</kbd>+click travel <span>·</span> <kbd>Esc</kbd> back <span>·</span> <kbd>Space</kbd> stop flight <span>·</span> <kbd>P</kbd> pause <span>·</span> <kbd>R</kbd> reset <span>·</span> <kbd>F</kbd> fullscreen <span>·</span> <kbd>H</kbd> hud</p>
+        <p class="hud__hint"><kbd>/</kbd> search <span>·</span> drag orbit <span>·</span> click focus <span>·</span> wheel zoom <span>·</span> <kbd>Ctrl</kbd>+click travel <span>·</span> <kbd>Esc</kbd> back <span>·</span> <kbd>Space</kbd> stop flight <span>·</span> <kbd>P</kbd> pause <span>·</span> <kbd>R</kbd> reset <span>·</span> <kbd>F</kbd> fullscreen <span>·</span> <kbd>H</kbd> hud</p>
       </div>
     </section>
 

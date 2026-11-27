@@ -47,6 +47,8 @@ const DDL_STATEMENTS = [
   `CREATE INDEX IF NOT EXISTS idx_entities_cell ON entities (cell_key)`,
   `CREATE INDEX IF NOT EXISTS idx_entities_address ON entities (address)`,
   `CREATE INDEX IF NOT EXISTS idx_entities_pack ON entities (pack_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_entities_name ON entities (name COLLATE NOCASE)`,
+  `CREATE INDEX IF NOT EXISTS idx_entities_kind ON entities (kind)`,
   `CREATE TABLE IF NOT EXISTS civilizations (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
@@ -158,7 +160,45 @@ const DDL_STATEMENTS = [
   `CREATE INDEX IF NOT EXISTS idx_cat_stars_galaxy_cell ON catalog_stars (galaxy_address, cell_x, cell_y, cell_z)`,
   `CREATE INDEX IF NOT EXISTS idx_cat_stars_pack ON catalog_stars (pack_id)`,
   `CREATE INDEX IF NOT EXISTS idx_cat_stars_source ON catalog_stars (source, source_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_cat_stars_name ON catalog_stars (name COLLATE NOCASE)`,
 ];
+
+function escapeSqlLike(raw) {
+  return String(raw ?? '').replace(/[!%_]/g, '!$&');
+}
+
+function buildAltCatalogLike(q) {
+  const m = String(q ?? '').trim().match(/^([A-Za-z]+)\s*(\d+)$/);
+  if (!m) return null;
+  return `%${escapeSqlLike(m[1])}%${escapeSqlLike(m[2])}%`;
+}
+
+function formatEntityDistanceLabel(meta) {
+  if (!meta || typeof meta !== 'object') return undefined;
+  if (typeof meta.distanceMpc === 'number' && Number.isFinite(meta.distanceMpc) && meta.distanceMpc > 0) {
+    return meta.distanceMpc >= 1
+      ? `${meta.distanceMpc.toFixed(1)} Mpc`
+      : `${meta.distanceMpc.toFixed(3)} Mpc`;
+  }
+  if (typeof meta.distanceLy === 'number' && Number.isFinite(meta.distanceLy) && meta.distanceLy > 0) {
+    return `${Math.round(meta.distanceLy).toLocaleString('en-US')} ly`;
+  }
+  return undefined;
+}
+
+function scoreWorldMatch(name, qLower, { isCurated = false, isLandmark = false, baseBoost = 0 } = {}) {
+  const n = String(name ?? '').trim().toLowerCase();
+  let score = baseBoost;
+  if (isCurated) score += 80;
+  if (isLandmark) score += 40;
+  if (!qLower) return score;
+  if (n === qLower) score += 1000;
+  else if (n.startsWith(qLower)) score += 500;
+  else if (n.includes(` ${qLower}`) || n.includes(`(${qLower}`)) score += 260;
+  else if (n.includes(qLower)) score += 120;
+  else score += 30;
+  return score;
+}
 
 function nowIso() {
   return new Date().toISOString();
@@ -1140,6 +1180,233 @@ export class SqliteWorldRepository {
           )
           .all(like, like, like, limit);
     return rows.map(rowToCatalogStar);
+  }
+
+  async searchWorld(query, options = {}) {
+    const q = String(query ?? '').trim();
+    const qLower = q.toLowerCase();
+    const rawLimit = Number(options.limit);
+    const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(50, Math.floor(rawLimit)) : 24;
+    const regionId = options.regionId ? String(options.regionId).trim() : '';
+    const kindFilter = options.kind ? String(options.kind).trim() : '';
+    const like = q ? `%${escapeSqlLike(q)}%` : '';
+    const altLike = q ? buildAltCatalogLike(q) : null;
+
+    const regionsList = await this.listRegions();
+    const regionNameById = new Map(regionsList.map((r) => [r.id, r.name]));
+
+    const rawCandidates = [];
+
+    // 1. CosmicRegions (real-world Local Group + future Star Trek / Stargate / custom regions)
+    if (!kindFilter || kindFilter === 'all' || kindFilter === 'region') {
+      for (const r of regionsList) {
+        if (regionId && r.id !== regionId) continue;
+        const hay = `${r.name} ${r.id} ${r.lore ?? ''} ${(r.tags ?? []).join(' ')} ${r.entryAddress}`.toLowerCase();
+        if (qLower && !hay.includes(qLower)) continue;
+        rawCandidates.push({
+          score: scoreWorldMatch(r.name, qLower, { isCurated: true, baseBoost: 150 }),
+          item: {
+            id: r.id,
+            address: r.entryAddress,
+            name: r.name,
+            subtitle: r.lore || 'Cosmic Region',
+            category: 'region',
+            kind: 'region',
+            regionId: r.id,
+            regionName: r.name,
+            packId: r.packId,
+            isLandmark: true,
+          },
+        });
+      }
+    }
+
+    // 2. Entities (galaxies, nebulae, SNRs, black holes, clusters, multi-planet systems)
+    const wantEntities =
+      !kindFilter || (kindFilter !== 'region' && kindFilter !== 'civilization');
+    if (wantEntities) {
+      const clauses = [];
+      const args = [];
+      if (regionId) {
+        clauses.push('region_id = ?');
+        args.push(regionId);
+      }
+      if (kindFilter && kindFilter !== 'all') {
+        if (kindFilter === 'exotic') {
+          clauses.push("kind IN ('black-hole', 'supernova', 'megastructure')");
+        } else if (kindFilter === 'nebula') {
+          clauses.push("kind IN ('nebula', 'supernova')");
+        } else {
+          clauses.push('kind = ?');
+          args.push(kindFilter);
+        }
+      }
+      if (q) {
+        if (altLike) {
+          clauses.push(
+            "(name LIKE ? ESCAPE '!' OR COALESCE(subtitle, '') LIKE ? ESCAPE '!' OR id LIKE ? ESCAPE '!' OR address LIKE ? ESCAPE '!' OR meta_json LIKE ? ESCAPE '!' OR name LIKE ? ESCAPE '!' OR meta_json LIKE ? ESCAPE '!')",
+          );
+          args.push(like, like, like, like, like, altLike, altLike);
+        } else {
+          clauses.push(
+            "(name LIKE ? ESCAPE '!' OR COALESCE(subtitle, '') LIKE ? ESCAPE '!' OR id LIKE ? ESCAPE '!' OR address LIKE ? ESCAPE '!' OR meta_json LIKE ? ESCAPE '!')",
+          );
+          args.push(like, like, like, like, like);
+        }
+      }
+      const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+      const entityRows = this.db
+        .prepare(
+          `SELECT id, address, scope, galaxy_address, region_id, pack_id, kind, name, subtitle, meta_json
+           FROM entities
+           ${whereSql}
+           ORDER BY CASE WHEN pack_id = 'cairn-real-world' THEN 0 ELSE 1 END, name ASC
+           LIMIT ?`,
+        )
+        .all(...args, Math.max(limit * 3, 60));
+
+      for (const row of entityRows) {
+        const meta = safeJsonParse(row.meta_json, {});
+        const distLabel = formatEntityDistanceLabel(meta);
+        const rName = regionNameById.get(row.region_id) ?? row.region_id;
+        rawCandidates.push({
+          score: scoreWorldMatch(row.name, qLower, {
+            isCurated: row.pack_id === 'cairn-real-world',
+            baseBoost: row.kind === 'galaxy' || row.kind === 'nebula' ? 15 : 5,
+          }),
+          item: {
+            id: row.id,
+            address: row.address,
+            name: row.name,
+            subtitle: row.subtitle || `${row.kind}${distLabel ? ` · ${distLabel}` : ''}`,
+            category: 'entity',
+            kind: row.kind,
+            regionId: row.region_id,
+            regionName: rName,
+            ...(row.galaxy_address ? { galaxyAddress: row.galaxy_address } : {}),
+            packId: row.pack_id,
+            ...(distLabel ? { distanceLabel: distLabel } : {}),
+            isLandmark: row.pack_id === 'cairn-real-world',
+          },
+        });
+      }
+    }
+
+    // 3. Catalog Stars (108k+ HYG, Gaia DR3, and seed stars)
+    if (!kindFilter || kindFilter === 'all' || kindFilter === 'star-system') {
+      const clauses = [];
+      const args = [];
+      if (regionId) {
+        clauses.push('region_id = ?');
+        args.push(regionId);
+      }
+      if (q) {
+        const checkMeta = /^(hip|hd|hr|gj|gl|gaia|alp|bet|gam|del|eps)/i.test(q);
+        if (checkMeta) {
+          clauses.push(
+            "(name LIKE ? ESCAPE '!' OR source_id LIKE ? ESCAPE '!' OR address LIKE ? ESCAPE '!' OR meta_json LIKE ? ESCAPE '!')",
+          );
+          args.push(like, like, like, like);
+        } else {
+          clauses.push("(name LIKE ? ESCAPE '!' OR source_id LIKE ? ESCAPE '!' OR address LIKE ? ESCAPE '!')");
+          args.push(like, like, like);
+        }
+      } else {
+        clauses.push('is_landmark = 1');
+      }
+      const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+      const starRows = this.db
+        .prepare(
+          `SELECT address, galaxy_address, region_id, pack_id, source, source_id, name, spectral_class, dist_ly, is_landmark
+           FROM catalog_stars
+           ${whereSql}
+           ORDER BY is_landmark DESC, brightness DESC
+           LIMIT ?`,
+        )
+        .all(...args, Math.max(limit * 3, 60));
+
+      for (const row of starRows) {
+        const displayName = row.name || `${row.source.toUpperCase()} ${row.source_id}`;
+        const distLabel =
+          typeof row.dist_ly === 'number' && Number.isFinite(row.dist_ly)
+            ? `${row.dist_ly >= 100 ? Math.round(row.dist_ly).toLocaleString('en-US') : row.dist_ly.toFixed(1)} ly`
+            : undefined;
+        const rName = regionNameById.get(row.region_id) ?? row.region_id;
+        rawCandidates.push({
+          score: scoreWorldMatch(displayName, qLower, {
+            isCurated: row.pack_id === 'cairn-real-world',
+            isLandmark: Boolean(row.is_landmark),
+          }),
+          item: {
+            id: row.source_id,
+            address: row.address,
+            name: displayName,
+            subtitle: `${row.spectral_class}-class star${distLabel ? ` · ${distLabel}` : ''} · ${row.pack_id}`,
+            category: 'star',
+            kind: 'star-system',
+            regionId: row.region_id,
+            regionName: rName,
+            galaxyAddress: row.galaxy_address,
+            packId: row.pack_id,
+            ...(distLabel ? { distanceLabel: distLabel } : {}),
+            isLandmark: Boolean(row.is_landmark),
+          },
+        });
+      }
+    }
+
+    // 4. Civilizations (future multi-canon polities & homeworlds)
+    if (!kindFilter || kindFilter === 'all' || kindFilter === 'civilization') {
+      const clauses = [];
+      const args = [];
+      if (regionId) {
+        clauses.push('region_id = ?');
+        args.push(regionId);
+      }
+      if (q) {
+        clauses.push("(name LIKE ? ESCAPE '!' OR COALESCE(lore, '') LIKE ? ESCAPE '!' OR home_address LIKE ? ESCAPE '!')");
+        args.push(like, like, like);
+      }
+      const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+      const civRows = this.db
+        .prepare(
+          `SELECT id, name, region_id, pack_id, era, home_address, lore
+           FROM civilizations
+           ${whereSql}
+           ORDER BY name ASC
+           LIMIT ?`,
+        )
+        .all(...args, limit);
+      for (const row of civRows) {
+        const rName = regionNameById.get(row.region_id) ?? row.region_id;
+        rawCandidates.push({
+          score: scoreWorldMatch(row.name, qLower, { isCurated: true, baseBoost: 110 }),
+          item: {
+            id: row.id,
+            address: row.home_address,
+            name: row.name,
+            subtitle: row.lore || (row.era ? `Civilization · ${row.era}` : 'Civilization'),
+            category: 'civilization',
+            kind: 'civilization',
+            regionId: row.region_id,
+            regionName: rName,
+            packId: row.pack_id,
+            isLandmark: true,
+          },
+        });
+      }
+    }
+
+    rawCandidates.sort((a, b) => b.score - a.score || a.item.name.localeCompare(b.item.name));
+    const seenAddresses = new Set();
+    const results = [];
+    for (const entry of rawCandidates) {
+      if (seenAddresses.has(entry.item.address)) continue;
+      seenAddresses.add(entry.item.address);
+      results.push(entry.item);
+      if (results.length >= limit) break;
+    }
+    return results;
   }
 
   async upsertEntitiesBatch(entities, options = {}) {

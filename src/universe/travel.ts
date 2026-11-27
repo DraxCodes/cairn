@@ -120,8 +120,15 @@ export function rootPosition(seed: string, address: Address): { x: number; y: nu
         const offset = resolveEntityNodeOffsetM(authoredNode, recipe.orientation);
         nodePos = { x: base.x + offset.x, y: base.y + offset.y, z: base.z + offset.z };
       } else {
-        const catalogNode = DEFAULT_CATALOG_REGISTRY.nodeByAddress(nodeAddr);
-        if (catalogNode) {
+        const catalogStarOff = ACTIVE_WORLD_CACHE.catalogStarOffsetM(nodeAddr);
+        const catalogNode = catalogStarOff ? null : DEFAULT_CATALOG_REGISTRY.nodeByAddress(nodeAddr);
+        if (catalogStarOff) {
+          nodePos = {
+            x: base.x + catalogStarOff.x,
+            y: base.y + catalogStarOff.y,
+            z: base.z + catalogStarOff.z,
+          };
+        } else if (catalogNode) {
           nodePos = {
             x: base.x + catalogNode.offsetM.x,
             y: base.y + catalogNode.offsetM.y,

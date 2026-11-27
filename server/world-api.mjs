@@ -136,6 +136,23 @@ export function createWorldApiHandler(repo, options = {}) {
         return;
       }
 
+      if (method === 'GET' && reqPath === '/search') {
+        const q = parsedUrl.searchParams.get('q') || '';
+        const kind = parsedUrl.searchParams.get('kind') || undefined;
+        const regionId = parsedUrl.searchParams.get('regionId') || undefined;
+        const limitParam = parsedUrl.searchParams.get('limit');
+        const [results, regions] = await Promise.all([
+          repo.searchWorld(q, {
+            kind,
+            regionId,
+            limit: limitParam ? Number(limitParam) : undefined,
+          }),
+          repo.listRegions(),
+        ]);
+        sendJson(res, 200, { ok: true, results, regions });
+        return;
+      }
+
       if (method === 'GET' && reqPath === '/cells') {
         const raw = parsedUrl.searchParams.get('keys') || '';
         const keys = raw.split(',').map((s) => s.trim()).filter(Boolean);

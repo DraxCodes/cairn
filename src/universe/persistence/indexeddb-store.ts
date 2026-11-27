@@ -3,6 +3,7 @@
  * with an in-memory map fallback when `indexedDB` is unavailable (e.g. unit tests).
  */
 
+import { searchInMemoryWorld } from './search-helpers';
 import type {
   ArchetypeRecord,
   CatalogStarDetail,
@@ -15,6 +16,8 @@ import type {
   NetworkWithMembers,
   WorldEntity,
   WorldPack,
+  WorldSearchOptions,
+  WorldSearchResult,
   WorldStore,
   WorldStoreStatus,
 } from './types';
@@ -225,6 +228,23 @@ export class IndexedDbWorldStore implements WorldStore {
 
   async searchCatalogStars(): Promise<readonly CatalogStarDetail[]> {
     return [];
+  }
+
+  async searchWorld(
+    query: string,
+    options: WorldSearchOptions = {},
+  ): Promise<readonly WorldSearchResult[]> {
+    const [regions, entities, civilizations] = await Promise.all([
+      this.listRegions(),
+      this.getAll<WorldEntity>('entities'),
+      this.getAll<CivilizationRecord>('civilizations'),
+    ]);
+    return searchInMemoryWorld(query, options, {
+      regions,
+      entities,
+      civilizations,
+      includeCatalogRegistry: true,
+    });
   }
 
   async getEntityByAddress(address: string): Promise<WorldEntity | null> {

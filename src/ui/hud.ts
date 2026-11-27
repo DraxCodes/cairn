@@ -1,8 +1,9 @@
 import { describeAdapter, type GpuContext } from '../gpu/device';
-import { formatAddress, sameAddress, type Address } from '../frame/address';
+import { formatAddress, parseAddress, sameAddress, type Address } from '../frame/address';
 import type { Vec3 } from '../frame/position';
 import { AU_M } from '../universe/system';
 import { bearingOf } from '../universe/navigation';
+import type { WorldSearchResult } from '../universe/persistence/types';
 import type { PrecisionMode, PrecisionReport } from '../frame/precision-probe';
 import { formatMetres } from '../lib/format';
 import {
@@ -31,6 +32,11 @@ export interface HudHandlers {
   /** Follow an address line; `depth` is the number of levels the target keeps. */
   zoomOut(depth: number): void;
   travelTo(address: Address): void;
+  jumpTo?(address: Address): void;
+  searchUniverse?(
+    query: string,
+    options: { readonly kind?: string; readonly regionId?: string; readonly limit?: number },
+  ): Promise<readonly WorldSearchResult[]>;
   selectDrive?(driveId: string): void;
   selectTimeScale?(scale: number): void;
   selectSystemBody?(bodyId: string | null): void;
@@ -82,6 +88,11 @@ export interface Hud {
   setFps(fps: number): void;
   setCollapsed?(collapsed: boolean): void;
   isCollapsed?(): boolean;
+  openSearch?(): void;
+  closeSearch?(): void;
+  isSearchOpen?(): boolean;
+  setSearchRegions?(regions: readonly { readonly id: string; readonly name: string }[]): void;
+  dispose?(): void;
   /** Transient control feedback (e.g. "max zoom"); auto-hides. */
   notice(text: string): void;
   /** Hide any active transient notice immediately (e.g. on Back/Forward navigation). */
@@ -93,12 +104,19 @@ export interface Hud {
   setFieldLabel(text: string | null, xPx?: number, yPx?: number): void;
 }
 
+/** Keeps only the latest mounted HUD's document/static-DOM listeners active across navigations. */
+let activeHudAbort: AbortController | null = null;
+
 export function mountHud(
   state: UrlState,
   issues: readonly string[],
   handlers: HudHandlers,
   initialAddress: Address = state.address,
 ): Hud {
+  activeHudAbort?.abort();
+  const hudAbort = new AbortController();
+  activeHudAbort = hudAbort;
+  const signal = hudAbort.signal;
   const statusEl = byId('hud-status');
   const seedEl = byId('hud-seed');
   const epochEl = byId('hud-epoch');
@@ -136,6 +154,13 @@ export function mountHud(
   const hudRootEl = byId('hud');
   const hudBodyEl = document.getElementById('hud-body');
   const toggleEl = document.getElementById('hud-toggle');
+  const searchToggleEl = document.getElementById('hud-search-toggle');
+  const searchWrapEl = document.getElementById('hud-search-wrap');
+  const searchInputEl = document.getElementById('hud-search-input') as HTMLInputElement | null;
+  const searchClearEl = document.getElementById('hud-search-clear');
+  const searchFiltersEl = document.getElementById('hud-search-filters');
+  const searchRegionsEl = document.getElementById('hud-search-regions');
+  const searchResultsEl = document.getElementById('hud-search-results');
   let collapsed = false;
 
   const applyCollapsed = (next: boolean): void => {
@@ -147,6 +172,7 @@ export function mountHud(
       toggleEl.textContent = collapsed ? '+' : '−';
       toggleEl.title = collapsed ? 'Expand HUD (H)' : 'Collapse HUD (H)';
     }
+    if (collapsed) closeSearch();
   };
   if (toggleEl) {
     toggleEl.onclick = () => {
@@ -154,6 +180,364 @@ export function mountHud(
       handlers.onToggleCollapse?.(collapsed);
     };
   }
+
+  // ---- Inline HUD Universe Search -----------------------------------------
+  const SEARCH_KINDS: readonly { readonly id: string; readonly label: string }[] = [
+    { id: 'all', label: 'All' },
+    { id: 'region', label: 'Regions' },
+    { id: 'galaxy', label: 'Galaxies' },
+    { id: 'nebula', label: 'Nebulae' },
+    { id: 'star-system', label: 'Stars' },
+    { id: 'exotic', label: 'Exotics' },
+  ];
+  let searchOpen = false;
+  let searchKind = 'all';
+  let searchRegionId = '';
+  let searchRegions: readonly { readonly id: string; readonly name: string }[] = [];
+  let searchResults: readonly WorldSearchResult[] = [];
+  let searchActiveIdx = 0;
+  let searchDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+  let searchSeq = 0;
+  let activeSearchPromise: Promise<void> | null = null;
+
+  hudAbort.signal.addEventListener('abort', () => {
+    if (searchDebounceTimer !== null) {
+      clearTimeout(searchDebounceTimer);
+      searchDebounceTimer = null;
+    }
+    if (noticeTimer !== null) {
+      clearTimeout(noticeTimer);
+      noticeTimer = null;
+    }
+  });
+
+  const badgeLabelFor = (item: WorldSearchResult): { text: string; cls: string } => {
+    if (item.category === 'region') return { text: 'REGION', cls: 'hud__search-badge hud__search-badge--region' };
+    if (item.category === 'address') return { text: 'ADDR', cls: 'hud__search-badge' };
+    if (item.kind === 'black-hole') return { text: 'BH', cls: 'hud__search-badge hud__search-badge--exotic' };
+    if (item.kind === 'supernova') return { text: 'SNR', cls: 'hud__search-badge hud__search-badge--exotic' };
+    if (item.kind === 'megastructure') return { text: 'MEGA', cls: 'hud__search-badge hud__search-badge--exotic' };
+    if (item.kind === 'galaxy') return { text: 'GALAXY', cls: 'hud__search-badge' };
+    if (item.kind === 'nebula') return { text: 'NEBULA', cls: 'hud__search-badge' };
+    if (item.category === 'civilization') return { text: 'CIV', cls: 'hud__search-badge hud__search-badge--region' };
+    return { text: 'STAR', cls: 'hud__search-badge' };
+  };
+
+  const renderSearchFilters = (): void => {
+    if (searchFiltersEl) {
+      searchFiltersEl.hidden = !searchOpen;
+      searchFiltersEl.textContent = '';
+      if (searchOpen) {
+        for (const k of SEARCH_KINDS) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = searchKind === k.id ? 'hud__drive hud__drive--active' : 'hud__drive';
+          btn.textContent = k.label;
+          btn.dataset.searchKind = k.id;
+          btn.addEventListener('click', () => {
+            searchKind = k.id;
+            renderSearchFilters();
+            void runSearchNow();
+            searchInputEl?.focus();
+          });
+          searchFiltersEl.append(btn);
+        }
+      }
+    }
+    if (searchRegionsEl) {
+      const showRegions = searchOpen && searchRegions.length > 1;
+      searchRegionsEl.hidden = !showRegions;
+      searchRegionsEl.textContent = '';
+      if (showRegions) {
+        const allBtn = document.createElement('button');
+        allBtn.type = 'button';
+        allBtn.className = searchRegionId === '' ? 'hud__drive hud__drive--active' : 'hud__drive';
+        allBtn.textContent = 'All Regions';
+        allBtn.addEventListener('click', () => {
+          searchRegionId = '';
+          renderSearchFilters();
+          void runSearchNow();
+          searchInputEl?.focus();
+        });
+        searchRegionsEl.append(allBtn);
+        for (const r of searchRegions) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = searchRegionId === r.id ? 'hud__drive hud__drive--active' : 'hud__drive';
+          btn.textContent = r.name;
+          btn.dataset.regionId = r.id;
+          btn.addEventListener('click', () => {
+            searchRegionId = searchRegionId === r.id ? '' : r.id;
+            renderSearchFilters();
+            void runSearchNow();
+            searchInputEl?.focus();
+          });
+          searchRegionsEl.append(btn);
+        }
+      }
+    }
+  };
+
+  const navigateFromResult = (item: WorldSearchResult, instantJump: boolean): void => {
+    const parsed = parseAddress(item.address);
+    if (!parsed.address) return;
+    closeSearch();
+    if (instantJump && handlers.jumpTo) {
+      handlers.jumpTo(parsed.address);
+    } else {
+      handlers.travelTo(parsed.address);
+    }
+  };
+
+  const renderSearchResults = (): void => {
+    if (!searchResultsEl) return;
+    searchResultsEl.textContent = '';
+    if (!searchOpen) {
+      searchResultsEl.hidden = true;
+      return;
+    }
+    searchResultsEl.hidden = false;
+    if (searchResults.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'hud__search-empty';
+      empty.textContent = 'No matching regions, systems, nebulae, or galaxies.';
+      searchResultsEl.append(empty);
+      return;
+    }
+    if (searchActiveIdx >= searchResults.length) searchActiveIdx = 0;
+    searchResults.forEach((item, idx) => {
+      const row = document.createElement('div');
+      row.className = idx === searchActiveIdx ? 'hud__search-item hud__search-item--active' : 'hud__search-item';
+      row.setAttribute('role', 'option');
+      row.setAttribute('aria-selected', String(idx === searchActiveIdx));
+      row.dataset.address = item.address;
+
+      const badgeSpec = badgeLabelFor(item);
+      const badge = document.createElement('span');
+      badge.className = badgeSpec.cls;
+      badge.textContent = badgeSpec.text;
+
+      const mainBtn = document.createElement('button');
+      mainBtn.type = 'button';
+      mainBtn.className = 'hud__search-main';
+      mainBtn.title = `Fly to ${item.name} (${item.address})`;
+      const nameEl = document.createElement('span');
+      nameEl.className = 'hud__search-name';
+      nameEl.textContent = item.name;
+      const subEl = document.createElement('span');
+      subEl.className = 'hud__search-sub';
+      const regionSuffix =
+        item.regionName && item.regionId && item.regionId !== 'local-group' && item.category !== 'region'
+          ? ` · ${item.regionName}`
+          : '';
+      subEl.textContent = `${item.subtitle ?? item.address}${regionSuffix}`;
+      mainBtn.append(nameEl, subEl);
+      row.addEventListener('click', (e) => {
+        navigateFromResult(item, (e as MouseEvent).shiftKey);
+      });
+
+      const jumpBtn = document.createElement('button');
+      jumpBtn.type = 'button';
+      jumpBtn.className = 'hud__search-jump';
+      jumpBtn.textContent = '⚡';
+      jumpBtn.title = `Instant jump to ${item.name} (Shift+Enter)`;
+      jumpBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        navigateFromResult(item, true);
+      });
+
+      row.append(badge, mainBtn, jumpBtn);
+      searchResultsEl.append(row);
+    });
+  };
+
+  const runSearchNow = (): Promise<void> => {
+    const input = searchInputEl;
+    if (!handlers.searchUniverse || !input) return Promise.resolve();
+    const seq = ++searchSeq;
+    const query = input.value;
+    if (searchClearEl) searchClearEl.hidden = query.length === 0;
+    let promiseRef: Promise<void> | null = null;
+    const exec = async (): Promise<void> => {
+      try {
+        const rows = await handlers.searchUniverse!(query, {
+          kind: searchKind === 'all' ? undefined : searchKind,
+          regionId: searchRegionId || undefined,
+          limit: 24,
+        });
+        if (seq !== searchSeq || hudAbort.signal.aborted || !searchOpen) return;
+        searchResults = rows;
+        searchActiveIdx = 0;
+        renderSearchResults();
+      } catch {
+        if (seq !== searchSeq || hudAbort.signal.aborted || !searchOpen) return;
+        searchResults = [];
+        searchActiveIdx = 0;
+        renderSearchResults();
+      } finally {
+        if (activeSearchPromise === promiseRef) activeSearchPromise = null;
+      }
+    };
+    promiseRef = exec();
+    activeSearchPromise = promiseRef;
+    return promiseRef;
+  };
+
+  const scheduleSearch = (): void => {
+    if (searchClearEl && searchInputEl) {
+      searchClearEl.hidden = searchInputEl.value.length === 0;
+    }
+    if (searchDebounceTimer !== null) clearTimeout(searchDebounceTimer);
+    searchDebounceTimer = setTimeout(() => {
+      searchDebounceTimer = null;
+      void runSearchNow();
+    }, 110);
+  };
+
+  function openSearch(): void {
+    searchOpen = true;
+    searchWrapEl?.classList.add('is-open');
+    searchToggleEl?.setAttribute('aria-expanded', 'true');
+    renderSearchFilters();
+    renderSearchResults();
+    searchInputEl?.focus();
+    searchInputEl?.select();
+    void runSearchNow();
+  }
+
+  function closeSearch(): void {
+    searchOpen = false;
+    searchSeq += 1;
+    activeSearchPromise = null;
+    if (searchDebounceTimer !== null) {
+      clearTimeout(searchDebounceTimer);
+      searchDebounceTimer = null;
+    }
+    searchWrapEl?.classList.remove('is-open');
+    searchToggleEl?.setAttribute('aria-expanded', 'false');
+    if (searchFiltersEl) searchFiltersEl.hidden = true;
+    if (searchRegionsEl) searchRegionsEl.hidden = true;
+    if (searchResultsEl) searchResultsEl.hidden = true;
+    if (document.activeElement === searchInputEl) searchInputEl?.blur();
+  }
+
+  searchToggleEl?.addEventListener(
+    'click',
+    () => {
+      if (searchOpen) closeSearch();
+      else openSearch();
+    },
+    { signal },
+  );
+
+  searchClearEl?.addEventListener(
+    'click',
+    () => {
+      if (!searchInputEl) return;
+      searchInputEl.value = '';
+      searchInputEl.focus();
+      void runSearchNow();
+    },
+    { signal },
+  );
+
+  searchInputEl?.addEventListener(
+    'focus',
+    () => {
+      if (!searchOpen) openSearch();
+    },
+    { signal },
+  );
+
+  searchInputEl?.addEventListener(
+    'input',
+    () => {
+      if (!searchOpen) {
+        searchOpen = true;
+        searchWrapEl?.classList.add('is-open');
+        searchToggleEl?.setAttribute('aria-expanded', 'true');
+        renderSearchFilters();
+      }
+      scheduleSearch();
+    },
+    { signal },
+  );
+
+  searchWrapEl?.addEventListener(
+    'keydown',
+    (e) => {
+      e.stopPropagation();
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        closeSearch();
+        return;
+      }
+      if (e.target !== searchInputEl) return;
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        if (searchResults.length > 0) {
+          searchActiveIdx = (searchActiveIdx + 1) % searchResults.length;
+          renderSearchResults();
+          searchResultsEl?.children[searchActiveIdx]?.scrollIntoView({ block: 'nearest' });
+        }
+        return;
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        if (searchResults.length > 0) {
+          searchActiveIdx = (searchActiveIdx - 1 + searchResults.length) % searchResults.length;
+          renderSearchResults();
+          searchResultsEl?.children[searchActiveIdx]?.scrollIntoView({ block: 'nearest' });
+        }
+        return;
+      }
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        const instantJump = e.shiftKey;
+        const submit = async (): Promise<void> => {
+          if (searchDebounceTimer !== null) {
+            clearTimeout(searchDebounceTimer);
+            searchDebounceTimer = null;
+            await runSearchNow();
+          } else if (activeSearchPromise) {
+            await activeSearchPromise;
+          }
+          if (hudAbort.signal.aborted) return;
+          const chosen = searchResults[searchActiveIdx] ?? searchResults[0];
+          const rawInput = searchInputEl?.value.trim() ?? '';
+          if (chosen) {
+            navigateFromResult(chosen, instantJump);
+          } else if (rawInput) {
+            const direct = parseAddress(rawInput);
+            if (direct.address) {
+              closeSearch();
+              if (instantJump && handlers.jumpTo) handlers.jumpTo(direct.address);
+              else handlers.travelTo(direct.address);
+            }
+          }
+        };
+        void submit();
+      }
+    },
+    { signal },
+  );
+
+  document.addEventListener(
+    'pointerdown',
+    (ev) => {
+      if (!searchOpen) return;
+      const target = ev.target as Node | null;
+      if (
+        target &&
+        !searchWrapEl?.contains(target) &&
+        target !== searchToggleEl &&
+        !searchToggleEl?.contains(target)
+      ) {
+        closeSearch();
+      }
+    },
+    { signal },
+  );
 
   const urlIssues = [...issues];
   let shaderError: string | null = null;
@@ -465,6 +849,19 @@ ${mode === 'fixed' ? 'naive' : 'fixed'} · ${other.spreadPx.toFixed(0)} px · ${
     },
     isCollapsed() {
       return collapsed;
+    },
+    openSearch,
+    closeSearch,
+    isSearchOpen() {
+      return searchOpen;
+    },
+    setSearchRegions(regions) {
+      searchRegions = regions;
+      if (searchOpen) renderSearchFilters();
+    },
+    dispose() {
+      hudAbort.abort();
+      if (activeHudAbort === hudAbort) activeHudAbort = null;
     },
     notice(text) {
       noticeEl.textContent = text;

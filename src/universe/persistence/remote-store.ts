@@ -4,6 +4,8 @@
  */
 
 import { decodeCatalogStarsBinary } from './catalog-star-binary';
+import { clampSearchLimit } from './search-helpers';
+import { ACTIVE_WORLD_CACHE } from './world-cache';
 import type {
   ArchetypeRecord,
   CatalogStarDetail,
@@ -16,6 +18,8 @@ import type {
   NetworkWithMembers,
   WorldEntity,
   WorldPack,
+  WorldSearchOptions,
+  WorldSearchResult,
   WorldStore,
   WorldStoreStatus,
 } from './types';
@@ -150,6 +154,53 @@ export class RemoteWorldStore implements WorldStore {
       `/catalog-stars/search?${qs.toString()}`,
     );
     return json?.stars ?? [];
+  }
+
+  async searchWorld(
+    query: string,
+    options: WorldSearchOptions = {},
+  ): Promise<readonly WorldSearchResult[]> {
+    const limit = clampSearchLimit(options.limit, 24);
+    const qs = new URLSearchParams();
+    if (query.trim()) qs.set('q', query.trim());
+    if (options.kind && options.kind !== 'all') qs.set('kind', options.kind);
+    if (options.regionId) qs.set('regionId', options.regionId);
+    qs.set('limit', String(limit));
+
+    const json = await this.tryGetJson<{
+      ok?: boolean;
+      results?: WorldSearchResult[];
+      regions?: CosmicRegion[];
+    }>(`/search?${qs.toString()}`);
+
+    if (json?.ok && Array.isArray(json.results)) {
+      if (Array.isArray(json.regions) && json.regions.length > 0) {
+        ACTIVE_WORLD_CACHE.setRegions(json.regions);
+      }
+      return json.results;
+    }
+
+    // Fallback when running against a pre-restart server: query `/catalog-stars/search` only
+    // (the in-memory cache + static catalog search is merged by `searchUniverse`).
+    const wantStars = !options.kind || options.kind === 'all' || options.kind === 'star-system';
+    if (!wantStars || !query.trim()) return [];
+    const stars = await this.searchCatalogStars(query, undefined, limit);
+    return stars
+      .filter((s) => !options.regionId || s.regionId === options.regionId)
+      .slice(0, limit)
+      .map((s) => ({
+        id: s.sourceId,
+        address: s.address,
+        name: s.name || s.sourceId,
+        subtitle: `${s.spectralClass}-class star${typeof s.distLy === 'number' ? ` · ${s.distLy.toFixed(1)} ly` : ''}`,
+        category: 'star',
+        kind: 'star-system',
+        regionId: s.regionId,
+        galaxyAddress: s.galaxyAddress,
+        packId: s.packId,
+        ...(typeof s.distLy === 'number' ? { distanceLabel: `${s.distLy.toFixed(1)} ly` } : {}),
+        isLandmark: s.isLandmark,
+      }));
   }
 
   async getEntityByAddress(address: string): Promise<WorldEntity | null> {

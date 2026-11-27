@@ -270,6 +270,38 @@ export class WorldRuntimeCache {
     this.nodesByGalaxy.set(galaxyAddress, next);
   }
 
+  /** Merge a single fetched `WorldEntity` (e.g. search destination) without replacing active cells. */
+  upsertEntityCache(entity: WorldEntity): void {
+    if (entity.scope === 'intergalactic') {
+      this.igByAddress.set(entity.address, entity);
+      const pos = resolveEntityRootPosition(entity, this.regionsById);
+      const cell = pos ? catalogCellCoordsForPosition(pos) : null;
+      const key =
+        entity.cellKey ?? (cell ? formatCellKey(cell.cx, cell.cy, cell.cz) : '0.0.0');
+      const list = this.igByCell.get(key) ?? [];
+      const existingIdx = list.findIndex((item) => item.address === entity.address);
+      if (existingIdx >= 0) list[existingIdx] = entity;
+      else list.push(entity);
+      this.igByCell.set(key, list);
+      return;
+    }
+
+    this.nodeByAddress.set(entity.address, entity);
+    const sys = resolveEntityStarSystem(entity);
+    if (sys) this.systemsByAddress.set(entity.address, sys);
+    if (entity.galaxyAddress) {
+      const list = this.nodesByGalaxy.get(entity.galaxyAddress) ?? [];
+      const existingIdx = list.findIndex((item) => item.address === entity.address);
+      if (existingIdx >= 0) list[existingIdx] = entity;
+      else list.push(entity);
+      this.nodesByGalaxy.set(entity.galaxyAddress, list);
+    }
+  }
+
+  listCachedEntities(): readonly WorldEntity[] {
+    return [...this.igByAddress.values(), ...this.nodeByAddress.values()];
+  }
+
   setCivilizations(civs: readonly CivilizationRecord[]): void {
     this.civilizations.length = 0;
     this.civilizations.push(...civs);
@@ -356,7 +388,20 @@ export class WorldRuntimeCache {
   }
 
   hasCatalogStar(address: Address): boolean {
-    return this.lookupCatalogStarIndex(address) !== null;
+    return this.lookupCatalogStarIndex(address) !== null || this.catalogStarDetail(address) !== null;
+  }
+
+  catalogStarOffsetM(address: Address): Vec3 | null {
+    const hit = this.lookupCatalogStarIndex(address);
+    if (hit) {
+      return {
+        x: hit.packed.x[hit.index]!,
+        y: hit.packed.y[hit.index]!,
+        z: hit.packed.z[hit.index]!,
+      };
+    }
+    const detail = this.catalogStarDetail(address);
+    return detail ? detail.offsetM : null;
   }
 
   catalogStarSpectralClass(address: Address): StarClass | 'B' | 'O' | null {

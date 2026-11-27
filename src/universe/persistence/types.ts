@@ -241,6 +241,35 @@ export interface CatalogStarDetail {
   readonly updatedAt: string;
 }
 
+export type WorldSearchCategory =
+  | 'region'
+  | 'entity'
+  | 'star'
+  | 'civilization'
+  | 'origin'
+  | 'address';
+
+export interface WorldSearchOptions {
+  readonly kind?: string;
+  readonly regionId?: string;
+  readonly limit?: number;
+}
+
+export interface WorldSearchResult {
+  readonly id: string;
+  readonly address: string;
+  readonly name: string;
+  readonly subtitle?: string;
+  readonly category: WorldSearchCategory;
+  readonly kind: string;
+  readonly regionId?: string;
+  readonly regionName?: string;
+  readonly galaxyAddress?: string;
+  readonly packId?: string;
+  readonly distanceLabel?: string;
+  readonly isLandmark?: boolean;
+}
+
 export interface WorldStoreStatus {
   readonly ok: boolean;
   readonly backend: 'sqlite' | 'postgres' | 'indexeddb' | 'memory';
@@ -273,6 +302,10 @@ export interface WorldStore {
     galaxyAddress?: string,
     limit?: number,
   ): Promise<readonly CatalogStarDetail[]>;
+  searchWorld?(
+    query: string,
+    options?: WorldSearchOptions,
+  ): Promise<readonly WorldSearchResult[]>;
   getEntityByAddress(address: string): Promise<WorldEntity | null>;
   upsertEntity(entity: WorldEntity): Promise<WorldEntity>;
   deleteEntity(id: string): Promise<boolean>;

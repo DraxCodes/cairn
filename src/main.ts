@@ -44,7 +44,8 @@ import {
   getWorldStatusSummary,
   hydrateWorldForGalaxy,
   initWorldStore,
-  prefetchCatalogStarDetail,
+  prefetchWorldDestination,
+  searchUniverse,
 } from './universe/persistence';
 import {
   generateGalaxy,
@@ -60,11 +61,9 @@ import { GALAXY_RADIUS_MAX_M } from './render/scale';
 import {
   DEFAULT_DRIVE_REGISTRY,
   FLIGHT_SIM_SECONDS_PER_REAL_SECOND,
-  LOCAL_CELL_SIZE_M,
   V2_HOME_GALAXY_ADDRESS,
   V2_OBJECT_DEPTH,
   V2_SOL_ADDRESS,
-  cellCoordsForPosition,
   changeFlightDrive,
   classifyIntergalactic,
   classifyNode,
@@ -1792,6 +1791,27 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
       hud.setFlight(`${drive.label} · aligning · ${describeDistanceM(remStart)}`);
     };
 
+    const navigateToDestination = async (address: Address, instantJump: boolean): Promise<void> => {
+      if (disposed || attempt !== bootGeneration) return;
+      if (sameAddress(state.address, address)) {
+        hud.notice('already at destination');
+        return;
+      }
+      await prefetchWorldDestination(address);
+      if (disposed || attempt !== bootGeneration) return;
+      if (instantJump) {
+        clearSystemFocusHook?.();
+        preserveSimClockOnStart = false;
+        frozenRebaseSpin = false;
+        rebasingFlight = false;
+        cancelActiveFlightLoop();
+        hud.setFlight(null);
+        commitTravel(formatAddress(address), 'wormhole', 0, null);
+        return;
+      }
+      engageTravel(address);
+    };
+
     const hud = mountHud(
       state,
       parsed.issues,
@@ -1801,8 +1821,12 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
           commitZoomOut(depth);
         },
         travelTo: (address) => {
-          engageTravel(address);
+          void navigateToDestination(address, false);
         },
+        jumpTo: (address) => {
+          void navigateToDestination(address, true);
+        },
+        searchUniverse: (query, opts) => searchUniverse(query, opts),
         selectDrive: (driveId) => {
           if (driveManualOverride && selectedDriveId === driveId && !activeFlight) {
             driveManualOverride = false;
@@ -1885,16 +1909,22 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
         initWorldStore(),
       ]);
       if (v2Mode && v2Obj) {
-        const igPos = objectPositionV2(state.seed, v2Obj) ?? { x: 0, y: 0, z: 0 };
-        const cell = cellCoordsForPosition(igPos, LOCAL_CELL_SIZE_M);
+        const objCell = {
+          cx: v2Obj.levels[0] ?? 0,
+          cy: v2Obj.levels[1] ?? 0,
+          cz: v2Obj.levels[2] ?? 0,
+        };
         await Promise.all([
           DEFAULT_CATALOG_REGISTRY.loadGalaxyCatalog(v2Obj),
-          hydrateWorldForGalaxy(v2Obj, cell),
+          hydrateWorldForGalaxy(v2Obj, objCell),
         ]);
-        await prefetchCatalogStarDetail(state.address);
+        await prefetchWorldDestination(state.address);
       } else {
         await hydrateWorldForGalaxy(null, { cx: 0, cy: 0, cz: 0 });
       }
+      hud.setSearchRegions?.(
+        ACTIVE_WORLD_CACHE.listRegions().map((r) => ({ id: r.id, name: r.name })),
+      );
       if (disposed || attempt !== bootGeneration) {
         throw new Error('App was superseded while loading universe data.');
       }
@@ -2875,7 +2905,13 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
       : null;
 
     const onKey = (event: KeyboardEvent): void => {
-      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
+      if (event.defaultPrevented) return;
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        hud.openSearch?.();
+        return;
+      }
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
       const target = event.target as HTMLElement | null;
       if (
         target &&
@@ -2884,6 +2920,12 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
           target instanceof HTMLSelectElement ||
           target.isContentEditable)
       ) {
+        return;
+      }
+
+      if (event.key === '/') {
+        event.preventDefault();
+        hud.openSearch?.();
         return;
       }
 
@@ -3204,11 +3246,14 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
         canvas.removeEventListener('pointerleave', onPointerLeave);
         canvas.style.cursor = '';
         hud.setFieldLabel(null);
+        hud.dispose?.();
         syncTimeScaleHud = null;
         controls?.dispose();
         created.dispose();
-        if (renderer === created) renderer = null;
-        ready = false;
+        if (renderer === created) {
+          renderer = null;
+          ready = false;
+        }
       },
     };
   } finally {
