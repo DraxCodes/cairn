@@ -102,6 +102,13 @@ fn sample_lut(p: vec3f, salt: f32) -> vec4f {
   return textureSampleLevel(noise_lut, noise_sampler, p * 0.44 + s_off, 0.0);
 }
 
+fn dual_phase_phenom(t: f32) -> vec3f {
+  let p0 = fract(t);
+  let p1 = fract(t + 0.5);
+  let w = abs(2.0 * p0 - 1.0);
+  return vec3f(p0, p1, w);
+}
+
 struct NebulaSample {
   emit: f32,
   dust: f32,
@@ -134,13 +141,17 @@ fn eval_nebula_sample(
     p_rot.z * (1.04 + 0.34 * fract(salt * 0.71)),
   );
 
-  let warp_t = sample_lut(p_rot * 0.55 + vec3f(time * 0.015, 0.0, -time * 0.012), salt);
+  let ph_neb = dual_phase_phenom(time * 0.022);
+  let warp_a = sample_lut(p_rot * 0.55 + vec3f(ph_neb.x * 0.22, 0.0, -ph_neb.x * 0.18), salt);
+  let warp_b = sample_lut(p_rot * 0.55 + vec3f(ph_neb.y * 0.22, 0.0, -ph_neb.y * 0.18), salt + 0.37);
+  let warp_t = mix(warp_a, warp_b, ph_neb.z);
   let warp = (warp_t.rgb - vec3f(0.5)) * (warp_strength * 0.85);
   let q = p_rot * (noise_scale * 0.28) + warp;
   let lut = sample_lut(q, salt + 11.7);
   var lut_hi = lut;
   if (hi_w > 0.02) {
-    let hi_s = sample_lut(q * 2.15 + vec3f(0.37, 0.19, 0.53), salt + 29.3);
+    let shimmer = sin(fract(time * 0.065) * 6.2831853) * 0.05;
+    let hi_s = sample_lut(q * 2.15 + vec3f(0.37 + shimmer, 0.19 - shimmer, 0.53), salt + 29.3);
     lut_hi = mix(lut, hi_s, hi_w);
   }
 
@@ -379,6 +390,26 @@ fn render_nebula(ro: vec3f, rd: vec3f, frag_xy: vec2f, opacity: f32) -> vec4f {
   return vec4f(hdr_phenom(accum), alpha);
 }
 
+// Shared relativistic Doppler factor & radial tinting for accretion disc plane and flared slab.
+fn accretion_doppler_tint(
+  rad: f32,
+  r_in: f32,
+  r_out: f32,
+  pos_xz: vec2f,
+  ray_dir: vec3f,
+) -> vec4f {
+  let tangent = normalize(vec3f(-pos_xz.y, 0.0, pos_xz.x));
+  let beta = clamp(0.56 / sqrt(max(rad / r_in, 1.0)), 0.0, 0.68);
+  let doppler = clamp(1.0 + beta * dot(-ray_dir, tangent), 0.30, 2.50);
+  let rad_t = clamp((rad - r_in) / max(0.2, r_out - r_in), 0.0, 1.0);
+  var tint = mix(phenom.color_a.rgb, phenom.color_b.rgb, pow(rad_t, 0.72));
+  let approach_t = clamp((doppler - 1.0) * 1.1, 0.0, 1.0);
+  let recede_t = clamp((1.0 - doppler) * 1.4, 0.0, 1.0);
+  tint = mix(tint, vec3f(0.86, 0.94, 1.0), approach_t * 0.64);
+  tint = mix(tint, vec3f(0.76, 0.14, 0.03), recede_t * 0.74);
+  return vec4f(tint, doppler);
+}
+
 // Evaluate one equatorial crossing of the black-hole accretion disc at `hit_p`.
 fn sample_accretion_crossing(
   hit_p: vec3f,
@@ -398,20 +429,36 @@ fn sample_accretion_crossing(
   }
 
   let theta = atan2(hit_p.z, hit_p.x);
-  // Differentially sheared Keplerian plasma streamlines
+  // Differentially sheared Keplerian plasma streamlines with f32-safe dual-phase MHD advection
   let omega_shear = 4.2 / sqrt(max(rad, r_in));
   let spin_rate = 0.45 + 0.50 * spin;
-  let ang = theta + omega_shear - time * spin_rate * 0.52;
-  let swirl_p = vec3f(
+  let rot_phase = fract(time * spin_rate * 0.083) * 6.2831853;
+  let ang = theta + omega_shear - rot_phase;
+  let ph_d = dual_phase_phenom(time * spin_rate * 0.09);
+  let swirl_p_a = vec3f(
     cos(ang) * (rad * 0.44),
-    rad * 0.58 - time * 0.04,
+    rad * 0.58 - ph_d.x * 0.24,
     sin(ang) * (rad * 0.44),
   );
-  let lut = sample_lut(swirl_p * 1.45, salt + 3.1);
-  let lut_fine = sample_lut(swirl_p * 3.1 + vec3f(0.23, 0.41, 0.17), salt + 17.9);
+  let swirl_p_b = vec3f(
+    swirl_p_a.x,
+    rad * 0.58 - ph_d.y * 0.24,
+    swirl_p_a.z,
+  );
+  let lut = mix(
+    sample_lut(swirl_p_a * 1.45, salt + 3.1),
+    sample_lut(swirl_p_b * 1.45, salt + 3.51),
+    ph_d.z,
+  );
+  let lut_fine = mix(
+    sample_lut(swirl_p_a * 3.1 + vec3f(0.23, 0.41, 0.17), salt + 17.9),
+    sample_lut(swirl_p_b * 3.1 + vec3f(0.23, 0.41, 0.17), salt + 18.31),
+    ph_d.z,
+  );
 
   let view_grazing = smoothstep(0.03, 0.24, abs(ray_dir.y));
-  let concentric = mix(0.72, 0.42 + 0.58 * sin(rad * 26.0 + lut.r * 5.2 - time * 1.15), view_grazing);
+  let conc_phase = fract(time * 0.18) * 6.2831853;
+  let concentric = mix(0.72, 0.42 + 0.58 * sin(rad * 26.0 + lut.r * 5.2 - conc_phase), view_grazing);
   var spiral_fil = smoothstep(0.24, 0.82, mix(lut.b, lut.r, 0.38) * 0.65 + lut_fine.b * 0.35);
   spiral_fil = pow(spiral_fil, 1.25);
   var radial_env = smoothstep(r_in, r_in + 0.11, rad) * smoothstep(r_out, r_out * 0.48, rad);
@@ -425,26 +472,15 @@ fn sample_accretion_crossing(
     radial_env = radial_env * ecc;
   }
 
-  // Relativistic Doppler beaming (approaching plasma beams brighter & shifts hotter blue-white;
-  // receding side dims and shifts deeper red-amber) + inner gravitational redshift near ISCO.
-  let tangent = normalize(vec3f(-hit_p.z, 0.0, hit_p.x));
-  let beta = clamp(0.56 / sqrt(max(rad / r_in, 1.0)), 0.0, 0.68);
-  let doppler = clamp(1.0 + beta * dot(-ray_dir, tangent), 0.30, 2.50);
+  let dt_res = accretion_doppler_tint(rad, r_in, r_out, hit_p.xz, ray_dir);
+  let doppler = dt_res.w;
   let beaming = pow(doppler, 2.85);
   let grav_red = sqrt(clamp(1.0 - r_s / max(rad, r_s * 1.05), 0.06, 1.0));
-
-  let rad_t = clamp((rad - r_in) / max(0.2, r_out - r_in), 0.0, 1.0);
-  var tint = mix(phenom.color_a.rgb, phenom.color_b.rgb, pow(rad_t, 0.72));
-  // Approaching side blue/white hot shift; receding side amber-red shift
-  let approach_t = clamp((doppler - 1.0) * 1.1, 0.0, 1.0);
-  let recede_t = clamp((1.0 - doppler) * 1.4, 0.0, 1.0);
-  tint = mix(tint, vec3f(0.86, 0.94, 1.0), approach_t * 0.64);
-  tint = mix(tint, vec3f(0.76, 0.14, 0.03), recede_t * 0.74);
 
   let style_boost = select(1.15, 1.45, subkind == 1);
   let intensity = radial_env * (0.28 + 1.05 * spiral_fil * concentric) * beaming * grav_red * accretion_opacity * style_boost;
   let alpha = clamp(radial_env * (0.22 + 0.78 * spiral_fil) * accretion_opacity, 0.0, 0.90);
-  return vec4f(tint * intensity, alpha);
+  return vec4f(dt_res.rgb * intensity, alpha);
 }
 
 fn render_black_hole(ro: vec3f, rd: vec3f) -> vec4f {
@@ -483,6 +519,10 @@ fn render_black_hole(ro: vec3f, rd: vec3f) -> vec4f {
   var min_r = length(p);
   var min_v = v;
   var jet_accum = vec3f(0.0);
+  let spin_rate_v = 0.45 + 0.50 * spin;
+  let v_rot_phase = fract(time * spin_rate_v * 0.083) * 6.2831853;
+  let ph_j = dual_phase_phenom(time * 0.24);
+  let jet_rot_phase = fract(time * 0.28) * 6.2831853;
 
   // Curved-ray Schwarzschild geodesic integration: deflects null rays around mass -> creates
   // upper/lower warped lensed images of the back of the accretion disc + Einstein photon ring.
@@ -527,16 +567,56 @@ fn render_black_hole(ro: vec3f, rd: vec3f) -> vec4f {
       }
     }
 
-    // Relativistic collimated polar jets along local ±Y
+    // Flared volumetric accretion disc scale-height corona via segment-integrated optical depth (ring-free)
+    let rad_xz = length(p.xz);
+    if (accretion_opacity > 0.02 && rad_xz > r_in && rad_xz < disk_r) {
+      let h_disk = (0.022 + 0.062 * smoothstep(r_in, disk_r, rad_xz))
+        * smoothstep(r_in * 0.94, r_in + 0.14, rad_xz)
+        * smoothstep(disk_r, disk_r * 0.56, rad_xz);
+      let y_lo = min(p.y, next_p.y);
+      let y_hi = max(p.y, next_p.y);
+      if (y_hi > -h_disk * 2.2 && y_lo < h_disk * 2.2) {
+        let inv_h = 1.0 / max(h_disk, 0.01);
+        let dy_seg = y_hi - y_lo;
+        let z_mid = 0.5 * (y_lo + y_hi) * inv_h;
+        let vert_flat = exp(-(z_mid * z_mid));
+        let vert_avg = select(
+          vert_flat,
+          clamp(0.8862 * h_disk * (tanh(1.13 * y_hi * inv_h) - tanh(1.13 * y_lo * inv_h)) / max(dy_seg, 1e-4), 0.0, 1.0),
+          dy_seg > 1e-4,
+        );
+        let p_mid = 0.5 * (p + next_p);
+        let rad_mid = length(p_mid.xz);
+        let theta_v = select(0.0, atan2(p_mid.z, p_mid.x), rad_mid > 1e-5);
+        let v_ang = theta_v + 4.2 / sqrt(max(rad_mid, r_in)) - v_rot_phase;
+        let v_p = vec3f(cos(v_ang) * (rad_mid * 0.44), p_mid.y * 2.4, sin(v_ang) * (rad_mid * 0.44));
+        let v_turb = 0.42 + 0.58 * sample_lut(v_p * 1.65, salt + 9.4).b;
+        let dt_v = accretion_doppler_tint(rad_mid, r_in, disk_r, p_mid.xz, next_v);
+        let grav_v = sqrt(clamp(1.0 - r_s / max(rad_mid, r_s * 1.05), 0.06, 1.0));
+        let slab_a = clamp(vert_avg * ds * v_turb * accretion_opacity * 1.45, 0.0, 0.35);
+        accum = accum + transmit * dt_v.rgb * pow(dt_v.w, 2.4) * grav_v * slab_a * 0.68;
+        transmit = transmit * (1.0 - slab_a * 0.42);
+        if (transmit < 0.015) {
+          break;
+        }
+      }
+    }
+
+    // Relativistic collimated polar jets along local ±Y with helical magnetic twist
     if (jet_strength > 0.02 && abs(p.y) > 0.24 && abs(p.y) < 3.4) {
       let jet_axis = abs(p.y);
       let cone_w = 0.045 + jet_axis * 0.065;
       let j_rho = length(p.xz);
       if (j_rho < cone_w * 3.5) {
         let env = exp(-(j_rho * j_rho) / (cone_w * cone_w)) * smoothstep(0.24, 0.55, jet_axis) * exp(-jet_axis * 0.68);
-        let j_lut = sample_lut(vec3f(p.xz * 2.4, p.y * 0.7 - sign(p.y) * time * 1.4), salt + 41.2);
-        let hel = 0.45 + 0.85 * j_lut.b;
-        let j_col = mix(phenom.color_a.rgb, vec3f(0.45, 0.78, 1.0), 0.72) * env * hel * jet_strength * 1.65;
+        let j_a = sample_lut(vec3f(p.xz * 2.4, p.y * 0.7 - sign(p.y) * ph_j.x * 0.85), salt + 41.2);
+        let j_b = sample_lut(vec3f(p.xz * 2.4, p.y * 0.7 - sign(p.y) * ph_j.y * 0.85), salt + 41.9);
+        let j_lut = mix(j_a, j_b, ph_j.z);
+        let j_az = select(0.0, atan2(p.z, p.x), j_rho > 1e-5);
+        let j_ang = j_az + jet_axis * 5.2 - sign(p.y) * jet_rot_phase;
+        let helix = 0.55 + 0.45 * sin(j_ang * 2.0 + j_lut.r * 3.5);
+        let hel = (0.45 + 0.85 * j_lut.b) * helix;
+        let j_col = mix(phenom.color_a.rgb, vec3f(0.45, 0.78, 1.0), 0.72) * env * hel * jet_strength * 1.75;
         jet_accum = jet_accum + transmit * j_col * ds;
       }
     }
@@ -590,7 +670,8 @@ fn render_supernova(ro: vec3f, rd: vec3f, frag_xy: vec2f, opacity: f32) -> vec4f
   let cy = cos(yaw);
   let sy = sin(yaw);
   let aniso = vec3f(0.90, 1.18, 1.04);
-  let flow = vec3f(time * 0.018, 0.0, -time * 0.014);
+  let ph_sn = dual_phase_phenom(time * 0.024);
+  let sn_shimmer = sin(fract(time * 0.05) * 6.2831853) * 0.06;
 
   var accum = vec3f(0.0);
   var transmit = 1.0;
@@ -606,10 +687,12 @@ fn render_supernova(ro: vec3f, rd: vec3f, frag_xy: vec2f, opacity: f32) -> vec4f
     let p_rot = vec3f(p.x * cy - p.z * sy, p.y, p.x * sy + p.z * cy);
     let p_aniso = p_rot * aniso;
 
-    let warp_lut = sample_lut(p_rot * 0.72 + flow, salt);
+    let warp_a = sample_lut(p_rot * 0.72 + vec3f(ph_sn.x * 0.24, 0.0, -ph_sn.x * 0.20), salt);
+    let warp_b = sample_lut(p_rot * 0.72 + vec3f(ph_sn.y * 0.24, 0.0, -ph_sn.y * 0.20), salt + 0.43);
+    let warp_lut = mix(warp_a, warp_b, ph_sn.z);
     let p_w = p_rot + (warp_lut.rgb - vec3f(0.5)) * 0.58;
     let lut = sample_lut(p_w * 1.15, salt + 7.3);
-    let lut_hi = sample_lut(p_w * 2.65 - vec3f(time * 0.012), salt + 23.9);
+    let lut_hi = sample_lut(p_w * 2.65 - vec3f(sn_shimmer), salt + 23.9);
 
     // Strong asymmetric shock-front buckling + angular rupture so remnant breaks into hollow Veil/Crab arcs.
     let blowout = max(0.0, p_rot.x) * 0.28 - max(0.0, -p_rot.y) * 0.16;
@@ -655,7 +738,8 @@ fn render_supernova(ro: vec3f, rd: vec3f, frag_xy: vec2f, opacity: f32) -> vec4f
   let p_core = ro + rd * t_core;
   let impact = length(p_core);
   let pulsar_star = exp(-impact * impact * 620.0) * 1.85;
-  let pwn_halo = exp(-impact * 18.0) * 0.30 * smoothstep(0.35, 1.6, cam_dist);
+  let pwn_ripple = 0.84 + 0.16 * sin(impact * 42.0 - fract(time * 0.35) * 6.2831853);
+  let pwn_halo = exp(-impact * 18.0) * 0.30 * pwn_ripple * smoothstep(0.35, 1.6, cam_dist);
   let pc_rot = rotate_tilt_x(p_core, 0.45 + 0.35 * sin(salt));
   let jet_w = 0.018 + abs(pc_rot.y) * 0.08;
   let pwn_jet = exp(-dot(pc_rot.xz, pc_rot.xz) / (jet_w * jet_w))
