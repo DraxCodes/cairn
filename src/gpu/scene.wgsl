@@ -416,14 +416,51 @@ fn eval_earth_cloud_stack(
   return vec4f(cover, ground_shadow, relief_shade, cirrus_w);
 }
 
-fn storm_shape(dir: vec3f, center: vec3f) -> vec4f {
-  let angle = acos(clamp(dot(dir, center), -1.0, 1.0));
+fn sample_zonal_lut(
+  dir: vec3f,
+  scale: vec3f,
+  off: vec3f,
+  shear_rad: f32,
+  jet_freq: f32,
+  ph: vec3f,
+) -> vec4f {
+  let jet = sin(dir.y * jet_freq);
+  let d_a = rotate_y_vec(dir, (ph.x - 0.5) * shear_rad * jet);
+  let d_b = rotate_y_vec(dir, (ph.y - 0.5) * shear_rad * jet);
+  let s_a = sample_lut(d_a * scale + off + vec3f(ph.x * 0.04, 0.0, 0.0));
+  let s_b = sample_lut(d_b * scale + off + vec3f(ph.y * 0.04, 0.0, 0.0) + vec3f(0.37));
+  return mix(s_a, s_b, ph.z);
+}
+
+fn storm_shape_live(
+  dir: vec3f,
+  center: vec3f,
+  v_step: vec3f,
+  detail: f32,
+  anim_t: f32,
+) -> vec4f {
+  let angle0 = acos(clamp(dot(dir, center), -1.0, 1.0));
+  if (angle0 > 0.50) {
+    return vec4f(0.0, 0.0, 0.0, angle0);
+  }
+  let d_st = normalize(dir + v_step * (0.0085 * detail * smoothstep(0.46, 0.14, angle0)));
+  let angle = acos(clamp(dot(d_st, center), -1.0, 1.0));
   let reference = select(vec3f(0.0, 1.0, 0.0), vec3f(1.0, 0.0, 0.0), abs(center.y) > 0.9);
   let t1 = normalize(cross(center, reference));
   let t2 = cross(center, t1);
-  let azimuth = atan2(dot(dir, t2), dot(dir, t1));
-  let ragged = (sample_lut(dir * 0.55 + vec3f(0.31)).b - 0.5) * 6.5;
-  let spiral = 0.5 + 0.5 * sin(azimuth * 2.0 - angle * 38.0 + ragged);
+  let azimuth = atan2(dot(d_st, t2), dot(d_st, t1));
+
+  let ph_s = dual_phase_planet(anim_t * 0.085);
+  let swirl_ang = (ph_s.xy - vec2f(0.5)) * (1.25 * (1.0 - min(angle * 1.5, 0.7)));
+  let p_off = d_st - center * dot(d_st, center);
+  let p_rot_a = d_st + (t1 * dot(p_off, t2) - t2 * dot(p_off, t1)) * swirl_ang.x;
+  let p_rot_b = d_st + (t1 * dot(p_off, t2) - t2 * dot(p_off, t1)) * swirl_ang.y;
+  let r_a = sample_lut(p_rot_a * 0.58 + vec3f(0.31)).b;
+  let r_b = sample_lut(p_rot_b * 0.58 + vec3f(0.31) + vec3f(0.29)).b;
+  let ragged = (mix(r_a, r_b, ph_s.z) - 0.5) * 6.5;
+
+  let spin_wave = fract(anim_t * 0.14) * 6.2831853;
+  let spiral = 0.5 + 0.5 * sin(azimuth * 2.0 - angle * 38.0 + ragged + spin_wave);
   let collar = smoothstep(0.46, 0.18, angle);
   let core = smoothstep(0.27, 0.075, angle) * (0.34 + 0.66 * spiral);
   let eye = smoothstep(0.075, 0.012, angle);
@@ -664,33 +701,55 @@ fn fs_planet(in: PlanetOut) -> @location(0) vec4f {
     bump_strength = detail * 0.42;
     roughness = 0.94;
   } else if (profile == 4) {
-    // Jupiter: crisp multi-band belts & zones, Kelvin-Helmholtz eddies, festoons & Great Red Spot
-    let drift = fract(anim_t * 0.0008);
-    let warp = (sample_lut(dir * 0.28 + vec3f(drift, 0.0, seed)).r - 0.5) * 0.08;
-    let eddy = (sample_lut(dir * vec3f(0.65, 1.55, 0.65) + vec3f(drift * 1.4, 0.0, seed)).b - 0.5) * 0.28;
-    let festoon = (sample_lut(dir * vec3f(1.45, 3.2, 1.45) - vec3f(drift * 1.8, 0.0, seed)).r - 0.5) * 0.20;
-    let fine_fest = (sample_lut(dir * vec3f(2.6, 5.4, 2.6) + vec3f(drift * 2.2, 0.0, seed)).g - 0.5) * 0.10;
-    let lat = dir.y + warp + eddy * 0.055 + festoon * 0.022 + fine_fest * 0.012;
-    let b1 = sin(lat * 26.0);
-    let b2 = cos(lat * 52.0 + eddy * 4.2) * 0.36;
-    let b3 = sin(lat * 92.0 + festoon * 5.0) * 0.16;
-    let zone_val = clamp(0.5 + 0.34 * b1 + 0.24 * b2 + 0.14 * b3 + (lut_hi.r - 0.5) * 0.22, 0.0, 1.0);
-    let belt_rust = vec3f(0.46, 0.25, 0.13);
-    let belt_ochre = vec3f(0.72, 0.50, 0.31);
-    let zone_cream = vec3f(0.95, 0.89, 0.78);
-    var color = mix(belt_rust, belt_ochre, smoothstep(0.15, 0.52, zone_val));
-    color = mix(color, zone_cream, smoothstep(0.48, 0.86, zone_val));
+    // Jupiter: counter-flowing zonal belts & elevated ammonia zones, KH festoons & live swirling vortices
+    let ph_j = dual_phase_planet(anim_t * 0.036);
+    let j_off = vec3f(0.0, 0.0, seed);
+    let warp_lut = sample_zonal_lut(dir, vec3f(0.30, 0.65, 0.30), j_off, 0.048, 12.0, ph_j);
+    let eddy_lut = sample_zonal_lut(dir, vec3f(0.68, 1.65, 0.68), j_off * 1.3, 0.072, 24.0, ph_j);
+    let lat_lo = dir.y + (warp_lut.r - 0.5) * 0.08 + (eddy_lut.b - 0.5) * 0.018;
+    let lo_band = clamp(0.5 + 0.36 * sin(lat_lo * 26.0) + 0.24 * cos(lat_lo * 52.0 + (eddy_lut.b - 0.5) * 1.4), 0.0, 1.0);
+    let belt_rust = vec3f(0.44, 0.23, 0.12);
+    let belt_ochre = vec3f(0.72, 0.48, 0.29);
+    var color = mix(belt_rust, belt_ochre, smoothstep(0.16, 0.58, lo_band));
 
-    // Great Red Spot + secondary white oval
+    // Elevated bright ammonia zone cloud deck (+0.0085 R parallax) with KH festoons
+    let dir_hi = normalize(dir + v_step * (0.0085 * detail));
+    let j_zone_scale = vec3f(1.45, 3.2, 1.45);
+    let j_zone_off = j_off * 1.7;
+    let fest_lut = sample_zonal_lut(dir_hi, j_zone_scale, j_zone_off, 0.088, 32.0, ph_j);
+    let fine_lut = sample_zonal_lut(dir_hi, vec3f(2.6, 5.4, 2.6), j_off * 2.1, 0.105, 42.0, ph_j);
+    let lat_hi = dir_hi.y + (warp_lut.r - 0.5) * 0.075 + (eddy_lut.b - 0.5) * 0.016 + (fest_lut.r - 0.5) * 0.006;
+    let b1 = sin(lat_hi * 26.0);
+    let b2 = cos(lat_hi * 52.0 + (eddy_lut.b - 0.5) * 1.3) * 0.36;
+    let b3 = sin(lat_hi * 92.0 + (fest_lut.r - 0.5) * 1.4) * 0.18;
+    let zone_val = clamp(0.5 + 0.34 * b1 + 0.24 * b2 + 0.14 * b3 + (fine_lut.g - 0.5) * 0.22, 0.0, 1.0);
+    let zone_mask = smoothstep(0.46, 0.84, zone_val);
+    var zone_relief = 1.0;
+    var zone_belt_shadow = 0.0;
+    if (detail > 0.14) {
+      let d_sun = normalize(dir_hi + sun_tan * (0.006 * sun_len_scale));
+      let s_sun = sample_zonal_lut(d_sun, j_zone_scale, j_zone_off, 0.088, 32.0, ph_j);
+      if (zone_mask > 0.06) {
+        zone_relief = clamp(1.0 + (fest_lut.r - s_sun.r) * 0.42, 0.82, 1.18);
+      }
+      let lat_sh = d_sun.y + (warp_lut.r - 0.5) * 0.075 + (s_sun.r - 0.5) * 0.006;
+      let sh_val = clamp(0.5 + 0.34 * sin(lat_sh * 26.0) + 0.24 * cos(lat_sh * 52.0) * 0.36 + (s_sun.g - 0.5) * 0.22, 0.0, 1.0);
+      zone_belt_shadow = smoothstep(0.46, 0.84, sh_val) * 0.22 * detail;
+    }
+    color = color * (1.0 - zone_belt_shadow);
+    let zone_cream = vec3f(0.95, 0.89, 0.78) * zone_relief;
+    color = mix(color, zone_cream, zone_mask);
+
+    // Live swirling Great Red Spot + secondary white oval with raised storm-collar parallax
     let grs_dir = normalize(vec3f(0.86, -0.36, 0.36));
-    let storm_a = storm_shape(dir, grs_dir);
-    color = mix(color, vec3f(0.92, 0.84, 0.72), storm_a.x * 0.45);
+    let storm_a = storm_shape_live(dir, grs_dir, v_step, detail, anim_t);
+    color = mix(color, vec3f(0.92, 0.84, 0.72) * zone_relief, storm_a.x * 0.48);
     color = mix(color, vec3f(0.74, 0.24, 0.12), storm_a.y * 0.92);
     color = mix(color, vec3f(0.52, 0.16, 0.09), storm_a.z * 0.72);
 
     let oval_dir = normalize(vec3f(-0.78, -0.44, -0.44));
-    let storm_b = storm_shape(dir, oval_dir);
-    color = mix(color, vec3f(0.94, 0.91, 0.86), storm_b.y * 0.65);
+    let storm_b = storm_shape_live(dir, oval_dir, v_step, detail, anim_t);
+    color = mix(color, vec3f(0.94, 0.91, 0.86), storm_b.y * 0.68);
 
     let poles = smoothstep(0.76, 0.98, abs(dir.y));
     color = mix(color, vec3f(0.32, 0.34, 0.40), poles * 0.55);
@@ -698,48 +757,72 @@ fn fs_planet(in: PlanetOut) -> @location(0) vec4f {
     bump_strength = detail * 0.05;
     roughness = 0.86;
   } else if (profile == 5) {
-    // Saturn: silky butterscotch/gold/cream bands with subtle zonal shear + north polar hexagon
-    let drift = fract(anim_t * 0.0006);
-    let shear = (sample_lut(dir * 0.30 + vec3f(drift, 0.0, seed)).r - 0.5) * 0.032;
-    let jet = (sample_lut(dir * vec3f(0.85, 2.2, 0.85) + vec3f(drift * 1.3, 0.0, seed)).b - 0.5) * 0.025;
-    let micro = (sample_lut(dir * vec3f(1.6, 5.2, 1.6) + vec3f(drift * 1.8, 0.0, seed)).g - 0.5) * 0.018;
-    let lat = dir.y + shear + jet + micro;
-    let bands = 0.5 + 0.34 * sin(lat * 22.0) + 0.18 * cos(lat * 48.0 + shear * 6.0) + 0.10 * sin(lat * 84.0) + 0.08 * sin(lat * 110.0 + micro * 18.0);
-    let fine = sample_lut(dir * vec3f(0.45, 1.9, 0.45) + vec3f(drift)).r;
-    let t_band = clamp(bands * 0.72 + fine * 0.28, 0.0, 1.0);
-    var color = mix(vec3f(0.62, 0.48, 0.28), vec3f(0.90, 0.80, 0.58), smoothstep(0.2, 0.82, t_band));
-    let eq_bright = exp(-pow(dir.y / 0.18, 2.0));
-    color = mix(color, vec3f(0.96, 0.90, 0.74), eq_bright * 0.32);
+    // Saturn: silky counter-flowing butterscotch/gold bands + elevated eq zone + rotating polar hex
+    let ph_s = dual_phase_planet(anim_t * 0.028);
+    let s_off = vec3f(0.0, 0.0, seed);
+    let sh_lut = sample_zonal_lut(dir, vec3f(0.30, 0.75, 0.30), s_off, 0.036, 14.0, ph_s);
+    let jet_lut = sample_zonal_lut(dir, vec3f(0.85, 2.2, 0.85), s_off * 1.2, 0.052, 26.0, ph_s);
+    let dir_hi = normalize(dir + v_step * (0.0070 * detail));
+    let micro_lut = sample_zonal_lut(dir_hi, vec3f(1.6, 5.2, 1.6), s_off * 1.5, 0.068, 36.0, ph_s);
 
-    // North polar hexagon
-    let az = atan2(dir.z, dir.x);
-    let hex_r = acos(clamp(dir.y, -1.0, 1.0)) * (1.0 + 0.065 * cos(6.0 * az));
+    let lat = dir.y + (sh_lut.r - 0.5) * 0.032 + (jet_lut.b - 0.5) * 0.022 + (micro_lut.g - 0.5) * 0.016;
+    let bands = 0.5 + 0.34 * sin(lat * 22.0) + 0.18 * cos(lat * 48.0 + (sh_lut.r - 0.5) * 0.3) + 0.10 * sin(lat * 84.0) + 0.08 * sin(lat * 110.0);
+    let t_band = clamp(bands * 0.72 + jet_lut.r * 0.28, 0.0, 1.0);
+    var color = mix(vec3f(0.62, 0.48, 0.28), vec3f(0.90, 0.80, 0.58), smoothstep(0.2, 0.82, t_band));
+    let eq_bright = exp(-pow(dir_hi.y / 0.18, 2.0));
+    color = mix(color, vec3f(0.96, 0.90, 0.74), eq_bright * 0.34);
+
+    // Slowly rotating North polar hexagon with nested inner vortex depth
+    let az = atan2(dir_hi.z, dir_hi.x) + fract(anim_t * 0.018) * 6.2831853;
+    let hex_r = acos(clamp(dir_hi.y, -1.0, 1.0)) * (1.0 + 0.065 * cos(6.0 * az));
     let hex_mask = smoothstep(0.48, 0.30, hex_r);
+    let hex_eye = smoothstep(0.16, 0.04, hex_r);
     color = mix(color, vec3f(0.34, 0.44, 0.48), hex_mask * 0.68);
+    color = mix(color, vec3f(0.22, 0.30, 0.36), hex_eye * 0.55);
     let south_pole = smoothstep(0.84, 0.99, -dir.y);
     color = mix(color, vec3f(0.44, 0.46, 0.42), south_pole * 0.45);
     albedo = color;
     bump_strength = detail * 0.03;
     roughness = 0.88;
   } else if (profile == 6) {
-    // Uranus: serene aquamarine-cyan methane deck with bright polar hood collar
-    let band = 0.5 + 0.5 * sin(dir.y * 10.0 + (lut_a.r - 0.5) * 1.4);
-    var color = mix(vec3f(0.34, 0.66, 0.74), vec3f(0.54, 0.82, 0.88), band * 0.45 + lut_a.g * 0.25);
-    let polar_hood = smoothstep(0.55, 0.92, abs(dir.y));
-    color = mix(color, vec3f(0.70, 0.90, 0.93), polar_hood * 0.42);
+    // Uranus: serene aquamarine-cyan methane deck + subtle drifting upper bands, wisps & polar hood
+    let ph_u = dual_phase_planet(anim_t * 0.022);
+    let u_lut = sample_zonal_lut(dir, vec3f(0.35, 1.2, 0.35), vec3f(seed), 0.028, 10.0, ph_u);
+    let band = 0.5 + 0.5 * sin(dir.y * 10.0 + (u_lut.r - 0.5) * 1.4);
+    var color = mix(vec3f(0.34, 0.66, 0.74), vec3f(0.54, 0.82, 0.88), band * 0.45 + u_lut.g * 0.25);
+    let dir_hi = normalize(dir + v_step * (0.0080 * detail));
+    if (detail > 0.05) {
+      let u_wisp = sample_zonal_lut(dir_hi, vec3f(0.55, 2.0, 0.55), vec3f(seed * 1.4), 0.038, 14.0, ph_u).b;
+      color = mix(color, vec3f(0.68, 0.89, 0.93), smoothstep(0.60, 0.84, u_wisp) * 0.22 * detail);
+    }
+    let polar_hood = smoothstep(0.55, 0.92, abs(dir_hi.y));
+    color = mix(color, vec3f(0.70, 0.90, 0.93), polar_hood * 0.44);
     albedo = color;
     bump_strength = 0.0;
     roughness = 0.84;
   } else if (profile == 7) {
-    // Neptune: rich cobalt-azure methane bands, Great Dark Spot, bright high-altitude methane cirrus
-    let drift = fract(anim_t * 0.0010);
-    let band = 0.5 + 0.5 * sin(dir.y * 14.0 + (lut_a.r - 0.5) * 2.2);
-    var color = mix(vec3f(0.06, 0.16, 0.52), vec3f(0.14, 0.34, 0.78), band * 0.6 + lut_a.r * 0.3);
+    // Neptune: counter-flowing cobalt bands, live Great Dark Spot & elevated shadow-casting methane cirrus
+    let ph_n = dual_phase_planet(anim_t * 0.042);
+    let n_lut = sample_zonal_lut(dir, vec3f(0.45, 1.4, 0.45), vec3f(seed), 0.056, 14.0, ph_n);
+    let band = 0.5 + 0.5 * sin(dir.y * 14.0 + (n_lut.r - 0.5) * 2.2);
+    var color = mix(vec3f(0.06, 0.16, 0.52), vec3f(0.14, 0.34, 0.78), band * 0.6 + n_lut.r * 0.3);
+
     let gds_dir = normalize(vec3f(0.82, -0.32, 0.48));
-    let gds = storm_shape(dir, gds_dir);
-    color = mix(color, vec3f(0.03, 0.08, 0.32), gds.y * 0.82);
-    let cirrus = smoothstep(0.66, 0.84, sample_lut(dir * vec3f(0.45, 2.2, 0.45) + vec3f(drift, 0.0, seed)).b);
-    color = mix(color, vec3f(0.80, 0.90, 1.0), cirrus * 0.65);
+    let gds = storm_shape_live(dir, gds_dir, v_step, detail, anim_t);
+    color = mix(color, vec3f(0.03, 0.08, 0.32), gds.y * 0.84);
+
+    let dir_cir = normalize(dir + v_step * (0.013 * detail));
+    let n_cir_scale = vec3f(0.52, 2.4, 0.52);
+    let n_cir_off = vec3f(seed * 1.3);
+    let cir_lut = sample_zonal_lut(dir_cir, n_cir_scale, n_cir_off, 0.082, 18.0, ph_n);
+    let cirrus = smoothstep(0.64, 0.84, cir_lut.b);
+    var cir_sh = 0.0;
+    if (detail > 0.14) {
+      let cir_sh_dir = normalize(dir + sun_tan * (0.0075 * sun_len_scale));
+      cir_sh = smoothstep(0.64, 0.84, sample_zonal_lut(cir_sh_dir, n_cir_scale, n_cir_off, 0.082, 18.0, ph_n).b);
+    }
+    color = color * (1.0 - cir_sh * 0.28 * detail);
+    color = mix(color, vec3f(0.82, 0.92, 1.0), cirrus * 0.68);
     albedo = color;
     bump_strength = detail * 0.04;
     roughness = 0.82;
