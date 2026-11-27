@@ -86,7 +86,7 @@
   <body>
     <main>
       <h1>Cairn <span>build status</span></h1>
-      <p class="meta">Updated 2026-11-26 · update 19 · branch <code>agent/antigravity-v2-skeleton</code> · 494 tests passing · see also <code>docs/issues/status.md</code></p>
+      <p class="meta">Updated 2026-11-27 · update 20 · branch <code>agent/antigravity-v2-skeleton</code> · 500 tests passing · see also <code>docs/issues/status.md</code></p>
       <p class="lede">
         <strong>Target:</strong> one seamless, infinite WebGPU universe where accurate astronomy
         around Sol and the Local Group coexists alongside hand-authored sci-fi canons, colossal
@@ -96,10 +96,11 @@
       <p class="lede">
         <strong>Current state (AMD RDNA-3, <code>rich</code> tier):</strong> <code>v2/0.0.0.0</code>
         infinite spatial grid, catalogs + SQLite/IndexedDB world store, 3D volumetric Milky Way,
-        Keplerian Sol (22 moons, rings, belts, comets), filamentary nebulae, and Pass 1
-        optimizations run live at <strong>1080p: <code>165 FPS</code> (<code>0.74–2.79 ms</code> GPU)</strong>
-        and <strong>4K: <code>82–165 FPS</code> (<code>1.44–10.13 ms</code> GPU)</strong> with
-        zero WebGPU errors, gated by the 6-pillar <code>docs/rubrics/cairn-visual.md</code> rubric.
+        Keplerian Sol (22 moons, rings, belts, comets), filamentary nebulae, Phase 3B-Fix continuity,
+        and Phase A unified HDR + bloom + AgX + auto-exposure run live at
+        <strong>1080p: <code>165 FPS</code> (<code>0.27–1.00 ms</code> GPU Post, <code>1.13–3.55 ms</code> total)</strong>
+        and <strong>4K: <code>165 FPS</code> Sol/Milky Way, <code>106 FPS</code> Sgr A*</strong> with
+        zero WebGPU errors, gated by <code>docs/rubrics/cairn-visual.md</code>.
       </p>
 
       <h2>Up Next — Active Execution Plan</h2>
@@ -109,19 +110,9 @@
         </thead>
         <tbody>
           <tr>
-            <td>3B-Fix</td>
-            <td class="task">Fundamentals &amp; intergalactic continuity fix pass<em>Fix Andromeda Hyperdrive arrival swap &amp; 15-ring bullseye coiling (<code>galaxy-body.wgsl</code> + <code>main.ts</code>), LMC/SMC approach-vs-arrival parity, reciprocal Milky Way visibility + missing <code>came from</code> pin, intergalactic deep-space star/galaxy richness (<code>stage0.wgsl</code> + <code>v2-field-scene.ts</code>), Milky Way oblique blackout trough (<code>sky-dust.wgsl</code>), and Moon sunlit highland blotches (<code>scene.wgsl</code>).</em></td>
-            <td class="status s-now">Next up</td>
-          </tr>
-          <tr>
-            <td>Phase A</td>
-            <td class="task">Unified full-scene HDR pipeline, bloom, AgX &amp; auto-exposure<em>Route sky, galaxies, nebulae, stars, planets, and future meshes into one shared <code>rgba16float</code> HDR target + reverse-Z depth with 6-level Dual-Kawase/Jimenez bloom, AgX filmic tonemapping, and compute-histogram eye adaptation (~0.5–0.9 ms GPU).</em></td>
-            <td class="status s-next">Planned</td>
-          </tr>
-          <tr>
             <td>Phase B</td>
             <td class="task">True 3D stars, physical atmospheres &amp; compute-baked planet cubemaps<em>Planck blackbody stars with limb darkening, curl-advected Voronoi granulation &amp; 3D prominence/coronal loops; Hillaire multi-scattering atmosphere LUTs; and on-demand compute-baked <code>1024²×6</code>/<code>2048²×6</code> procedural cubemaps (+ optional Sol macro overlays).</em></td>
-            <td class="status s-next">Planned</td>
+            <td class="status s-now">Next up</td>
           </tr>
           <tr>
             <td>Phase C1</td>
@@ -215,6 +206,16 @@
           <tr>
             <td>Hillclimb 1</td>
             <td class="task">8-iteration visual &amp; RDNA-3 performance pass + 6-pillar rubric<em>Replaced scattered bubble nebulae with sparse filamentary arm clouds; lifted Sgr A* from 26 FPS to 165 FPS (1080p) / 119 FPS (4K); authored <code>docs/rubrics/cairn-visual.md</code>.</em></td>
+            <td class="status s-done">Done</td>
+          </tr>
+          <tr>
+            <td>3B-Fix</td>
+            <td class="task">Fundamentals &amp; intergalactic continuity fix pass (<code>c8c4aa0</code>)<em>Unified Instance-0/sky parity, Lin–Shu rigid pattern speed + differential orbits, oriented 2D ellipse picking, reciprocal Milky Way &amp; <code>came from</code> pin, symmetric 3D edge-on bulge, oblique trough &amp; Moon highland fixes (8/10 across 6 pillars).</em></td>
+            <td class="status s-done">Done</td>
+          </tr>
+          <tr>
+            <td>Phase A</td>
+            <td class="task">Unified full-scene HDR pipeline, bloom, AgX &amp; auto-exposure<em>Shared <code>rgba16float</code> scene HDR buffer, 6-level Jimenez + Karis bloom, Blender 4.0 AgX Punchy tonemapping + IGN dither, 256-bin compute-histogram eye adaptation, and <code>gpuPostPassMs</code> diagnostics (<code>0.27–1.00 ms</code> GPU Post at 1080p).</em></td>
             <td class="status s-done">Done</td>
           </tr>
           <tr>

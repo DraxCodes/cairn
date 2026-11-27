@@ -67,7 +67,7 @@ function createPerfSection(): PanelSection {
 
       const fpsVal = addRow('FPS');
       const deltaVal = addRow('Frame P50/P95/Max');
-      const gpuVal = addRow('GPU HDR / Main / Tot');
+      const gpuVal = addRow('GPU HDR/Main/Post/Tot');
       const cpuVal = addRow('CPU Frame EMA');
       const stagesVal = addRow('CPU Stages');
       const cacheVal = addRow('Repacks / Sky / Pick');
@@ -95,7 +95,7 @@ function createPerfSection(): PanelSection {
           fpsVal.textContent = `${Math.round(Number(p.fps ?? 0))} (${String(p.tier ?? 'rich')})`;
           deltaVal.textContent = `${fmtMs(p.frameDeltaP50Ms, 1)} / ${fmtMs(p.frameDeltaP95Ms, 1)} / ${fmtMs(p.frameDeltaMaxMs, 1)}`;
           gpuVal.textContent = p.gpuTimestampSupported
-            ? `${fmtMs(p.gpuHdrPassMs)} / ${fmtMs(p.gpuMainPassMs)} / ${fmtMs(p.gpuTotalPassMs)}`
+            ? `${fmtMs(p.gpuHdrPassMs)} / ${fmtMs(p.gpuMainPassMs)} / ${fmtMs(p.gpuPostPassMs)} / ${fmtMs(p.gpuTotalPassMs)}`
             : 'timestamps unsupported';
           cpuVal.textContent = fmtMs(p.cpuFrameMs);
           stagesVal.textContent = `gal ${fmtMs(p.writeGalaxyMs)} · v2 ${fmtMs(p.writeV2BodiesMs)} · pick ${fmtMs(p.pickMs)}`;

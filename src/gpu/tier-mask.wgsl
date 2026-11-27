@@ -316,7 +316,7 @@ fn fs_mask_composite(@builtin(position) frag: vec4f) -> @location(0) vec4f {
     dest_col = sample_dest(uv, focus_uv, settle);
   }
 
-  let void_col = vec3f(0.012, 0.016, 0.028);
+  let void_col = vec3f(0.003, 0.004, 0.008);
   let base = void_col * max(0.0, 1.0 - depart_w - dest_vis)
     + depart_col * depart_w * (1.0 - dest_vis)
     + dest_col * dest_vis;

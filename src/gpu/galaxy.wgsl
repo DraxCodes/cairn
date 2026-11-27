@@ -227,12 +227,12 @@ fn fs_composite(@builtin(position) frag: vec4f) -> @location(0) vec4f {
   let warm_core = mix(vec3f(1.0, 0.94, 0.82), vec3f(1.0, 0.96, 0.90), sprite) * mapped_lum;
   color = mix(color, warm_core, desat);
 
-  // Keep every RGB channel below 8-bit saturation so no bright star/core pixel clips flat.
-  let peak_cap = mix(0.93, 0.96, sprite);
-  let peak = max(color.r, max(color.g, color.b));
-  if (peak > peak_cap) {
-    color = color * (peak_cap / peak);
-  }
+  // Convert perceptual curve to linear scene HDR while giving dense galactic cores/stars smooth
+  // HDR headroom so AgX + bloom give luminous cores without lifting faint spiral lanes.
+  let lin_color = pow(max(color, vec3f(0.0)), vec3f(2.05));
+  let hdr_excess = max(0.0, lum - 0.55);
+  let core_boost = 1.0 + 1.85 * (hdr_excess / (hdr_excess + 1.6)) * (0.35 + 0.65 * sprite);
+  color = lin_color * core_boost;
 
   // Premultiplied-alpha optical depth gated by the sprite's resolve: at resolve 0 or in dark
   // lanes, alpha is 0 (pure additive over sky); in the dense luminous core once the field is

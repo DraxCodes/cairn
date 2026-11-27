@@ -127,24 +127,19 @@ fn fs(@builtin(position) frag: vec4f) -> @location(0) vec4f {
   let deep_lut = textureSampleLevel(noise_lut, noise_sampler, rd * 1.15 + vec3f(params.seed * 0.13), 0.0);
   let deep_stars_a = cube_star_layer(rd, 44.0, 0.24, params.seed);
   let deep_stars_b = cube_star_layer(rd, 72.0, 0.16, params.seed + 7.1);
-  var color = vec3f(0.004, 0.006, 0.012)
-    + vec3f(0.007, 0.010, 0.018) * deep_lut.r * 0.55
-    + vec3f(0.84, 0.91, 1.00) * deep_stars_a * 0.22
-    + vec3f(1.00, 0.92, 0.80) * deep_stars_b * 0.11;
+  var color = vec3f(0.00035, 0.00055, 0.0013)
+    + vec3f(0.00055, 0.00090, 0.0022) * deep_lut.r * 0.55
+    + vec3f(0.95, 1.02, 1.15) * deep_stars_a * 0.24
+    + vec3f(1.08, 0.96, 0.80) * deep_stars_b * 0.11;
   let _keep = sky_dir.x * 0.0;
   color = color + vec3f(_keep);
 
-  // True 3D volumetric Milky Way gas clouds, luminous bulge, and Great Rift dust slab.
+  // True 3D volumetric Milky Way gas clouds, luminous bulge, and Great Rift dust slab (linear HDR).
   let band_intensity = clamp(params.cam_forward.w, 0.0, 1.0);
   if (band_intensity > 0.001) {
     let vol = eval_milky_way_volume(rd, frag.xy, params, noise_lut, noise_sampler);
-    let peak = max(vol.radiance.r, max(vol.radiance.g, vol.radiance.b));
-    let rolled = mix(
-      vol.radiance,
-      (vol.radiance * 0.88) / (vol.radiance + vec3f(0.65)),
-      smoothstep(0.28, 1.10, peak),
-    );
-    color = mix(color, color * vol.trans + rolled, band_intensity);
+    let hdr_mw = pow(max(vol.radiance, vec3f(0.0)), vec3f(1.95)) * 0.78;
+    color = mix(color, color * vol.trans + hdr_mw, band_intensity);
   }
 
   let vignette = 1.0 - 0.28 * dot(uv * 0.55, uv * 0.55);

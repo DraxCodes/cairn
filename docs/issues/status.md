@@ -1,8 +1,8 @@
 # Status — Cairn v2 (Infinite Hybrid Universe) & Historical Layer 3/4 Log
 
-Updated: 2026-11-26 (Update 19)
+Updated: 2026-11-27 (Update 20)
 Name: **Cairn** (ADR-0016). Licence: MIT (ADR-0017). GitHub: `DraxCodes/cairn`.
-Branch: `agent/antigravity-v2-skeleton` (branched from `0cd4121` on `main`, checkpoint commits `6637b18` Phase 1 + `a3c126a` Phase 2A/2B + `d6e7e38`/`3456539` Phase 2C + uncommitted `P3A-Sol`, Hillclimb Pass 1, and 6-pillar rubric).
+Branch: `agent/antigravity-v2-skeleton` (branched from `0cd4121` on `main`, checkpoint commits `6637b18` Phase 1 + `a3c126a` Phase 2A/2B + `d6e7e38`/`3456539` Phase 2C + `c8c4aa0` `P3A-Sol`/Hillclimb Pass 1/6-pillar rubric/`Phase 3B-Fix`).
 Working tree note: pre-existing local modifications in `opencode.json` and `package-lock.json` are intentionally left untouched.
 
 **The owner's dashboard is `public/status.html`, linked from the HUD ("status ↗").** It is a
@@ -32,25 +32,27 @@ one-screen summary; its structure is checked by `src/status-page.test.ts`.
   - **Convective host star, faceted belt rocks & filamented comets:** 3D-locked solar granulation, active mid-latitude sunspots/faculae, spectral `starTemperatureK` limb/chromosphere color fidelity, coronal streamers & prominences (`fs_star_core`/`fs_star`); faceted phase-lit belt rock silhouettes (`vs_belt`/`fs_belt`); and active comet geyser fan jets + filamented blue ion and curved golden dust tails (`vs_comet`/`fs_comet`). Verified at **51 test files / 484 tests passing (1 skipped)**, clean build, and **165 FPS** live WebGPU with **0 errors**, followed by `/code-review`.
 - **Cairn Visual & Performance Hillclimb Pass 1 (8 iterations, uncommitted):** Replaced scattered bubble/circular nebulae with sparse, irregular filamentary spiral-arm clouds and local-range compact remnants; optimized volumetric/black-hole/planet shaders and CPU upload overhead. Verified green floor (`npm test` **494 passed | 1 skipped**, clean `npm run build`, `0` console/WebGPU errors). Live AMD RDNA-3 (`RX 7800 XT`, `'rich'`): **1080p `165 FPS`** across Milky Way (`0.74 ms`), Globule E (`2.79 ms`), Sol (`1.67 ms`), Orion M42 (`1.99 ms`), Sgr A* (`2.54 ms`, up from `26 FPS` baseline), Sol/Earth (`2.60 ms`, CPU EMA `0.41 ms`); **4K `82–165 FPS`** (`1.44–10.13 ms`).
 - **6-Pillar Art-Direction & Fidelity Rubric (`docs/rubrics/cairn-visual.md`):** Authored and expanded to 6 pillars: (1) scale continuity & deep-space sky richness, (2) travel, Hyperdrive A/B rebase parity, differential spin stability & reciprocal neighbor visibility, (3) volumetric nebulae & 3D edge-on galaxies, (4) tight body photorealism, (5) purely procedural & exotic diversity gallery (non-catalog galaxies, exoplanets, rogue worlds, megastructures), and (6) GPU/FPS frame-time caps.
+- **Phase 3B-Fix — Fundamentals & Intergalactic Continuity Fix Pass (`c8c4aa0`, verified 8/10 across 6 pillars):**
+  - Unified Instance-0 ↔ sky-instance galaxy appearance via shared address-keyed `galaxyBodySalt` (`src/render/v2-field-scene.ts`), packed `-radiusUnits` / `is_home` flag, resolved Andromeda/LMC/SMC Hyperdrive arrival visual swaps, added `0.4 s` cross-galaxy discrete-star fade-in (`src/gpu/renderer.ts`, `src/main.ts`), and paired Lin–Shu rigid density-wave pattern speed (`0.28 * spin`) on galaxy bodies & sky dust with aligned differential star orbits (`src/gpu/galaxy-body.wgsl`, `src/gpu/sky-dust.wgsl`, `src/gpu/galaxy.wgsl`) to eliminate 15-ring bullseye coiling.
+  - Added oriented 2D ellipse sky picking (`pickV2FieldHit`), reciprocal Milky Way visibility on external-galaxy look-back, and cross-galaxy `came from` compass pins (`crossGalaxyCameFromOffset` in `src/universe/navigation.ts`).
+  - Added sign-oriented symmetric 3D edge-on bulge & equatorial dust silhouette (`galaxy-body.wgsl`), relaxed oblique Milky Way trough (`sky-dust.wgsl` `smoothstep(0.012, 0.055, t)`), restored multi-scale deep-space stars (`stage0.wgsl` `44.0` + `72.0`), tightened Moon/regolith highland slope & terminator shading + hoisted `fwidth(u)` in `fs_ring` (`scene.wgsl`), and fixed `clearSystemFocus` camera mutation (`main.ts`).
+  - Verified green floor (**51/52 test files, 497/498 tests passing**, clean build) and live RDNA-3 (`RX 7800 XT`, `'rich'`): **1080p `156–165 FPS`** (`0.59–1.37 ms` GPU standard, `2.40–2.96 ms` Sgr A\*/nebulae), **4K Sol/Moon `141.8 FPS`** (`5.01 ms` GPU), `0` console/WebGPU errors, followed by `/code-review`.
+- **Phase A — Unified Full-Scene HDR Pipeline, Jimenez Bloom, AgX & Auto-Exposure (uncommitted, verified live):**
+  - Created `src/gpu/postprocess.ts`, `src/gpu/postprocess.wgsl`, and `src/gpu/postprocess.test.ts`: routed all main-pass scene pipelines (`stage0.wgsl`, `galaxy.wgsl` composite, `phenomenon.wgsl`, planets, atmospheres, rings, stars, orbits, belts, comets) into one shared `rgba16float` HDR buffer + reverse-Z depth (`src/gpu/renderer.ts`).
+  - Implemented 6-level Jimenez 13-tap downsample (with Karis firefly suppression on mip 0) + 9-tap tent upsample bloom, 256-bin log2 compute-histogram temporal **Auto-Exposure** (`cs_histogram` + `cs_adapt_exposure`), Blender 4.0 **AgX Punchy** tonemapping + IGN triangular dither (`fs_tonemap`), `'bypass'` mode for linear precision probes, and deterministic `'fixed'` mode for `sampleFrame()`.
+  - Calibrated linear HDR emission/albedo curves across `stage0.wgsl`, `galaxy.wgsl`, `phenomenon.wgsl`, `scene.wgsl`, and `tier-mask.wgsl`, and extended GPU timestamp & diagnostics telemetry with `gpuPostPassMs` (`src/render/perf-metrics.ts`, `src/diagnostics/panel.ts`, `src/diagnostics/store.ts`).
+  - Verified live on RDNA-3 (`RX 7800 XT`, `'rich'`): **1080p `165 FPS`** across Sol, Earth, Moon, Saturn, Milky Way, Sgr A\*, and Orion M42 (**`0.27–1.00 ms` GPU Post**, `1.13–3.55 ms` total GPU), **4K `165 FPS` Sol (`5.35 ms` tot) / `165 FPS` Milky Way (`2.35 ms` tot) / `106 FPS` Sgr A\* (`9.34 ms` tot)**, `0` WebGPU/console errors.
 
 ### Active Roadmap (Next Focus → Long-Term)
-1. **Phase 3B-Fix — Fundamentals & Intergalactic Continuity Fix Pass (Next Up):**
-   - Fix Andromeda / external-galaxy Hyperdrive arrival visual swap & 15-ring bullseye coiling (`src/gpu/galaxy-body.wgsl:123-132` differential spin winding after large post-Hyperdrive `spinTime`, `src/main.ts:1654-1688` distant-vs-arrived orientation/framing parity).
-   - Fix LMC/SMC distant-billboard vs. arrived-galaxy mismatch.
-   - Fix reciprocal Milky Way visibility & hover-to-pixel alignment (`Milky Way · 14 kpc` hover hit on blank pixels from LMC; add `came from` compass pin on external-galaxy arrivals; ensure neighbor galaxies render visibly on look-back).
-   - Restore intergalactic deep-space sky richness (`src/gpu/stage0.wgsl:128` `cube_star_layer` scale `28.0` cut background stars ~49% vs original `43.2` cells/radian; lift distant background galaxy visibility in `src/render/v2-field-scene.ts`).
-   - Fix remaining hillclimb pass-1 defects: Milky Way oblique `4.36k–8.54k ly` blackout trough (`src/gpu/sky-dust.wgsl:221` `emis_near = smoothstep(0.030, 0.160, t)`) and Moon sunlit highland dark blotches (`src/gpu/scene.wgsl:619-624` unclamped `lut_slope`).
-2. **Phase A — Unified Full-Scene HDR Pipeline, Bloom, AgX & Auto-Exposure:**
-   - Route all passes (sky, galaxies, nebulae, stars, planets, future meshes) into one shared `rgba16float` HDR buffer + reverse-Z depth, followed by 6-level Dual-Kawase / Jimenez mip-chain bloom, **AgX filmic tonemapping**, and compute-histogram **Auto-Exposure** (~0.5–0.9 ms GPU budget).
-3. **Phase B — True 3D Stars, Physical Atmospheres & Compute-Baked Procedural Planet Cubemaps:**
+1. **Phase B — True 3D Stars, Physical Atmospheres & Compute-Baked Procedural Planet Cubemaps (Next Up):**
    - Real 3D stars: Planck blackbody spectrum, wavelength-dependent limb darkening, curl-advected Voronoi granulation, and 3D instanced magnetic prominence loops & coronal streamers.
    - Precomputed Hillaire / UE5 Sky-Atmosphere LUTs (transmittance + multi-scattering + ozone twilight + aerial perspective in `fs_planet`).
    - On-demand compute-baked per-body procedural cubemaps (`1024²×6` / `2048²×6`) for procedural exoplanets/moons + optional compact KTX2/WebP macro overlays with procedural micro-detail synthesis for Sol.
-4. **Phase C — Half-Res Volumetrics, GGX PBR Meshes & Colossal Composite Phenomena:**
+2. **Phase C — Half-Res Volumetrics, GGX PBR Meshes & Colossal Composite Phenomena:**
    - Dedicated half-resolution (`1/2 × 1/2`) HDR volumetric pass with depth-aware bilateral upsampling (net 4K speedup, unlocking multi-scattering, internal OB-star illumination, and curved 3D plasma ribbons).
    - Lightweight GGX metallic/roughness PBR mesh pipeline (instanced procedural modular kits + `.glb`) for fly-through stargates, supergates, space stations, Dyson rings/spheres, and ships.
    - **Composite Scene** abstraction combining multiple render layers at a single node for colossal astrophysical phenomena: Active Galactic Nuclei / Quasars (galaxy + SMBH + dusty torus + galactic-scale polar jets), Blazar magnetic arcs, Hypernovae / GRB jet explosions, Roche-lobe overflow feeding black-hole binaries, and volumetric wormholes.
-5. **Long-Term Expansion (`P3-Data`, `P3-Lore`, `P3-Scale`):**
+3. **Long-Term Expansion (`P3-Data`, `P3-Lore`, `P3-Scale`):**
    - Larger HYG/Gaia/OpenNGC catalog chunks, multi-canon `CosmicRegion`s (`sphere`/`disc-wedge` territories + conduits/gate networks), optional `PostgresWorldRepository` (`DATABASE_URL`), and GPU compute star culling / Web Worker generation.
 
 See `docs/rubrics/cairn-visual.md`, `docs/authoring-regions-and-canons.md`, and `docs/notes/persistence-catalogs-and-authored-worlds.md` for full specifications.

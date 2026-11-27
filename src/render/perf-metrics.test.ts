@@ -48,7 +48,7 @@ describe('perf-metrics', () => {
     tracker.recordPick(3.5);
     tracker.recordPick(1.5);
     tracker.recordSyncPhenomena(0.8);
-    tracker.recordGpuPassMs(0.3, 1.2);
+    tracker.recordGpuPassMs(0.3, 1.2, 0.5);
 
     const snap = tracker.snapshot();
     expect(snap.frames).toBe(20);
@@ -67,7 +67,8 @@ describe('perf-metrics', () => {
     expect(snap.gpuTimestampSupported).toBe(true);
     expect(snap.gpuHdrPassMs).toBeCloseTo(0.3, 5);
     expect(snap.gpuMainPassMs).toBeCloseTo(1.2, 5);
-    expect(snap.gpuTotalPassMs).toBeCloseTo(1.5, 5);
+    expect(snap.gpuPostPassMs).toBeCloseTo(0.5, 5);
+    expect(snap.gpuTotalPassMs).toBeCloseTo(2.0, 5);
   });
 
   it('resets counters, rolling ring buffer, and GPU timings cleanly', () => {
@@ -76,7 +77,7 @@ describe('perf-metrics', () => {
     tracker.recordFrame(makeFrame({ frameDeltaMs: 12, galaxyRepacked: true }));
     tracker.recordPick(4.2);
     tracker.recordSyncPhenomena(0.9);
-    tracker.recordGpuPassMs(0.4, 2.0);
+    tracker.recordGpuPassMs(0.4, 2.0, 0.6);
 
     tracker.reset();
     const snap = tracker.snapshot();
@@ -90,6 +91,7 @@ describe('perf-metrics', () => {
     expect(snap.syncPhenomenaCount).toBe(0);
     expect(snap.gpuHdrPassMs).toBeNull();
     expect(snap.gpuMainPassMs).toBeNull();
+    expect(snap.gpuPostPassMs).toBeNull();
     expect(snap.gpuTotalPassMs).toBeNull();
     expect(snap.gpuTimestampSupported).toBe(true);
   });

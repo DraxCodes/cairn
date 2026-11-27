@@ -67,6 +67,7 @@ export interface PerfSnapshot {
   readonly gpuTimestampSupported: boolean;
   readonly gpuHdrPassMs: number | null;
   readonly gpuMainPassMs: number | null;
+  readonly gpuPostPassMs: number | null;
   readonly gpuTotalPassMs: number | null;
 
   readonly jsHeapUsedMB: number | null;
@@ -79,7 +80,7 @@ export interface PerfTracker {
   recordFrame(input: PerfFrameInput): void;
   recordPick(ms: number): void;
   recordSyncPhenomena(ms: number): void;
-  recordGpuPassMs(hdrMs: number | null, mainMs: number | null): void;
+  recordGpuPassMs(hdrMs: number | null, mainMs: number | null, postMs?: number | null): void;
   snapshot(): PerfSnapshot;
   reset(): void;
 }
@@ -161,6 +162,7 @@ export function createPerfTracker(): PerfTracker {
   let gpuTimestampSupported = false;
   let gpuHdrPassMs: number | null = null;
   let gpuMainPassMs: number | null = null;
+  let gpuPostPassMs: number | null = null;
   let gpuTimingCount = 0;
 
   return {
@@ -218,10 +220,15 @@ export function createPerfTracker(): PerfTracker {
       syncPhenomenaMs = updateEma(syncPhenomenaMs, ms, syncPhenomenaCount);
     },
 
-    recordGpuPassMs(hdrMs: number | null, mainMs: number | null): void {
+    recordGpuPassMs(
+      hdrMs: number | null,
+      mainMs: number | null,
+      postMs: number | null = null,
+    ): void {
       const validHdr = hdrMs !== null && Number.isFinite(hdrMs) && hdrMs >= 0 ? hdrMs : null;
       const validMain = mainMs !== null && Number.isFinite(mainMs) && mainMs >= 0 ? mainMs : null;
-      if (validHdr === null && validMain === null) return;
+      const validPost = postMs !== null && Number.isFinite(postMs) && postMs >= 0 ? postMs : null;
+      if (validHdr === null && validMain === null && validPost === null) return;
       gpuTimingCount += 1;
       if (validHdr !== null) {
         gpuHdrPassMs =
@@ -236,6 +243,12 @@ export function createPerfTracker(): PerfTracker {
           gpuMainPassMs === null || gpuTimingCount <= 1
             ? validMain
             : gpuMainPassMs * (1 - EMA_ALPHA) + validMain * EMA_ALPHA;
+      }
+      if (validPost !== null) {
+        gpuPostPassMs =
+          gpuPostPassMs === null || gpuTimingCount <= 1
+            ? validPost
+            : gpuPostPassMs * (1 - EMA_ALPHA) + validPost * EMA_ALPHA;
       }
     },
 
@@ -254,8 +267,8 @@ export function createPerfTracker(): PerfTracker {
 
       const mem = readHeapMemory();
       const gpuTotalPassMs =
-        gpuHdrPassMs !== null || gpuMainPassMs !== null
-          ? (gpuHdrPassMs ?? 0) + (gpuMainPassMs ?? 0)
+        gpuHdrPassMs !== null || gpuMainPassMs !== null || gpuPostPassMs !== null
+          ? (gpuHdrPassMs ?? 0) + (gpuMainPassMs ?? 0) + (gpuPostPassMs ?? 0)
           : null;
 
       return {
@@ -292,6 +305,7 @@ export function createPerfTracker(): PerfTracker {
         gpuTimestampSupported,
         gpuHdrPassMs,
         gpuMainPassMs,
+        gpuPostPassMs,
         gpuTotalPassMs,
         jsHeapUsedMB: mem.jsHeapUsedMB,
         jsHeapTotalMB: mem.jsHeapTotalMB,
@@ -323,6 +337,7 @@ export function createPerfTracker(): PerfTracker {
       v2BodyRepacks = 0;
       gpuHdrPassMs = null;
       gpuMainPassMs = null;
+      gpuPostPassMs = null;
       gpuTimingCount = 0;
     },
   };

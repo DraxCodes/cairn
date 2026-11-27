@@ -113,6 +113,11 @@ import {
   type SphereMesh,
 } from './mesh';
 import { createPerfTracker, type PerfSnapshot, type PerfTracker } from '../render/perf-metrics';
+import {
+  createPostProcessPipeline,
+  type PostEncodeOptions,
+  type PostProcessHandle,
+} from './postprocess';
 
 export interface RenderStats {
   fps: number;
@@ -293,6 +298,7 @@ const ALPHA_BLEND: GPUBlendState = {
 const ORBIT_SEGMENTS = 160;
 const SAMPLE_WIDTH = 640;
 const GALAXY_HDR_FORMAT: GPUTextureFormat = 'rgba16float';
+const SCENE_HDR_FORMAT: GPUTextureFormat = 'rgba16float';
 
 type Reload = {
   sky?: (source: string) => Promise<void>;
@@ -301,6 +307,7 @@ type Reload = {
   body?: (source: string) => Promise<void>;
   phenomenon?: (source: string) => Promise<void>;
   mask?: (source: string) => Promise<void>;
+  postprocess?: (source: string) => Promise<void>;
 };
 
 let activeReload: Reload | null = null;
@@ -459,7 +466,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
   const skyPipelineLayout = device.createPipelineLayout({
     bindGroupLayouts: [skyUniformLayout, phenomenonLutLayout],
   });
-  let skyPipeline = await buildSkyPipeline(device, format, stage0Source, skyPipelineLayout);
+  let skyPipeline = await buildSkyPipeline(device, SCENE_HDR_FORMAT, stage0Source, skyPipelineLayout);
   let skyBindGroup = device.createBindGroup({
     label: 'stage0 params',
     layout: skyUniformLayout,
@@ -575,14 +582,14 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     entries: [{ binding: 0, resource: { buffer: sceneUniform } }],
   });
 
-  let planetPipeline = await buildPlanetPipeline(device, format, sceneModule, scenePipelineLayout);
-  let atmospherePipeline = await buildAtmospherePipeline(device, format, sceneModule, scenePipelineLayout);
-  let ringPipeline = await buildRingPipeline(device, format, sceneModule, scenePipelineLayout);
-  let starPipeline = await buildStarPipeline(device, format, sceneModule, scenePipelineLayout);
-  let starCorePipeline = await buildStarCorePipeline(device, format, sceneModule, scenePipelineLayout);
-  let orbitPipeline = await buildOrbitPipeline(device, format, sceneModule, scenePipelineLayout);
-  let beltPipeline = await buildBeltPipeline(device, format, sceneModule, scenePipelineLayout);
-  let cometPipeline = await buildCometPipeline(device, format, sceneModule, scenePipelineLayout);
+  let planetPipeline = await buildPlanetPipeline(device, SCENE_HDR_FORMAT, sceneModule, scenePipelineLayout);
+  let atmospherePipeline = await buildAtmospherePipeline(device, SCENE_HDR_FORMAT, sceneModule, scenePipelineLayout);
+  let ringPipeline = await buildRingPipeline(device, SCENE_HDR_FORMAT, sceneModule, scenePipelineLayout);
+  let starPipeline = await buildStarPipeline(device, SCENE_HDR_FORMAT, sceneModule, scenePipelineLayout);
+  let starCorePipeline = await buildStarCorePipeline(device, SCENE_HDR_FORMAT, sceneModule, scenePipelineLayout);
+  let orbitPipeline = await buildOrbitPipeline(device, SCENE_HDR_FORMAT, sceneModule, scenePipelineLayout);
+  let beltPipeline = await buildBeltPipeline(device, SCENE_HDR_FORMAT, sceneModule, scenePipelineLayout);
+  let cometPipeline = await buildCometPipeline(device, SCENE_HDR_FORMAT, sceneModule, scenePipelineLayout);
 
   // The galaxy accumulates additively into an offscreen rgba16float buffer, then composites onto
   // the swapchain with a soft-shoulder tone curve so Layer 1/2 scenes and the orrery are untouched.
@@ -627,7 +634,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
   });
   let { galaxyPipeline, galaxyCompositePipeline } = await buildGalaxyPipelines(
     device,
-    format,
+    SCENE_HDR_FORMAT,
     galaxySource,
     galaxyPipelineLayout,
     galaxyCompositePipelineLayout,
@@ -698,10 +705,11 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
   });
   let phenomenonPipeline = await buildPhenomenonPipeline(
     device,
-    format,
+    SCENE_HDR_FORMAT,
     noiseSource + phenomenonSource,
     phenomenonPipelineLayout,
   );
+  const postProcess: PostProcessHandle = await createPostProcessPipeline(device, format);
 
   // ---- Tier mask (HDR effect + departure/destination composite) -------------
   const maskParams = new Float32Array(MASK_FLOATS);
@@ -773,6 +781,8 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
 
   let depth: GPUTexture | null = null;
   let depthViewCached: GPUTextureView | null = null;
+  let sceneHdr: GPUTexture | null = null;
+  let sceneHdrViewCached: GPUTextureView | null = null;
   let galaxyHdr: GPUTexture | null = null;
   let galaxyHdrViewCached: GPUTextureView | null = null;
   let galaxyHdrBindGroup: GPUBindGroup | null = null;
@@ -893,18 +903,18 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
       timestampQuerySet = device.createQuerySet({
         label: 'perf timestamp query set',
         type: 'timestamp',
-        count: 4,
+        count: 6,
       });
       timestampResolveBuffer = device.createBuffer({
         label: 'perf timestamp resolve',
-        size: 4 * 8,
+        size: 6 * 8,
         usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC,
       });
       for (let i = 0; i < 2; i += 1) {
         timestampReadbackSlots.push({
           buffer: device.createBuffer({
             label: `perf timestamp readback ${i}`,
-            size: 4 * 8,
+            size: 6 * 8,
             usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
           }),
           state: 'idle',
@@ -1941,6 +1951,20 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     return depthViewCached;
   }
 
+  function ensureSceneHdr(width: number, height: number): GPUTextureView {
+    if (!sceneHdr || !sceneHdrViewCached || sceneHdr.width !== width || sceneHdr.height !== height) {
+      sceneHdr?.destroy();
+      sceneHdr = device.createTexture({
+        label: 'scene hdr',
+        size: [width, height],
+        format: SCENE_HDR_FORMAT,
+        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+      });
+      sceneHdrViewCached = sceneHdr.createView();
+    }
+    return sceneHdrViewCached;
+  }
+
   function ensureGalaxyHdr(
     width: number,
     height: number,
@@ -2115,7 +2139,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
       colorAttachments: [
         {
           view: targetView,
-          clearValue: { r: 0.012, g: 0.016, b: 0.028, a: 1 },
+          clearValue: { r: 0.003, g: 0.004, b: 0.008, a: 1 },
           loadOp: 'clear',
           storeOp: 'store',
         },
@@ -2130,10 +2154,14 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
 
   function encodePass(
     encoder: GPUCommandEncoder,
-    view: GPUTextureView,
+    targetView: GPUTextureView,
     depthView: GPUTextureView,
+    sceneHdrView: GPUTextureView,
     hdrView: GPUTextureView | null,
     hdrBindGroup: GPUBindGroup | null,
+    width: number,
+    height: number,
+    postOpts: PostEncodeOptions,
     useTimestamps: boolean = false,
   ): void {
     const hasHome = Boolean(lastGalaxy && lastGalaxy.count > 0);
@@ -2204,8 +2232,8 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
       label: 'stage0 pass',
       colorAttachments: [
         {
-          view,
-          clearValue: { r: 0.012, g: 0.016, b: 0.028, a: 1 },
+          view: sceneHdrView,
+          clearValue: { r: 0.00035, g: 0.00055, b: 0.0013, a: 1 },
           loadOp: 'clear',
           storeOp: 'store',
         },
@@ -2338,6 +2366,14 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     }
 
     pass.end();
+
+    postProcess.encode(encoder, sceneHdrView, targetView, width, height, {
+      ...postOpts,
+      timestampQuerySet: useTimestamps ? timestampQuerySet : null,
+      timestampStartIndex: 4,
+      timestampEndIndex: 5,
+    });
+    frameDrawCalls += postOpts.exposureMode === 'bypass' ? 1 : 12;
   }
 
   function resize(): void {
@@ -2358,7 +2394,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
   async function reloadSky(source: string): Promise<void> {
     const token = ++reloadToken;
     try {
-      const next = await buildSkyPipeline(device, format, source, skyPipelineLayout);
+      const next = await buildSkyPipeline(device, SCENE_HDR_FORMAT, source, skyPipelineLayout);
       if (disposed || token !== reloadToken) return;
       skyPipeline = next;
       skyBindGroup = device.createBindGroup({
@@ -2381,14 +2417,14 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     const token = ++reloadToken;
     try {
       const module = await compileModule(device, 'scene', noiseSource + source);
-      const nextPlanet = await buildPlanetPipeline(device, format, module, scenePipelineLayout);
-      const nextAtmo = await buildAtmospherePipeline(device, format, module, scenePipelineLayout);
-      const nextRing = await buildRingPipeline(device, format, module, scenePipelineLayout);
-      const nextStar = await buildStarPipeline(device, format, module, scenePipelineLayout);
-      const nextStarCore = await buildStarCorePipeline(device, format, module, scenePipelineLayout);
-      const nextOrbit = await buildOrbitPipeline(device, format, module, scenePipelineLayout);
-      const nextBelt = await buildBeltPipeline(device, format, module, scenePipelineLayout);
-      const nextComet = await buildCometPipeline(device, format, module, scenePipelineLayout);
+      const nextPlanet = await buildPlanetPipeline(device, SCENE_HDR_FORMAT, module, scenePipelineLayout);
+      const nextAtmo = await buildAtmospherePipeline(device, SCENE_HDR_FORMAT, module, scenePipelineLayout);
+      const nextRing = await buildRingPipeline(device, SCENE_HDR_FORMAT, module, scenePipelineLayout);
+      const nextStar = await buildStarPipeline(device, SCENE_HDR_FORMAT, module, scenePipelineLayout);
+      const nextStarCore = await buildStarCorePipeline(device, SCENE_HDR_FORMAT, module, scenePipelineLayout);
+      const nextOrbit = await buildOrbitPipeline(device, SCENE_HDR_FORMAT, module, scenePipelineLayout);
+      const nextBelt = await buildBeltPipeline(device, SCENE_HDR_FORMAT, module, scenePipelineLayout);
+      const nextComet = await buildCometPipeline(device, SCENE_HDR_FORMAT, module, scenePipelineLayout);
       if (disposed || token !== reloadToken) return;
       planetPipeline = nextPlanet;
       atmospherePipeline = nextAtmo;
@@ -2414,7 +2450,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     try {
       const next = await buildGalaxyPipelines(
         device,
-        format,
+        SCENE_HDR_FORMAT,
         source,
         galaxyPipelineLayout,
         galaxyCompositePipelineLayout,
@@ -2484,7 +2520,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     try {
       const next = await buildPhenomenonPipeline(
         device,
-        format,
+        SCENE_HDR_FORMAT,
         noiseSource + source,
         phenomenonPipelineLayout,
       );
@@ -2501,6 +2537,22 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     }
   }
 
+  async function reloadPostprocess(source: string): Promise<void> {
+    const token = ++reloadToken;
+    try {
+      await postProcess.reload(source);
+      if (disposed || token !== reloadToken) return;
+      generation += 1;
+      options.onPipeline(generation, null);
+      console.info(`[ugb] postprocess rebuilt → pipeline generation ${generation}`);
+    } catch (error) {
+      if (disposed || token !== reloadToken) return;
+      const message = error instanceof Error ? error.message : String(error);
+      console.error(`[ugb] postprocess rebuild failed; previous pipeline is still live.\n${message}`);
+      options.onPipeline(generation, message);
+    }
+  }
+
   activeReload = {
     sky: reloadSky,
     scene: reloadScene,
@@ -2508,6 +2560,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     body: reloadBody,
     phenomenon: reloadPhenomenon,
     mask: reloadMask,
+    postprocess: reloadPostprocess,
   };
 
   function render(now: number): void {
@@ -2570,11 +2623,17 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
 
     const encoder = device.createCommandEncoder({ label: 'stage0 frame' });
     const depthView = ensureDepth(canvas.width, canvas.height);
+    const sceneHdrView = ensureSceneHdr(canvas.width, canvas.height);
     const hdrCount =
       (galaxyFrame?.count ?? 0) + (fieldFrame?.count ?? 0) + (v2Bodies?.count ?? 0);
     const hdr = hdrCount > 0 ? ensureGalaxyHdr(canvas.width, canvas.height) : null;
     const swapchainView = context.getCurrentTexture().createView();
     const maskEnv = maskController ? maskController.sample(now) : null;
+    const postOpts: PostEncodeOptions = {
+      dtS: frameDeltaMs > 0 ? frameDeltaMs / 1000 : 1 / 60,
+      exposureMode: options.precision ? 'bypass' : 'auto',
+      adaptExposure: !options.precision,
+    };
 
     let tsSlot: { buffer: GPUBuffer; state: 'idle' | 'pending' } | null = null;
     if (timestampQuerySet && timestampResolveBuffer && !maskEnv) {
@@ -2594,8 +2653,12 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
         encoder,
         maskTargets.sceneView,
         depthView,
+        sceneHdrView,
         hdr ? hdr.view : null,
         hdr ? hdr.bindGroup : null,
+        canvas.width,
+        canvas.height,
+        postOpts,
         false,
       );
       encodeMaskPasses(encoder, swapchainView, maskTargets.hdrView, maskTargets.compositeBindGroup);
@@ -2605,15 +2668,19 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
         encoder,
         swapchainView,
         depthView,
+        sceneHdrView,
         hdr ? hdr.view : null,
         hdr ? hdr.bindGroup : null,
+        canvas.width,
+        canvas.height,
+        postOpts,
         useTimestamps,
       );
     }
 
     if (useTimestamps && tsSlot && timestampQuerySet && timestampResolveBuffer) {
-      encoder.resolveQuerySet(timestampQuerySet, 0, 4, timestampResolveBuffer, 0);
-      encoder.copyBufferToBuffer(timestampResolveBuffer, 0, tsSlot.buffer, 0, 4 * 8);
+      encoder.resolveQuerySet(timestampQuerySet, 0, 6, timestampResolveBuffer, 0);
+      encoder.copyBufferToBuffer(timestampResolveBuffer, 0, tsSlot.buffer, 0, 6 * 8);
     }
 
     device.queue.submit([encoder.finish()]);
@@ -2630,10 +2697,12 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
           const stamps = new BigUint64Array(activeSlot.buffer.getMappedRange());
           const hdrNs = hadHdrPass && stamps[1]! >= stamps[0]! ? stamps[1]! - stamps[0]! : 0n;
           const mainNs = stamps[3]! >= stamps[2]! ? stamps[3]! - stamps[2]! : 0n;
+          const postNs = stamps[5]! >= stamps[4]! ? stamps[5]! - stamps[4]! : 0n;
           activeSlot.buffer.unmap();
           const hdrMs = hadHdrPass && hdrNs > 0n && hdrNs < 2_000_000_000n ? Number(hdrNs) / 1e6 : null;
           const mainMs = mainNs > 0n && mainNs < 2_000_000_000n ? Number(mainNs) / 1e6 : null;
-          perf.recordGpuPassMs(hdrMs, mainMs);
+          const postMs = postNs > 0n && postNs < 2_000_000_000n ? Number(postNs) / 1e6 : null;
+          perf.recordGpuPassMs(hdrMs, mainMs, postMs);
         })
         .catch(() => {
           // Ignore map rejections during teardown or device loss.
@@ -2698,6 +2767,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     // whatever had already been allocated.
     let texture: GPUTexture | undefined;
     let sampleDepth: GPUTexture | undefined;
+    let sampleSceneHdr: GPUTexture | undefined;
     let sampleGalaxyHdr: GPUTexture | undefined;
     let sampleMaskScene: GPUTexture | undefined;
     let sampleMaskHdr: GPUTexture | undefined;
@@ -2715,6 +2785,12 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
         size: [width, height],
         format: DEPTH_FORMAT,
         usage: GPUTextureUsage.RENDER_ATTACHMENT,
+      });
+      sampleSceneHdr = device.createTexture({
+        label: 'sample scene hdr',
+        size: [width, height],
+        format: SCENE_HDR_FORMAT,
+        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
       });
       sampleGalaxyHdr = device.createTexture({
         label: 'sample galaxy hdr',
@@ -2743,6 +2819,11 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
       writePhenomenon(time, width, height);
       writeScene(time, width, height, galaxyFrame?.lod ?? 0, spinTime);
 
+      const postOpts: PostEncodeOptions = {
+        dtS: 0,
+        exposureMode: options.precision ? 'bypass' : 'fixed',
+        adaptExposure: false,
+      };
       const maskEnv = maskController ? maskController.peek(performance.now()) : null;
       if (maskEnv) {
         sampleMaskScene = device.createTexture({
@@ -2773,8 +2854,12 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
           encoder,
           sampleMaskScene.createView(),
           sampleDepth.createView(),
+          sampleSceneHdr.createView(),
           sampleGalaxyHdr.createView(),
           sampleGalaxyBindGroup,
+          width,
+          height,
+          postOpts,
         );
         encodeMaskPasses(
           encoder,
@@ -2787,8 +2872,12 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
           encoder,
           texture.createView(),
           sampleDepth.createView(),
+          sampleSceneHdr.createView(),
           sampleGalaxyHdr.createView(),
           sampleGalaxyBindGroup,
+          width,
+          height,
+          postOpts,
         );
       }
       encoder.copyTextureToBuffer(
@@ -2829,6 +2918,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
       readback?.destroy();
       texture?.destroy();
       sampleDepth?.destroy();
+      sampleSceneHdr?.destroy();
       sampleGalaxyHdr?.destroy();
       sampleMaskScene?.destroy();
       sampleMaskHdr?.destroy();
@@ -2848,6 +2938,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
 
     let texture: GPUTexture | undefined;
     let capDepth: GPUTexture | undefined;
+    let capSceneHdr: GPUTexture | undefined;
     let capGalaxyHdr: GPUTexture | undefined;
     let capMaskScene: GPUTexture | undefined;
     let capMaskHdr: GPUTexture | undefined;
@@ -2865,6 +2956,12 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
         size: [width, height],
         format: DEPTH_FORMAT,
         usage: GPUTextureUsage.RENDER_ATTACHMENT,
+      });
+      capSceneHdr = device.createTexture({
+        label: 'capture scene hdr',
+        size: [width, height],
+        format: SCENE_HDR_FORMAT,
+        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
       });
       capGalaxyHdr = device.createTexture({
         label: 'capture galaxy hdr',
@@ -2893,6 +2990,11 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
       writePhenomenon(time, width, height);
       writeScene(time, width, height, galaxyFrame?.lod ?? 0, spinTime);
 
+      const postOpts: PostEncodeOptions = {
+        dtS: 0,
+        exposureMode: options.precision ? 'bypass' : 'auto',
+        adaptExposure: false,
+      };
       const maskEnv = maskController ? maskController.peek(performance.now()) : null;
       if (maskEnv) {
         capMaskScene = device.createTexture({
@@ -2923,8 +3025,12 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
           encoder,
           capMaskScene.createView(),
           capDepth.createView(),
+          capSceneHdr.createView(),
           capGalaxyHdr.createView(),
           capGalaxyBindGroup,
+          width,
+          height,
+          postOpts,
         );
         encodeMaskPasses(
           encoder,
@@ -2937,8 +3043,12 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
           encoder,
           texture.createView(),
           capDepth.createView(),
+          capSceneHdr.createView(),
           capGalaxyHdr.createView(),
           capGalaxyBindGroup,
+          width,
+          height,
+          postOpts,
         );
       }
       encoder.copyTextureToBuffer(
@@ -2978,6 +3088,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
       readback?.destroy();
       texture?.destroy();
       capDepth?.destroy();
+      capSceneHdr?.destroy();
       capGalaxyHdr?.destroy();
       capMaskScene?.destroy();
       capMaskHdr?.destroy();
@@ -3005,6 +3116,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
       writePhenomenon(time, width, height);
       writeScene(time, width, height, galaxyFrame?.lod ?? 0, spinTime);
       const depthView = ensureDepth(width, height);
+      const sceneHdrView = ensureSceneHdr(width, height);
       const hdr =
         (galaxyFrame?.count ?? 0) + (fieldFrame?.count ?? 0) + (v2Bodies?.count ?? 0) > 0
           ? ensureGalaxyHdr(width, height)
@@ -3013,8 +3125,16 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
         encoder,
         snapshotTex.createView(),
         depthView,
+        sceneHdrView,
         hdr ? hdr.view : null,
         hdr ? hdr.bindGroup : null,
+        width,
+        height,
+        {
+          dtS: 0,
+          exposureMode: options.precision ? 'bypass' : 'auto',
+          adaptExposure: false,
+        },
       );
       device.queue.submit([encoder.finish()]);
       return {
@@ -3036,7 +3156,9 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     resizeObserver.disconnect();
     window.removeEventListener('resize', resize);
     depth?.destroy();
+    sceneHdr?.destroy();
     galaxyHdr?.destroy();
+    postProcess.dispose();
     maskSceneTex?.destroy();
     maskHdrTex?.destroy();
     fallbackDepartTex?.destroy();
@@ -3784,6 +3906,10 @@ if (import.meta.hot) {
   import.meta.hot.accept('./tier-mask.wgsl?raw', (module) => {
     const source = (module as { default?: unknown } | undefined)?.default;
     if (typeof source === 'string') void activeReload?.mask?.(source);
+  });
+  import.meta.hot.accept('./postprocess.wgsl?raw', (module) => {
+    const source = (module as { default?: unknown } | undefined)?.default;
+    if (typeof source === 'string') void activeReload?.postprocess?.(source);
   });
   // The noise & sky-dust modules are shared, so an edit to either invalidates dependent pipelines.
   import.meta.hot.accept('./noise.wgsl?raw', () => {

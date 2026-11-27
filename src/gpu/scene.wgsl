@@ -398,15 +398,15 @@ fn fs_planet(in: PlanetOut) -> @location(0) vec4f {
     let sea_level = 0.515;
     land_mask = smoothstep(sea_level - 0.015, sea_level + 0.018, base_h);
     let shelf = smoothstep(sea_level - 0.085, sea_level + 0.005, base_h);
-    let abyss = vec3f(0.011, 0.038, 0.125);
-    let coastal = vec3f(0.035, 0.195, 0.305);
+    let abyss = vec3f(0.022, 0.075, 0.22);
+    let coastal = vec3f(0.06, 0.28, 0.42);
     let ocean_col = mix(abyss, coastal, shelf * (0.65 + 0.35 * lut_a.g));
 
     let elev = clamp((base_h - sea_level) / (1.0 - sea_level), 0.0, 1.0);
-    let arid_belt = exp(-pow((abs(dir.y) - 0.30) / 0.16, 2.0));
-    let arid = clamp(arid_belt * 0.75 + (lut_a.r - 0.42) * 0.9, 0.0, 1.0);
-    let forest = mix(vec3f(0.055, 0.165, 0.048), vec3f(0.115, 0.235, 0.068), lut_hi.r);
-    let desert = mix(vec3f(0.46, 0.35, 0.17), vec3f(0.58, 0.44, 0.22), lut_a.g);
+    let arid_belt = exp(-pow((abs(dir.y) - 0.28) / 0.15, 2.0));
+    let arid = smoothstep(0.38, 0.85, arid_belt * 0.72 + (lut_a.r - 0.45) * 0.85);
+    let forest = mix(vec3f(0.12, 0.34, 0.11), vec3f(0.22, 0.44, 0.16), lut_hi.r);
+    let desert = mix(vec3f(0.54, 0.44, 0.26), vec3f(0.66, 0.54, 0.33), lut_a.g);
     let highland = vec3f(0.28, 0.25, 0.20);
     var land_col = mix(forest, desert, arid);
     mountain_mask = smoothstep(0.32, 0.72, elev + (lut_hi.b - 0.5) * 0.22);
@@ -667,16 +667,18 @@ fn fs_planet(in: PlanetOut) -> @location(0) vec4f {
     }
   }
 
-  let ambient = select(0.016, 0.038, profile >= 4 && profile <= 7) + 0.06 * small_world * small_world;
+  let lin_albedo = pow(max(albedo, vec3f(0.0)), vec3f(2.0));
+  let lin_emissive = pow(max(emissive, vec3f(0.0)), vec3f(1.5)) * 2.2;
+  let ambient = select(0.0045, 0.014, profile >= 4 && profile <= 7) + 0.020 * small_world * small_world;
   let surface_shadow = mix(1.0, cloud_shadow, smoothstep(0.0, 0.4, ndl_geom));
-  var color = albedo * (ambient + diffuse * 1.85 * surface_shadow) + emissive;
+  var color = lin_albedo * (ambient + diffuse * 1.45 * surface_shadow) + lin_emissive;
 
-  // Specular sun glint on Earth oceans (GGX-inspired tight micro-roughness highlight).
+  // Specular sun glint on Earth oceans (linear HDR micro-roughness highlight).
   if (specular_str > 0.01) {
     let half_v = normalize(light + view);
     let ndh = max(dot(normal, half_v), 0.0);
-    let glint = pow(ndh, 52.0) * 1.35 + pow(ndh, 12.0) * 0.14;
-    color = color + vec3f(1.0, 0.96, 0.86) * glint * specular_str * smoothstep(-0.05, 0.25, ndl_geom);
+    let glint = pow(ndh, 52.0) * 1.9 + pow(ndh, 12.0) * 0.14;
+    color = color + vec3f(1.0, 0.95, 0.84) * glint * specular_str * smoothstep(-0.05, 0.25, ndl_geom);
   }
 
   // Earth 2-layer clouds + night-side city lights + polar auroral ovals.
@@ -691,7 +693,7 @@ fn fs_planet(in: PlanetOut) -> @location(0) vec4f {
       let habitable = land_mask * (1.0 - mountain_mask * 0.85) * (1.0 - polar_ice_mask);
       let temp_band = 1.0 - smoothstep(0.48, 0.78, abs(dir.y));
       let city_glow = metro_region * city_pinpoints * coastal_bias * habitable * temp_band * night_mask * (1.0 - cloud_cover * 0.70);
-      color = color + vec3f(1.55, 0.96, 0.44) * city_glow * (0.35 + 1.15 * detail);
+      color = color + vec3f(1.85, 0.92, 0.28) * city_glow * (0.45 + 1.35 * detail);
     }
 
     let aurora_lat = exp(-pow((abs(dir.y) - 0.908) / 0.014, 2.0));
@@ -700,13 +702,13 @@ fn fs_planet(in: PlanetOut) -> @location(0) vec4f {
       let az_break = smoothstep(0.58, 0.86, sample_lut(dir * 0.85 + vec3f(0.17, 0.0, 0.43)).r);
       let curtain = sample_lut(dir * 2.8 + vec3f(aurora_t, 0.0, aurora_t * 0.7)).b;
       let aurora_vis = aurora_lat * az_break * smoothstep(0.66, 0.92, curtain) * smoothstep(-0.18, -0.45, ndl_geom);
-      let aurora_col = mix(vec3f(0.16, 0.92, 0.38), vec3f(0.45, 0.20, 0.82), lut_hi.r);
-      color = color + aurora_col * aurora_vis * 0.15;
+      let aurora_col = mix(vec3f(0.08, 0.82, 0.22), vec3f(0.28, 0.10, 0.72), lut_hi.r);
+      color = color + aurora_col * aurora_vis * 0.45;
     }
 
     let cloud_ndl = clamp((ndl_geom + 0.14) / 1.14, 0.0, 1.0);
     let cloud_relief = 0.92 + 0.14 * (sample_lut(dir * 2.1 + vec3f(anim_t * 0.002)).r - 0.5);
-    let cloud_lit = vec3f(0.96, 0.97, 1.0) * (ambient + pow(cloud_ndl, 0.85) * 1.65) * cloud_relief;
+    let cloud_lit = vec3f(0.84, 0.88, 0.96) * (ambient + pow(cloud_ndl, 0.85) * 1.08) * cloud_relief;
     color = mix(color, cloud_lit, cloud_cover * 0.84);
   }
 
@@ -716,11 +718,9 @@ fn fs_planet(in: PlanetOut) -> @location(0) vec4f {
 
   let twilight = smoothstep(0.26, 0.0, abs(ndl_geom - 0.04)) * in.atmosphere;
   let twi_tint = select(vec3f(0.48, 0.18, 0.05), vec3f(0.65, 0.34, 0.10), profile == 11);
-  color = color + twi_tint * twilight * 0.28;
+  color = color + pow(twi_tint, vec3f(1.8)) * twilight * 0.14;
 
-  // ACES-inspired filmic shoulder keeping rich saturation.
-  color = (color * (2.25 * color + 0.06)) / (color * (2.15 * color + 0.58) + 0.04);
-  return vec4f(clamp(color, vec3f(0.0), vec3f(1.0)), in.fade);
+  return vec4f(max(color, vec3f(0.0)), in.fade);
 }
 
 // --- Dedicated Outer Rayleigh + Mie Atmosphere Shell ---------------------------------------
@@ -919,7 +919,7 @@ fn fs_atmosphere(in: AtmoOut) -> @location(0) vec4f {
   let limb_t = smoothstep(0.965, 1.018, b_min);
   let disc_atten = mix(0.22, 1.0, limb_t);
   let scaled = scattered * disc_atten * fade;
-  let out_rgb = clamp(scaled / (vec3f(0.80) + scaled * 0.65), vec3f(0.0), vec3f(1.0));
+  let out_rgb = pow(max(scaled, vec3f(0.0)), vec3f(1.45)) * 0.78;
   return vec4f(out_rgb, 0.0);
 }
 
@@ -1017,7 +1017,8 @@ fn fs_ring(in: RingOut) -> @location(0) vec4f {
   let forward_mie = pow(max(0.0, dot(-to_sun, to_eye)), 5.0) * (1.0 - density * 0.55) * 0.65;
   let grazing_boost = mix(1.0, 1.28, smoothstep(0.45, 0.08, abs(to_eye.y)));
   let scatter = (0.86 + opposition + forward_mie + 0.14 * (clump - 0.5)) * grazing_boost;
-  let lit = (0.045 + 0.955 * sun_shadow * scatter) * in.color * band_tint;
+  let lin_col = pow(max(in.color * band_tint, vec3f(0.0)), vec3f(2.0));
+  let lit = (0.012 + 0.988 * sun_shadow * scatter) * lin_col;
   return vec4f(lit, alpha);
 }
 
@@ -1028,21 +1029,23 @@ struct StarOut {
   @location(0) uv: vec2f,
 };
 
-fn star_glow(uv: vec2f) -> f32 {
+fn star_glow(uv: vec2f, core_ratio: f32) -> f32 {
   let d = length(uv);
+  let r_out = max(0.0, d - core_ratio) / max(1.0 - core_ratio, 0.1);
   let dir3 = normalize(scene.camera_right.xyz * uv.x + scene.camera_up.xyz * uv.y + vec3f(1e-5));
   let t_flow = scene.star_info.y * 0.025;
-  // Radius-varying 3D coronal sampling produces silky feathered plumes instead of radial bristles.
+  // Radius-varying 3D coronal sampling with steep exponential decay so the corona vanishes cleanly before the quad edge.
   let plume_a = sample_lut(dir3 * (0.45 + d * 1.45) - dir3 * t_flow);
   let plume_b = sample_lut(dir3 * (0.95 + d * 2.20) - dir3 * (t_flow * 0.65) + vec3f(0.31, 0.17, 0.43));
-  let fine_plume = 0.72 + 0.34 * plume_a.b + 0.22 * plume_b.r;
-  let corona = pow(max(0.0, 1.0 - d), 3.6) * 0.62 * fine_plume;
-  let halo = pow(max(0.0, 1.0 - d), 1.45) * 0.08;
+  let fine_plume = 0.65 + 0.42 * plume_a.b + 0.26 * plume_b.r;
+  let edge_fade = smoothstep(0.92, 0.24, r_out);
+  let corona = exp(-r_out * 6.8) * 0.72 * fine_plume * edge_fade;
+  let halo = exp(-r_out * 3.4) * 0.09 * smoothstep(0.96, 0.15, r_out);
   // Delicate 4-point optical diffraction spikes
   let spike = (
-    exp(-abs(uv.x) * 72.0) * exp(-abs(uv.y) * 2.8) +
-    exp(-abs(uv.y) * 72.0) * exp(-abs(uv.x) * 2.8)
-  ) * pow(max(0.0, 1.0 - d), 1.6) * 0.17;
+    exp(-abs(uv.x) * 72.0) * exp(-abs(uv.y) * 3.2) +
+    exp(-abs(uv.y) * 72.0) * exp(-abs(uv.x) * 3.2)
+  ) * smoothstep(0.95, 0.20, d) * 0.18;
   return corona + halo + spike;
 }
 
@@ -1129,19 +1132,18 @@ fn fs_star_core(in: StarOut) -> @location(0) vec4f {
   var intensity = limb_dark * (0.76 + 0.52 * gran_contrast);
   intensity = intensity * (1.0 - 0.82 * umbra - 0.44 * penumbra) + 0.26 * faculae * (1.0 - mu * 0.45);
 
-  // Spectral color temperature gradient from incandescent core to deep amber/blue limb across M/K/G vs F/A/B/O.
+  // Spectral color temperature gradient from incandescent core to deep amber/blue limb (linear HDR).
   let cool_norm = clamp((temp_k - 6400.0) / 3600.0, 0.0, 1.0);
-  let core_white = mix(vec3f(1.0, 0.97, 0.86), vec3f(0.92, 0.96, 1.0), cool_norm);
-  let hot_core = mix(scene.star_color.rgb * vec3f(1.05, 0.98, 0.88), core_white, 0.58 * mu);
-  let limb_shift = mix(vec3f(1.08, 0.50, 0.14), vec3f(0.74, 0.88, 1.10), cool_norm);
-  let cool_limb = scene.star_color.rgb * limb_shift;
-  var col = mix(cool_limb, hot_core, smoothstep(0.04, 0.72, mu)) * intensity * 1.28;
-  col = mix(col, cool_limb * 0.18, umbra * 0.90);
+  let star_lin = pow(max(scene.star_color.rgb, vec3f(0.0)), vec3f(1.85));
+  let core_white = mix(vec3f(1.0, 0.94, 0.78), vec3f(0.86, 0.94, 1.0), cool_norm);
+  let hot_core = mix(star_lin * vec3f(1.08, 0.96, 0.80), core_white, 0.56 * mu);
+  let limb_shift = mix(vec3f(1.12, 0.36, 0.06), vec3f(0.58, 0.78, 1.15), cool_norm);
+  let cool_limb = star_lin * limb_shift;
+  var col = mix(cool_limb, hot_core, smoothstep(0.04, 0.72, mu)) * intensity * 2.45;
+  col = mix(col, cool_limb * 0.14, umbra * 0.90);
 
-  // Filmic shoulder preserves granulation & sunspot dynamic range without clipping to flat white.
-  let mapped = col / (vec3f(0.42) + col * 0.76);
   let edge_aa = smoothstep(1.0, 0.985, r);
-  return vec4f(clamp(mapped, vec3f(0.0), vec3f(1.0)), fade * edge_aa);
+  return vec4f(max(col, vec3f(0.0)), fade * edge_aa);
 }
 
 @fragment
@@ -1155,17 +1157,17 @@ fn fs_star(in: StarOut) -> @location(0) vec4f {
   let prom_fade = smoothstep(0.45, 0.85, scene.lod_meta.x);
   let quad_fade = smoothstep(1.0, 0.80, d);
   let limb_smooth = smoothstep(core_ratio * 0.990, core_ratio * 1.015, d);
-  var raw = star_glow(in.uv) * limb_smooth;
+  var raw = star_glow(in.uv, core_ratio) * limb_smooth;
 
   // Gentle corona transition outside the AA rim with zero bright bezel ring.
   let inner_corona = limb_smooth * exp(-max(0.0, d - core_ratio) / max(core_ratio * 0.55, 0.02)) * 0.06 * (1.0 - prom_fade);
   raw = (raw + inner_corona) * quad_fade;
 
-  let shade = star_shade(raw, 0.0);
-  let identity = vec3f(0.82, 0.93, 1.0);
-  let tinted = mix(shade.rgb, identity * (shade.r + shade.g + shade.b) / 3.0, 0.72 * galaxy_handoff);
+  let star_lin = pow(max(scene.star_color.rgb, vec3f(0.0)), vec3f(1.85));
+  let identity = vec3f(0.70, 0.88, 1.0);
+  let tinted = mix(star_lin, identity * dot(star_lin, vec3f(0.3333)), 0.72 * galaxy_handoff);
   let exit_vis = clamp(scene.star_info.w, 0.0, 1.0);
-  return vec4f(tinted * mix(1.0, 3.4, galaxy_handoff) * exit_vis, 1.0);
+  return vec4f(tinted * raw * 1.55 * mix(1.0, 2.8, galaxy_handoff) * exit_vis, 1.0);
 }
 
 // --- 3D Keplerian Orbit Lines & Moon Orbits ----------------------------------------------
@@ -1221,7 +1223,7 @@ fn fs_orbit(in: OrbitOut) -> @location(0) vec4f {
   if (in.color.a <= 0.003) {
     discard;
   }
-  return in.color;
+  return vec4f(pow(max(in.color.rgb, vec3f(0.0)), vec3f(2.0)), in.color.a);
 }
 
 // --- GPU-Instanced Minor-Body Belts & Trojans (Faceted Phase-Lit Rocks) -------------------
@@ -1328,20 +1330,39 @@ fn fs_belt(in: BeltOut) -> @location(0) vec4f {
   let glint = pow(max(dot(n3, normalize(l3 + vec3f(0.0, 0.0, 1.0))), 0.0), 16.0) * 0.28;
   let edge = smoothstep(poly_r, poly_r * 0.85, d);
 
-  return vec4f(in.color.rgb * lit + vec3f(glint), in.color.a * edge);
+  return vec4f(pow(max(in.color.rgb, vec3f(0.0)), vec3f(2.0)) * lit + vec3f(glint * 0.65), in.color.a * edge);
 }
 
-// --- Comet Coma, Active Geyser Jets & Filamented Anti-Solar Ion/Dust Tails ----------------
+// --- Comet Coma, Active Geyser Jets & Filamented Anti-Solar Ion/Dust Tails (3D Volumetric) ---
 
 struct CometOut {
   @builtin(position) position: vec4f,
-  @location(0) local_pos: vec4f,
-  @location(1) tail_tint: vec3f,
-  @location(2) dust_tint: vec3f,
+  @location(0) world_pos: vec3f,
+  @location(1) comet_center: vec3f,
+  @location(2) tail_dir: vec3f,
+  @location(3) tail_tint: vec3f,
+  @location(4) dust_tint: vec3f,
   // x: comaRadius, y: tailLength, z: intensity, w: fade
-  @location(3) comet_info: vec4f,
-  @location(4) seed: f32,
+  @location(5) comet_info: vec4f,
+  // x: boundOffsetAlongTail, y: boundRadius, z: seed, w: reserved
+  @location(6) bound_info: vec4f,
 };
+
+fn comet_ign(frag_xy: vec2f) -> f32 {
+  return fract(52.9829189 * fract(dot(frag_xy, vec2f(0.06711056, 0.00583715))));
+}
+
+fn comet_intersect_sphere(ro: vec3f, rd: vec3f, center: vec3f, r: f32) -> vec2f {
+  let oc = ro - center;
+  let b = dot(oc, rd);
+  let c = dot(oc, oc) - r * r;
+  let disc = b * b - c;
+  if (disc < 0.0) {
+    return vec2f(1.0, -1.0);
+  }
+  let s = sqrt(disc);
+  return vec2f(-b - s, -b + s);
+}
 
 @vertex
 fn vs_comet(
@@ -1362,30 +1383,41 @@ fn vs_comet(
   let tail_dir = normalize(tail_dir_len.xyz);
   let tail_len = tail_dir_len.w;
 
-  let view_dir = normalize(-center);
-  let raw_perp = cross(view_dir, tail_dir);
-  let perp_len = length(raw_perp);
-  let axis_x = select(
-    tail_dir,
-    normalize(mix(scene.camera_up.xyz, tail_dir, clamp(perp_len / 0.25, 0.0, 1.0))),
-    perp_len < 0.25,
-  );
-  let raw_axis_y = cross(view_dir, axis_x);
-  let axis_y = select(scene.camera_right.xyz, normalize(raw_axis_y), length(raw_axis_y) > 1e-4);
-
-  let back_ext = coma_r * 2.2;
-  let front_ext = max(coma_r * 4.0, tail_len * 1.22);
+  // Fixed 3D bounding sphere enclosing both sunward coma/jets and anti-solar ion + curved dust tails.
+  let back_ext = coma_r * 2.0;
+  let front_ext = max(coma_r * 3.8, tail_len * 1.12);
+  let bound_offset = 0.5 * (front_ext - back_ext);
   let half_len = 0.5 * (front_ext + back_ext);
-  let center_off = 0.5 * (front_ext - back_ext);
-  let half_w = max(coma_r * 4.2, tail_len * 0.48);
+  let bound_w = max(coma_r * 2.4, tail_len * 0.34);
+  let bound_r = length(vec2f(half_len, bound_w));
+  let bound_center = center + tail_dir * bound_offset;
+  let dist_b = length(bound_center);
 
-  let along = center_off + corner.x * half_len;
-  let perp = corner.y * half_w;
-  let world = center + axis_x * along + axis_y * perp;
+  var world = vec3f(0.0);
+  if (dist_b < bound_r * 1.28) {
+    // Inside or very close to the comet volume: place a viewport-filling front quad strictly beyond near plane.
+    let dist_c = length(center);
+    let z_plane = max(scene.frame_meta.z * 1.5, min(dist_c * 0.35, 0.012));
+    let aspect = max(scene.frame_meta.w, 0.5);
+    world = scene.camera_forward.xyz * z_plane
+      + scene.camera_right.xyz * (corner.x * z_plane * aspect * 1.18)
+      + scene.camera_up.xyz * (corner.y * z_plane * 1.18);
+  } else {
+    // Exterior view: camera-facing proxy shifted to front face of bounding sphere for depth testing & zero tilt-clip.
+    let sin_a = min(bound_r / max(dist_b, 1e-6), 0.94);
+    let expand = 1.06 / sqrt(max(1.0 - sin_a * sin_a, 0.10));
+    let shift = min(bound_r * 0.85, dist_b * 0.5);
+    let proxy_center = bound_center - scene.camera_forward.xyz * shift;
+    world = proxy_center
+      + scene.camera_right.xyz * (corner.x * bound_r * expand)
+      + scene.camera_up.xyz * (corner.y * bound_r * expand);
+  }
 
   var out: CometOut;
   out.position = scene.view_proj * vec4f(world, 1.0);
-  out.local_pos = vec4f(along, perp, corner.x, corner.y);
+  out.world_pos = world;
+  out.comet_center = center;
+  out.tail_dir = tail_dir;
   out.tail_tint = tail_tint_intensity.rgb;
   out.dust_tint = dust_tint_seed.rgb;
   out.comet_info = vec4f(
@@ -1394,7 +1426,7 @@ fn vs_comet(
     tail_tint_intensity.w,
     1.0 - smoothstep(0.12, 0.60, scene.lod_meta.x),
   );
-  out.seed = dust_tint_seed.w;
+  out.bound_info = vec4f(bound_offset, bound_r, dust_tint_seed.w, 0.0);
   return out;
 }
 
@@ -1404,45 +1436,115 @@ fn fs_comet(in: CometOut) -> @location(0) vec4f {
   if (fade <= 0.01) {
     discard;
   }
-  let along = in.local_pos.x;
-  let perp = in.local_pos.y;
-  let quad_edge = smoothstep(1.0, 0.45, abs(in.local_pos.z)) * smoothstep(1.0, 0.45, abs(in.local_pos.w));
-  if (quad_edge <= 0.002) {
-    discard;
-  }
 
   let coma_r = max(in.comet_info.x, 1e-6);
   let tail_len = max(in.comet_info.y, 1e-6);
   let intensity = in.comet_info.z;
-  let anim = fract(scene.star_info.y * 0.05) * 4.0;
+  let bound_offset = in.bound_info.x;
+  let bound_r = in.bound_info.y;
+  let seed = in.bound_info.z;
 
-  // Compact sunward coma + short sunlit outgassing fan jets (strictly localized, never bidirectional).
-  let coma_xy = vec2f(along / (coma_r * select(0.72, 1.35, along > 0.0)), perp / (coma_r * 0.85));
-  let r_coma = length(coma_xy);
-  let coma = exp(-r_coma * r_coma * 1.75) * 0.78;
+  // Fixed world-space orthonormal basis anchored strictly to anti-solar `tail_dir` (zero camera roll/flip).
+  let t_axis = normalize(in.tail_dir);
+  let ref_up = select(vec3f(0.0, 1.0, 0.0), vec3f(1.0, 0.0, 0.0), abs(t_axis.y) > 0.92);
+  let s_axis = normalize(cross(t_axis, ref_up));
+  let u_axis = cross(t_axis, s_axis);
 
-  let jet_ang = atan2(perp, -along);
-  let jet_mask = exp(-r_coma * 2.4) * smoothstep(-0.1, 0.9, -along / coma_r) * smoothstep(2.0, 0.3, -along / coma_r);
-  let jets = pow(max(0.0, cos(jet_ang * 3.0 + in.seed * 6.28)), 4.0) * jet_mask * 0.45;
-
-  // Striated plasma ion tail flowing strictly anti-solar.
-  let t = clamp(along / tail_len, 0.0, 1.0);
-  let tail_gate = smoothstep(-coma_r * 0.08, coma_r * 0.45, along) * (1.0 - smoothstep(0.72, 1.0, t));
-  let w_ion = coma_r * (0.22 + 0.75 * t);
-  let ion_noise = sample_lut(vec3f(t * 2.1 - anim, (perp / max(w_ion, 1e-5)) * 0.28, in.seed));
-  let rays = 0.55 + 0.72 * ion_noise.b + 0.28 * ion_noise.r;
-  let ion = exp(-(perp * perp) / (w_ion * w_ion)) * pow(max(0.0, 1.0 - t), 1.45) * tail_gate * rays * 1.12;
-
-  // Broad curved golden dust tail with soft striated wisps.
-  let perp_dust = perp - 0.24 * tail_len * t * t;
-  let w_dust = coma_r * (0.68 + 2.8 * t);
-  let dust_wisp = 0.70 + 0.42 * sample_lut(vec3f(t * 1.3 - anim * 0.45, (perp_dust / max(w_dust, 1e-5)) * 0.18, in.seed + 0.41)).r;
-  let dust = exp(-(perp_dust * perp_dust) / (w_dust * w_dust)) * pow(max(0.0, 1.0 - t), 1.32) * tail_gate * dust_wisp * 0.76;
-
-  let col = (in.tail_tint * (coma + jets + ion) + in.dust_tint * dust) * intensity * fade * quad_edge;
-  let alpha = clamp((coma + jets + ion + dust) * intensity * fade * quad_edge, 0.0, 1.0);
-  if (alpha <= 0.004) {
+  let ro = -in.comet_center;
+  let rd = normalize(in.world_pos);
+  let bound_hit = comet_intersect_sphere(ro, rd, t_axis * bound_offset, bound_r);
+  if (bound_hit.x > bound_hit.y || bound_hit.y <= 0.0) {
     discard;
   }
-  return vec4f(col, alpha);
+
+  let t_start = max(bound_hit.x, 0.0);
+  let t_end = bound_hit.y;
+  let span = t_end - t_start;
+  if (span <= 1e-6) {
+    discard;
+  }
+
+  // Gently thin close-focus coma/tail optical density so Rosetta-range nucleus views stay gossamer & translucent.
+  let cam_dist = length(ro);
+  let close_thin = mix(0.08, 0.62, smoothstep(coma_r * 3.0, coma_r * 24.0, cam_dist));
+  let anim = fract(scene.star_info.y * 0.05) * 4.0;
+  let lin_ion = pow(max(in.tail_tint, vec3f(0.0)), vec3f(1.85));
+  let lin_dust = pow(max(in.dust_tint, vec3f(0.0)), vec3f(1.85));
+
+  let steps = 16;
+  let dt = span / f32(steps);
+  let jitter = 0.5 + (comet_ign(in.position.xy) - 0.5) * 0.24;
+  let inv_coma = 1.0 / coma_r;
+  let inv_tail = 1.0 / tail_len;
+  let bound_c = t_axis * bound_offset;
+  let nuc_r = coma_r * 0.14;
+
+  var accum_col = vec3f(0.0);
+  var accum_alpha = 0.0;
+
+  for (var i = 0; i < 16; i = i + 1) {
+    let t = t_start + (f32(i) + jitter) * dt;
+    let p = ro + rd * t;
+    let bound_env = pow(smoothstep(bound_r * 0.96, bound_r * 0.42, length(p - bound_c)), 1.6);
+    if (bound_env <= 0.0) {
+      continue;
+    }
+
+    let along = dot(p, t_axis);
+    let px = dot(p, s_axis);
+    let py = dot(p, u_axis);
+    let perp2 = px * px + py * py;
+
+    // 1. 1/r^2-style gossamer 3D coma + sunlit jets fading cleanly to exact 0 inside bound_r.
+    let c_len = select(0.95, 1.75, along > 0.0) * coma_r;
+    let r2_coma = (along * along) / (c_len * c_len) + perp2 * (inv_coma * inv_coma * 1.15);
+    let r_coma = sqrt(r2_coma);
+    let coma_win = pow(smoothstep(3.2, 0.25, r_coma), 1.6);
+    let coma_d = (1.0 / pow(1.0 + r2_coma * 2.8, 2.2)) * coma_win * 0.36;
+    var jet_d = 0.0;
+    if (along < 0.0 && r_coma < 2.6) {
+      let j_cos = clamp(-along / max(length(p), 1e-5), 0.0, 1.0);
+      let j_lut = sample_lut(vec3f(along * inv_coma * 0.35, px * inv_coma * 0.45, py * inv_coma * 0.45 + seed)).b;
+      let j_soft = smoothstep(nuc_r * 0.4, nuc_r * 1.1, length(p));
+      jet_d = exp(-r_coma * 2.2) * pow(j_cos, 3.2) * smoothstep(0.30, 0.85, j_lut) * smoothstep(2.6, 0.3, r_coma) * 0.52 * j_soft;
+    }
+
+    // 2. Narrow striated plasma ion rays (+t_axis) + wispy curved dust plume (+s_axis), each windowed to exact 0.
+    var ion_d = 0.0;
+    var dust_d = 0.0;
+    if (along > -coma_r * 0.25 && along < tail_len * 1.05) {
+      let u = clamp(along * inv_tail, 0.0, 1.0);
+      let tail_gate = smoothstep(-coma_r * 0.25, coma_r * 0.85, along) * (1.0 - smoothstep(0.55, 1.02, u));
+      let w_ion = coma_r * (0.24 + 0.54 * u);
+      let r_ion = sqrt(perp2 / (w_ion * w_ion));
+      if (r_ion < 3.4) {
+        let rays_n = sample_lut(vec3f(u * 2.2 - anim, px / max(w_ion, 1e-5) * 0.3, py / max(w_ion, 1e-5) * 0.3 + seed));
+        let rays = 0.45 + 0.80 * rays_n.b + 0.25 * rays_n.r;
+        let ion_win = pow(smoothstep(3.4, 0.4, r_ion), 1.5);
+        ion_d = exp(-r_ion * 1.65) * pow(max(0.0, 1.0 - u), 1.35) * tail_gate * ion_win * rays * 0.90;
+      }
+
+      let px_dust = px - 0.16 * tail_len * u * u;
+      let w_dust = coma_r * (0.50 + 1.85 * u);
+      let r_dust = sqrt((px_dust * px_dust) / (w_dust * w_dust) + (py * py) / (w_dust * w_dust * 0.55));
+      if (r_dust < 3.2) {
+        let wisp = 0.55 + 0.65 * sample_lut(vec3f(u * 1.5 - anim * 0.45, px_dust / max(w_dust, 1e-5) * 0.22, seed + 0.41)).r;
+        let dust_win = pow(smoothstep(3.2, 0.3, r_dust), 1.6);
+        dust_d = exp(-r_dust * 1.85) * pow(max(0.0, 1.0 - u), 1.35) * tail_gate * dust_win * wisp * 0.58;
+      }
+    }
+
+    let step_weight = (dt * inv_coma) * intensity * fade * close_thin * bound_env * 0.65;
+    let step_emit = lin_ion * (coma_d + jet_d + ion_d) + lin_dust * dust_d;
+    let step_dens = (coma_d + jet_d + ion_d + dust_d) * step_weight;
+    let t_atten = 1.0 - clamp(accum_alpha, 0.0, 0.90);
+    accum_col = accum_col + step_emit * step_weight * t_atten;
+    accum_alpha = accum_alpha + step_dens * 0.45 * t_atten;
+  }
+
+  let out_rgb = accum_col * 0.98;
+  if (max(out_rgb.r, max(out_rgb.g, out_rgb.b)) <= 1e-6) {
+    discard;
+  }
+  return vec4f(out_rgb, clamp(accum_alpha, 0.0, 0.85));
 }

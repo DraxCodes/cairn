@@ -144,7 +144,7 @@ export function formatReportMarkdown(bundle: BugReportBundle): string {
     `- **FPS:** ${typeof perf.fps === 'number' ? Math.round(perf.fps) : 'n/a'}`,
     `- **Frame Delta (p50 / p95 / max ms):** ${fmtNum(perf.frameDeltaP50Ms)} / ${fmtNum(perf.frameDeltaP95Ms)} / ${fmtNum(perf.frameDeltaMaxMs)}`,
     `- **CPU Frame EMA (ms):** ${fmtNum(perf.cpuFrameMs)} (galaxy=${fmtNum(perf.writeGalaxyMs)}, v2Bodies=${fmtNum(perf.writeV2BodiesMs)}, pick=${fmtNum(perf.pickMs)}, syncPhenom=${fmtNum(perf.syncPhenomenaMs)})`,
-    `- **GPU Pass Timings (HDR / Main / Total ms):** ${fmtNum(perf.gpuHdrPassMs)} / ${fmtNum(perf.gpuMainPassMs)} / ${fmtNum(perf.gpuTotalPassMs)}`,
+    `- **GPU Pass Timings (HDR / Main / Post / Total ms):** ${fmtNum(perf.gpuHdrPassMs)} / ${fmtNum(perf.gpuMainPassMs)} / ${fmtNum(perf.gpuPostPassMs)} / ${fmtNum(perf.gpuTotalPassMs)}`,
     `- **Draw Calls / Instances:** draws=${String(perf.drawCalls ?? 'n/a')}, galaxy=${String(perf.galaxyInstances ?? 'n/a')}, v2Bodies=${String(perf.v2BodyInstances ?? 'n/a')}, phenomena=${String(perf.phenomenaDrawn ?? 'n/a')}`,
     `- **JS Heap (MB):** ${String(memory.jsHeapUsedMB ?? 'n/a')} / ${String(memory.jsHeapTotalMB ?? 'n/a')}`,
     '',

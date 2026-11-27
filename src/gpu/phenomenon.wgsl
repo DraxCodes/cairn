@@ -36,20 +36,23 @@ fn vs_phenomenon(@builtin(vertex_index) vertex_index: u32) -> PhenomOut {
     vec2f(-1.0, 1.0), vec2f(1.0, -1.0), vec2f(1.0, 1.0),
   );
   let kind = i32(round(phenom.camera_right_kind.w));
-  let uv_span = select(1.88, 2.85, kind == 1);
-  let uv = corners[vertex_index] * uv_span;
+  let r_bound = select(1.75, 2.85, kind == 1);
   let r = phenom.camera_pos_radius.w;
   let right = phenom.camera_right_kind.xyz;
   let up = phenom.camera_up_subkind.xyz;
   let cam_dist_units = length(phenom.camera_pos_radius.xyz) / max(r, 1e-6);
 
+  var uv = corners[vertex_index] * r_bound;
   var world_pos = vec3f(0.0);
-  if ((kind == 0 || kind == 2) && cam_dist_units < 1.85) {
-    // When immersed inside a nebula or supernova remnant, project onto a close camera-aligned
-    // screen plane so the camera can orbit 360° through volumetric clouds without clipping.
+  if (cam_dist_units < r_bound * 1.18) {
+    // Near/inside any phenomenon volume: project onto a full-viewport front plane so panning never clips square edges.
     let fwd = normalize(cross(up, right));
-    world_pos = fwd * (0.25 * r) + right * (uv.x * r * 0.58) + up * (uv.y * r * 0.58);
+    uv = corners[vertex_index] * 2.2;
+    world_pos = fwd * (0.25 * r) + (right * uv.x + up * uv.y) * (0.25 * r);
   } else {
+    let sin_a = min(r_bound / max(cam_dist_units, 1e-4), 0.94);
+    let uv_span = (r_bound * 1.06) / sqrt(max(1.0 - sin_a * sin_a, 0.10));
+    uv = corners[vertex_index] * uv_span;
     let center_rel = -phenom.camera_pos_radius.xyz;
     world_pos = center_rel + right * (uv.x * r) + up * (uv.y * r);
   }
@@ -82,11 +85,16 @@ fn ign(frag_xy: vec2f) -> f32 {
   return fract(52.9829189 * fract(dot(frag_xy, vec2f(0.06711056, 0.00583715))));
 }
 
-// Filmic highlight roll-off so intense ionized rims & Doppler accretion beams stay photographic.
-fn tonemap_phenom(c: vec3f) -> vec3f {
-  let mapped = (c * (2.51 * c + vec3f(0.03))) / (c * (2.43 * c + vec3f(0.59)) + vec3f(0.14));
-  let peak = max(c.r, max(c.g, c.b));
-  return mix(c, clamp(mapped, vec3f(0.0), vec3f(1.0)), smoothstep(0.55, 1.85, peak));
+// Map phenomenon radiance into calibrated linear HDR with a high soft ceiling above f16 spike risk
+// so Doppler-beamed accretion arcs, photon rings, ionized filaments, and beacons shine under AgX.
+fn hdr_phenom(c: vec3f) -> vec3f {
+  let lin = pow(max(c, vec3f(0.0)), vec3f(1.65));
+  let peak = max(lin.r, max(lin.g, lin.b));
+  if (peak <= 8.0) {
+    return lin;
+  }
+  let rolled_peak = 8.0 + 14.0 * ((peak - 8.0) / ((peak - 8.0) + 14.0));
+  return lin * (rolled_peak / peak);
 }
 
 fn sample_lut(p: vec3f, salt: f32) -> vec4f {
@@ -363,7 +371,7 @@ fn render_nebula(ro: vec3f, rd: vec3f, frag_xy: vec2f, opacity: f32) -> vec4f {
   }
 
   let alpha = min(clamp(1.0 - transmit + core_glow * 0.35, 0.0, 1.0), mix(0.76, 1.0, exterior_t));
-  return vec4f(tonemap_phenom(accum), alpha);
+  return vec4f(hdr_phenom(accum), alpha);
 }
 
 // Evaluate one equatorial crossing of the black-hole accretion disc at `hit_p`.
@@ -536,12 +544,12 @@ fn render_black_hole(ro: vec3f, rd: vec3f) -> vec4f {
   }
   accum = accum + jet_accum;
 
-  let final_rgb = tonemap_phenom(accum);
+  let final_rgb = hdr_phenom(accum);
   if (captured) {
     // Anti-aliased event horizon capture rim so silhouette transitions smoothly into the photon ring.
     let rim_aa = smoothstep(r_s * 0.94, r_ph, min_r);
     let edge_ring = phenom.color_a.rgb * rim_aa * 0.22 * clamp(accretion_opacity, 0.2, 1.5);
-    return vec4f(tonemap_phenom(accum + edge_ring), 1.0);
+    return vec4f(hdr_phenom(accum + edge_ring), 1.0);
   }
   let alpha = clamp(max(1.0 - transmit, clamp(length(final_rgb) * 1.15, 0.0, 1.0)), 0.0, 1.0);
   return vec4f(final_rgb, alpha);
@@ -609,7 +617,7 @@ fn render_supernova(ro: vec3f, rd: vec3f, frag_xy: vec2f, opacity: f32) -> vec4f
   let pulsar = exp(-impact * impact * 45.0) * 1.65 + exp(-impact * 6.0) * 0.45 * smoothstep(0.40, 1.8, cam_dist);
   accum = accum + phenom.color_a.rgb * pulsar * transmit;
   let alpha = min(clamp(1.0 - transmit + pulsar * 0.7, 0.0, 1.0), mix(0.65, 1.0, exterior_t));
-  return vec4f(tonemap_phenom(accum), alpha);
+  return vec4f(hdr_phenom(accum), alpha);
 }
 
 fn render_rogue_star(ro: vec3f, rd: vec3f) -> vec4f {
@@ -633,7 +641,7 @@ fn render_rogue_star(ro: vec3f, rd: vec3f) -> vec4f {
     exp(-up_dot * 78.0) * exp(-right_dot * 2.4)
   ) * 0.26;
 
-  let halo_col = tonemap_phenom(phenom.color_a.rgb * (corona + spike)) * 0.85;
+  let halo_col = hdr_phenom(phenom.color_a.rgb * (corona + spike)) * 0.85;
   let halo_a = clamp((corona + spike) * 0.82, 0.0, 0.92);
 
   if (hit.x > 0.0 && hit.x <= hit.y) {
@@ -653,21 +661,20 @@ fn render_rogue_star(ro: vec3f, rd: vec3f) -> vec4f {
     let penumbra = smoothstep(0.70, 0.76, spot_field) * (1.0 - umbra);
     let faculae = smoothstep(0.62, 0.70, spot_field) * (1.0 - penumbra) * (1.0 - umbra);
 
-    // Quadratic Eddington limb darkening + rich spectral core-to-limb tint (never clips pure white).
+    // Quadratic Eddington limb darkening + rich spectral core-to-limb tint in linear HDR.
     let one_minus_mu = 1.0 - mu;
     let limb_dark = 1.0 - 0.52 * one_minus_mu - 0.22 * one_minus_mu * one_minus_mu;
     let intensity = limb_dark * (0.68 + 0.52 * smoothstep(0.26, 0.84, granules))
       * (1.0 - 0.78 * umbra - 0.42 * penumbra) + 0.22 * faculae * (1.0 - mu * 0.4);
 
-    let star_tint = phenom.color_a.rgb;
-    let is_hot = clamp((star_tint.b - star_tint.r) * 3.0 + 0.4, 0.0, 1.0);
+    let star_tint = pow(max(phenom.color_a.rgb, vec3f(0.0)), vec3f(1.85));
+    let is_hot = clamp((phenom.color_a.b - phenom.color_a.r) * 3.0 + 0.4, 0.0, 1.0);
     let core_tint = mix(star_tint * vec3f(1.06, 1.02, 0.94), mix(star_tint, vec3f(0.96, 0.98, 1.0), 0.58), is_hot);
     let limb_tint = star_tint * mix(vec3f(1.05, 0.54, 0.20), vec3f(0.60, 0.78, 1.12), is_hot);
     var col = mix(limb_tint, core_tint, smoothstep(0.03, 0.65, mu)) * intensity * (1.95 + 0.25 * lum);
-    col = mix(col, limb_tint * 0.20, umbra * 0.88);
+    col = mix(col, limb_tint * 0.16, umbra * 0.88);
 
-    // Filmic shoulder preserves photosphere granulation without flat #FFFFFF clipping.
-    let surface = clamp(col / (vec3f(0.26) + col * 0.92), vec3f(0.0), vec3f(0.98));
+    let surface = hdr_phenom(col * 0.95);
     let disc_aa = smoothstep(0.38, 0.365, impact);
     let blended_rgb = mix(halo_col, surface, disc_aa);
     let blended_a = mix(halo_a, 1.0, disc_aa);
@@ -720,40 +727,43 @@ fn render_rogue_planet(ro: vec3f, rd: vec3f) -> vec4f {
     let spin_lon = atan2(n_rot.z, n_rot.x) + time * 0.04;
     let q = vec3f(cos(spin_lon) * length(n_rot.xz), n_rot.y, sin(spin_lon) * length(n_rot.xz));
     let bands = 0.5 + 0.5 * sin(n_rot.y * 14.0 + fbm3(q * 3.8, salt) * 3.5);
-    let albedo = mix(phenom.color_a.rgb, phenom.color_b.rgb, bands);
+    let albedo = pow(max(mix(phenom.color_a.rgb, phenom.color_b.rgb, bands), vec3f(0.0)), vec3f(1.85));
 
-    // Dim interstellar starlight + cool rim scattering + subtle deep-crust geothermal rifts.
+    // Dim interstellar starlight + cool rim scattering + deep-crust geothermal rifts (linear HDR).
     let starlight_dir = normalize(vec3f(0.55, 0.42, 0.72));
     let ndotl = max(0.0, dot(n, starlight_dir));
-    let ambient = 0.14;
+    let ambient = 0.035;
     let mu = max(0.0, dot(n, -rd));
     let fresnel = pow(1.0 - mu, 3.2);
     let rift = smoothstep(0.66, 0.84, fbm3(q * 6.2, salt + 13.7)) * thermal * (1.0 - ndotl * 0.6);
+    let rim_col = pow(max(mix(phenom.color_b.rgb, vec3f(0.55, 0.72, 1.0), 0.5), vec3f(0.0)), vec3f(1.85));
+    let rift_col = pow(max(phenom.color_c.rgb, vec3f(0.0)), vec3f(1.65));
 
-    planet_col = albedo * (ambient + ndotl * 0.72) + mix(phenom.color_b.rgb, vec3f(0.55, 0.72, 1.0), 0.5) * fresnel * 0.28 + phenom.color_c.rgb * rift * 0.85;
+    planet_col = albedo * (ambient + ndotl * 0.78) + rim_col * fresnel * 0.22 + rift_col * rift * 1.45;
     planet_alpha = 1.0;
   }
 
   if (ring_alpha > 0.0 && (!has_planet || (ring_t > 0.0 && ring_t < sphere_hit.x))) {
     let behind = planet_col * planet_alpha * (1.0 - ring_alpha);
-    return vec4f(ring_col * ring_alpha + behind, max(ring_alpha, planet_alpha));
+    return vec4f(pow(max(ring_col, vec3f(0.0)), vec3f(1.85)) * ring_alpha + behind, max(ring_alpha, planet_alpha));
   }
   if (has_planet) {
     return vec4f(planet_col, 1.0);
   }
-  return vec4f(ring_col * ring_alpha, ring_alpha);
+  return vec4f(pow(max(ring_col, vec3f(0.0)), vec3f(1.85)) * ring_alpha, ring_alpha);
 }
 
 fn render_megastructure(ro: vec3f, rd: vec3f) -> vec4f {
   let subkind = i32(round(phenom.camera_up_subkind.w));
   let time = phenom.params_a.x;
-  let metal = phenom.color_a.rgb;
-  let glow = phenom.color_b.rgb;
+  let metal = pow(max(phenom.color_a.rgb, vec3f(0.0)), vec3f(1.85));
+  let glow = pow(max(phenom.color_b.rgb, vec3f(0.0)), vec3f(1.65));
+  let star_core_col = pow(max(phenom.color_c.rgb, vec3f(0.0)), vec3f(1.65));
 
   // Host star for Dyson / Ringworld variants (0, 1, 2)
   let star_hit = intersect_sphere(ro, rd, 0.24);
   let impact = length(ro - rd * dot(ro, rd));
-  let star_glow = exp(-max(0.0, impact - 0.22) * 5.2) * 0.55;
+  let star_glow = exp(-max(0.0, impact - 0.22) * 5.2) * 0.72;
 
   if (subkind == 1) {
     // Dyson Sphere with cutaway revealing the central star
@@ -767,15 +777,15 @@ fn render_megastructure(ro: vec3f, rd: vec3f) -> vec4f {
         let lat = abs(sin(n.y * 16.0));
         let lon = abs(sin(atan2(n.z, n.x) * 12.0));
         let seam = smoothstep(0.92, 0.99, max(lat, lon));
-        let shade = 0.25 + 0.75 * max(0.0, dot(n, normalize(vec3f(0.4, 0.6, 0.7))));
-        col = metal * shade + glow * seam * 1.15;
+        let shade = 0.18 + 0.82 * max(0.0, dot(n, normalize(vec3f(0.4, 0.6, 0.7))));
+        col = metal * shade + glow * seam * 1.55;
         return vec4f(col, 1.0);
       }
     }
     if (star_hit.x > 0.0 && star_hit.x <= star_hit.y) {
-      return vec4f(phenom.color_c.rgb * 1.35, 1.0);
+      return vec4f(star_core_col * 2.4, 1.0);
     }
-    return vec4f(phenom.color_c.rgb * star_glow, clamp(star_glow, 0.0, 1.0));
+    return vec4f(star_core_col * star_glow, clamp(star_glow, 0.0, 1.0));
   }
 
   if (subkind == 2) {
@@ -792,7 +802,7 @@ fn render_megastructure(ro: vec3f, rd: vec3f) -> vec4f {
         if (r > 0.88 && r < 1.12) {
           let theta = atan2(p.z, p.x) + time * 0.12;
           let segment = smoothstep(0.82, 0.98, abs(sin(theta * 12.0)));
-          ring_col = mix(metal * 0.8, glow * 1.2, 0.55) + glow * segment * 0.4;
+          ring_col = mix(metal * 0.8, glow * 1.35, 0.55) + glow * segment * 0.65;
           ring_alpha = 0.98;
         }
       }
@@ -801,9 +811,9 @@ fn render_megastructure(ro: vec3f, rd: vec3f) -> vec4f {
       return vec4f(ring_col, ring_alpha);
     }
     if (star_hit.x > 0.0 && star_hit.x <= star_hit.y) {
-      return vec4f(phenom.color_c.rgb * 1.35, 1.0);
+      return vec4f(star_core_col * 2.4, 1.0);
     }
-    let total = ring_col + phenom.color_c.rgb * star_glow;
+    let total = ring_col + star_core_col * star_glow;
     return vec4f(total, max(ring_alpha, clamp(star_glow, 0.0, 1.0)));
   }
 
@@ -821,7 +831,7 @@ fn render_megastructure(ro: vec3f, rd: vec3f) -> vec4f {
         let pylon = pow(abs(cos(angle * 2.0)), 18.0) * smoothstep(0.68, 0.85, r) * smoothstep(1.08, 0.9, r);
         let swirl = fbm(p.xy * 4.5 + vec2f(cos(angle - time * 0.6), sin(angle - time * 0.6)), phenom.params_a.y);
         let portal = smoothstep(0.82, 0.65, r) * (0.45 + 0.75 * swirl);
-        let rgb = metal * (ring * 1.2 + pylon * 1.4) + glow * (ring * 0.8 + portal * 1.3);
+        let rgb = metal * (ring * 1.1 + pylon * 1.3) + glow * (ring * 1.1 + portal * 1.65);
         let alpha = clamp(ring + pylon + portal, 0.0, 1.0);
         return vec4f(rgb, alpha);
       }
@@ -842,7 +852,7 @@ fn render_megastructure(ro: vec3f, rd: vec3f) -> vec4f {
         let arc_gap = smoothstep(0.15, 0.45, sin(angle * 3.0 + 0.7));
         let truss = exp(-pow((r - 0.78) / 0.08, 2.0)) * arc_gap;
         let beacon = pow(max(0.0, sin(angle * 6.0)), 24.0) * (0.5 + 0.5 * sin(time * 3.2)) * truss;
-        let rgb = metal * truss * 0.9 + glow * beacon * 2.2;
+        let rgb = metal * truss * 0.85 + glow * beacon * 2.8;
         return vec4f(rgb, clamp(truss, 0.0, 1.0));
       }
     }
@@ -865,15 +875,15 @@ fn render_megastructure(ro: vec3f, rd: vec3f) -> vec4f {
         let ring_hit = exp(-pow((r - shell_r) / 0.035, 2.0));
         let angle = atan2(p.z, p.x) + time * (0.18 - f32(band) * 0.05);
         let node = smoothstep(0.55, 0.92, sin(angle * 18.0)) * ring_hit;
-        swarm = swarm + mix(metal, glow, 0.65) * node * 1.1;
+        swarm = swarm + mix(metal, glow, 0.65) * node * 1.25;
         swarm_a = max(swarm_a, node * 0.9);
       }
     }
   }
   if (star_hit.x > 0.0 && star_hit.x <= star_hit.y) {
-    return vec4f(phenom.color_c.rgb * 1.35 + swarm * 0.4, 1.0);
+    return vec4f(star_core_col * 2.4 + swarm * 0.45, 1.0);
   }
-  let total = phenom.color_c.rgb * star_glow + swarm;
+  let total = star_core_col * star_glow + swarm;
   return vec4f(total, clamp(max(star_glow, swarm_a), 0.0, 1.0));
 }
 
