@@ -3025,6 +3025,8 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
 
     const onPointerMove = (event: PointerEvent): void => {
       pointerOverCanvas = true;
+      pendingHoverClientX = event.clientX;
+      pendingHoverClientY = event.clientY;
       if (event.buttons !== 0) {
         // A drag is a camera gesture, not a query. Leaving a label pinned mid-orbit is noise.
         if (pickRafId !== 0) {
@@ -3034,15 +3036,15 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
         hud.setFieldLabel(null);
         return;
       }
-      pendingHoverClientX = event.clientX;
-      pendingHoverClientY = event.clientY;
       if (pickRafId === 0) {
         pickRafId = requestAnimationFrame(runHoverPick);
       }
     };
 
-    const onWheel = (): void => {
+    const onWheel = (event: WheelEvent): void => {
       if (!pointerOverCanvas) return;
+      pendingHoverClientX = event.clientX;
+      pendingHoverClientY = event.clientY;
       if (pickRafId === 0) {
         pickRafId = requestAnimationFrame(runHoverPick);
       }

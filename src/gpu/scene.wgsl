@@ -1656,10 +1656,6 @@ struct CometOut {
   @location(6) bound_info: vec4f,
 };
 
-fn comet_ign(frag_xy: vec2f) -> f32 {
-  return fract(52.9829189 * fract(dot(frag_xy, vec2f(0.06711056, 0.00583715))));
-}
-
 fn comet_intersect_sphere(ro: vec3f, rd: vec3f, center: vec3f, r: f32) -> vec2f {
   let oc = ro - center;
   let b = dot(oc, rd);

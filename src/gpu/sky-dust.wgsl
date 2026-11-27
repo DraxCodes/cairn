@@ -167,20 +167,6 @@ fn sample_gal_cloud_field(
   return GalCloudSample(r, disk_h, arm_wave, dust_mask, dust_sigma, n_macro, n_cloud);
 }
 
-fn eval_gal_dust_sigma(
-  p_gal: vec3f,
-  p: SkyParams,
-  lut: texture_3d<f32>,
-  samp: sampler,
-) -> f32 {
-  let r = length(p_gal.xz);
-  let disk_h = clamp(p.gal_normal.w, 0.035, 0.16);
-  if (r > GAL_VOL_R_MAX || abs(p_gal.y) > max(disk_h * 2.4, GAL_VOL_H_MAX)) {
-    return 0.0;
-  }
-  return sample_gal_cloud_field(p_gal, p, lut, samp, 0.0).dust_sigma;
-}
-
 fn eval_milky_way_volume(
   rd_world: vec3f,
   frag_xy: vec2f,

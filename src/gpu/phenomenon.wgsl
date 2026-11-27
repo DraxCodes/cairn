@@ -36,7 +36,7 @@ fn vs_phenomenon(@builtin(vertex_index) vertex_index: u32) -> PhenomOut {
     vec2f(-1.0, 1.0), vec2f(1.0, -1.0), vec2f(1.0, 1.0),
   );
   let kind = i32(round(phenom.camera_right_kind.w));
-  let r_bound = select(1.75, 2.85, kind == 1);
+  let r_bound = select(1.75, 3.45, kind == 1);
   let r = phenom.camera_pos_radius.w;
   let right = phenom.camera_right_kind.xyz;
   let up = phenom.camera_up_subkind.xyz;
@@ -81,8 +81,8 @@ fn rotate_tilt_x(p: vec3f, angle: f32) -> vec3f {
   return vec3f(p.x, p.y * c - p.z * s, p.y * s + p.z * c);
 }
 
-fn ign(frag_xy: vec2f) -> f32 {
-  return fract(52.9829189 * fract(dot(frag_xy, vec2f(0.06711056, 0.00583715))));
+fn phenom_hash21(p: vec2f) -> f32 {
+  return fract(sin(dot(p, vec2f(12.9898, 78.233))) * 43758.5453);
 }
 
 // Map phenomenon radiance into calibrated linear HDR with a high soft ceiling above f16 spike risk
@@ -271,16 +271,19 @@ fn render_nebula(ro: vec3f, rd: vec3f, frag_xy: vec2f, opacity: f32) -> vec4f {
   let t_start = max(0.0, hit.x);
   let t_end = hit.y;
   let cam_dist = length(ro);
-  let is_immersed = cam_dist < 1.75;
+  let exterior_t = smoothstep(0.20, 2.35, cam_dist);
+  let interior_w = 1.0 - exterior_t;
+  let steps_near = i32(round(mix(14.0, 22.0, smoothstep(1.15, 2.35, cam_dist))));
   let steps = select(
-    select(select(22, 16, cam_dist > 4.5), 10, cam_dist > 8.5 || opacity < 0.32),
-    14,
-    is_immersed,
+    select(steps_near, 16, cam_dist > 4.5),
+    10,
+    cam_dist > 8.5 || opacity < 0.32,
   );
-  let high_detail = !is_immersed && cam_dist <= 5.0 && opacity >= 0.38;
-  let hi_w = select(0.0, smoothstep(5.0, 2.2, cam_dist), high_detail);
+  let hi_w = smoothstep(1.30, 2.35, cam_dist)
+    * smoothstep(5.2, 2.5, cam_dist)
+    * smoothstep(0.28, 0.48, opacity);
   let dt = (t_end - t_start) / f32(steps);
-  let jitter = 0.5 + (ign(frag_xy) - 0.5) * 0.35;
+  let jitter = 0.5 + (phenom_hash21(frag_xy) - 0.5) * 0.16;
 
   let subkind = i32(round(phenom.camera_up_subkind.w));
   let time = phenom.params_a.x;
@@ -294,8 +297,6 @@ fn render_nebula(ro: vec3f, rd: vec3f, frag_xy: vec2f, opacity: f32) -> vec4f {
   // Gradually thin nebular emission & dust when entering deep inside (`cam_dist < 2.35 R`) so
   // flying through the interior reveals translucent glowing curtains & Trapezium stars instead
   // of an opaque white/pastel washout wall.
-  let exterior_t = smoothstep(0.20, 2.35, cam_dist);
-  let interior_w = 1.0 - exterior_t;
   let interior_density = mix(0.50, 1.0, exterior_t);
   let interior_dust = mix(0.55, 1.0, exterior_t);
   let near_edge = mix(0.20, 0.36, exterior_t);
@@ -325,10 +326,12 @@ fn render_nebula(ro: vec3f, rd: vec3f, frag_xy: vec2f, opacity: f32) -> vec4f {
         col_t < 0.5,
       );
 
-      // Single directional ionizing-light scatter + photoevaporative rim edge highlight
-      var shadow_t = 0.48 + 0.42 * s.wall;
+      // Single directional ionizing-light scatter + photoevaporative rim edge highlight (smooth across hi_w)
+      let base_shadow = 0.48 + 0.42 * s.wall;
+      var shadow_t = base_shadow;
       var rim_boost = 0.0;
-      if (high_detail && exterior_t > 0.25 && (s.emit > 0.03 || s.dust > 0.05)) {
+      let shadow_w = hi_w * smoothstep(0.25, 0.65, exterior_t);
+      if (shadow_w > 0.02 && (s.emit > 0.03 || s.dust > 0.05)) {
         let light_dir = select(
           select(vec3f(0.0, 1.0, 0.0), -p / max(r, 1e-4), r > 0.05),
           normalize(vec3f(0.14, 0.96, 0.22)),
@@ -337,8 +340,10 @@ fn render_nebula(ro: vec3f, rd: vec3f, frag_xy: vec2f, opacity: f32) -> vec4f {
         let lp = p + light_dir * 0.16;
         let sl_lut = sample_lut(lp * (noise_scale * 0.28), salt + 11.7);
         let sl_den = (sl_lut.r * 0.55 + sl_lut.g * 0.45) * smoothstep(1.62, 0.35, length(lp));
-        shadow_t = exp(-(sl_den * (0.55 * gas_density + 1.45 * dust_density)));
-        rim_boost = clamp((s.emit + s.dust * 0.45 - sl_den * (gas_density + dust_density * 0.45)) * 1.45, 0.0, 0.90);
+        let dir_shadow = exp(-(sl_den * (0.55 * gas_density + 1.45 * dust_density)));
+        let dir_rim = clamp((s.emit + s.dust * 0.45 - sl_den * (gas_density + dust_density * 0.45)) * 1.45, 0.0, 0.90);
+        shadow_t = mix(base_shadow, dir_shadow, shadow_w);
+        rim_boost = dir_rim * shadow_w;
       }
 
       // Dust absorbs emitted gas strongly (`exp(-s.dust)`), carving crisp dark structural lanes.
@@ -405,10 +410,11 @@ fn sample_accretion_crossing(
   let lut = sample_lut(swirl_p * 1.45, salt + 3.1);
   let lut_fine = sample_lut(swirl_p * 3.1 + vec3f(0.23, 0.41, 0.17), salt + 17.9);
 
-  let concentric = 0.42 + 0.58 * sin(rad * 28.0 + lut.r * 5.2 - time * 1.15);
+  let view_grazing = smoothstep(0.03, 0.24, abs(ray_dir.y));
+  let concentric = mix(0.72, 0.42 + 0.58 * sin(rad * 26.0 + lut.r * 5.2 - time * 1.15), view_grazing);
   var spiral_fil = smoothstep(0.24, 0.82, mix(lut.b, lut.r, 0.38) * 0.65 + lut_fine.b * 0.35);
   spiral_fil = pow(spiral_fil, 1.25);
-  var radial_env = smoothstep(r_in, r_in + 0.11, rad) * smoothstep(r_out, r_out * 0.42, rad);
+  var radial_env = smoothstep(r_in, r_in + 0.11, rad) * smoothstep(r_out, r_out * 0.48, rad);
 
   if (subkind == 2) {
     // Sgr A*: dimmer, more turbulent patchy magnetized plasma torus
@@ -494,7 +500,11 @@ fn render_black_hole(ro: vec3f, rd: vec3f) -> vec4f {
       min_v = v;
     }
 
-    let ds = select(clamp(r * 0.068, 0.015, 0.11), clamp(r * 0.14, 0.08, 0.34), r > 1.25);
+    let ds = mix(
+      clamp(r * 0.068, 0.016, 0.11),
+      clamp(r * 0.14, 0.09, 0.32),
+      smoothstep(1.05, 1.65, r),
+    );
     let h = cross(p, v);
     let h2 = dot(h, h);
     let accel = -1.5 * r_s * h2 / pow(max(r, 0.1), 5.0);
@@ -559,64 +569,101 @@ fn render_supernova(ro: vec3f, rd: vec3f, frag_xy: vec2f, opacity: f32) -> vec4f
   if (opacity < 0.012) {
     return vec4f(0.0);
   }
-  let hit = intersect_sphere(ro, rd, 1.65);
+  let hit = intersect_sphere(ro, rd, 1.68);
   if (hit.y < 0.0 || hit.x > hit.y) {
     return vec4f(0.0);
   }
   let t_start = max(0.0, hit.x);
   let t_end = hit.y;
   let cam_dist = length(ro);
-  let steps = select(24, 10, cam_dist > 4.5 || opacity < 0.30);
+  let steps = select(24, 14, cam_dist > 5.0 || opacity < 0.30);
   let dt = (t_end - t_start) / f32(steps);
-  let jitter = ign(frag_xy);
   let time = phenom.params_a.x;
   let salt = phenom.params_a.y;
+  let jitter = 0.5 + (phenom_hash21(frag_xy) - 0.5) * 0.16;
   let phase = clamp(phenom.params_a.z, 0.1, 0.95);
-  let shell_r = 0.56 + phase * 0.62;
+  let shell_r = 0.58 + phase * 0.56;
   let exterior_t = smoothstep(0.25, 2.35, cam_dist);
-  let interior_density = mix(0.24, 1.0, exterior_t);
+  let interior_density = mix(0.32, 1.0, exterior_t);
+
+  let yaw = salt * 1.17;
+  let cy = cos(yaw);
+  let sy = sin(yaw);
+  let aniso = vec3f(0.90, 1.18, 1.04);
+  let flow = vec3f(time * 0.018, 0.0, -time * 0.014);
 
   var accum = vec3f(0.0);
   var transmit = 1.0;
 
   for (var i = 0; i < steps; i = i + 1) {
     let t = t_start + (f32(i) + jitter) * dt;
-    let near_fade = smoothstep(0.06, 0.55, t);
+    let near_fade = smoothstep(0.04, 0.42, t);
     if (near_fade <= 0.002) {
       continue;
     }
     let p = ro + rd * t;
     let r = length(p);
-    let lut = sample_lut(p * 0.95 + vec3f(time * 0.025), salt);
-    let lut_hi = sample_lut(p * 2.1 - vec3f(time * 0.015), salt + 19.4);
-    let r_warped = r + (lut.r - 0.5) * 0.42 + (lut_hi.b - 0.5) * 0.22;
-    let shell_dist = abs(r_warped - shell_r);
-    let inner_shock = abs(r_warped - shell_r * 0.62);
-    let shell_env = exp(-(shell_dist * shell_dist) / 0.08) + exp(-(inner_shock * inner_shock) / 0.05) * 0.55;
+    let p_rot = vec3f(p.x * cy - p.z * sy, p.y, p.x * sy + p.z * cy);
+    let p_aniso = p_rot * aniso;
+
+    let warp_lut = sample_lut(p_rot * 0.72 + flow, salt);
+    let p_w = p_rot + (warp_lut.rgb - vec3f(0.5)) * 0.58;
+    let lut = sample_lut(p_w * 1.15, salt + 7.3);
+    let lut_hi = sample_lut(p_w * 2.65 - vec3f(time * 0.012), salt + 23.9);
+
+    // Strong asymmetric shock-front buckling + angular rupture so remnant breaks into hollow Veil/Crab arcs.
+    let blowout = max(0.0, p_rot.x) * 0.28 - max(0.0, -p_rot.y) * 0.16;
+    let r_shock = length(p_aniso) + (warp_lut.r - 0.5) * 0.56 + (lut.b - 0.5) * 0.30 - blowout;
+    let rupture = smoothstep(0.28, 0.72, warp_lut.g * 0.65 + lut.g * 0.35);
+    let d_outer = (r_shock - shell_r) / 0.085;
+    let d_inner = (r_shock - shell_r * 0.70) / 0.10;
+    let outer_shock = exp(-(d_outer * d_outer)) * (0.20 + 0.80 * rupture);
+    let inner_web = exp(-(d_inner * d_inner)) * 0.38 * rupture;
+    let shell_env = outer_shock + inner_web;
     if (shell_env < 0.008) {
       continue;
     }
 
-    let tendril = pow(smoothstep(0.24, 0.86, lut.b * 0.58 + lut_hi.b * 0.42), 1.65);
-    let billow = smoothstep(0.42, 0.82, lut.g);
-    let density = shell_env * (tendril * 0.92 + billow * 0.16) * interior_density * near_fade * smoothstep(1.62, 1.25, r);
+    let cavity_mask = smoothstep(shell_r * 0.44, shell_r * 0.68, r_shock);
+    let sheet_a = 1.0 - abs(2.0 * lut.r - 1.0);
+    let sheet_b = 1.0 - abs(2.0 * lut_hi.r - 1.0);
+    let lace = pow(smoothstep(0.58, 0.94, sheet_a * 0.52 + lut_hi.b * 0.48), 2.8);
+    let fine_strand = pow(smoothstep(0.68, 0.96, sheet_b * lut.b * 1.35), 2.4);
+    let tendril = lace * 0.85 + fine_strand * 1.15;
+    let knot = pow(smoothstep(0.76, 0.96, fine_strand), 1.8);
+    let mist = smoothstep(0.56, 0.88, lut.g) * 0.025;
+    let density = (outer_shock * (tendril + mist) + inner_web * tendril * 0.85)
+      * cavity_mask * interior_density * near_fade * smoothstep(1.64, 1.24, r);
 
-    if (density > 0.005) {
-      let col = mix(phenom.color_a.rgb, phenom.color_b.rgb, clamp(r / 1.28, 0.0, 1.0));
-      let a = 1.0 - exp(-density * dt * 1.45);
-      accum = accum + transmit * col * a * (0.65 + 0.85 * tendril);
-      transmit = transmit * exp(-density * dt * 0.95);
-      if (transmit < 0.02) {
+    if (density > 0.004) {
+      let shock_t = clamp((r_shock - shell_r * 0.50) / max(0.30, shell_r * 0.60), 0.0, 1.0);
+      let inner_o3 = mix(phenom.color_a.rgb, vec3f(0.12, 0.72, 0.98), 0.75);
+      let outer_ha = mix(phenom.color_b.rgb, vec3f(1.0, 0.30, 0.08), 0.45);
+      var col = mix(inner_o3, outer_ha, smoothstep(0.18, 0.86, shock_t));
+      col = mix(col, vec3f(1.0, 0.88, 0.65), knot * 0.42);
+
+      let a = 1.0 - exp(-density * dt * 1.05);
+      accum = accum + transmit * col * a * (0.45 + 0.72 * tendril);
+      transmit = transmit * exp(-density * dt * 0.48);
+      if (transmit < 0.05) {
         break;
       }
     }
   }
 
   let t_core = max(0.0, -dot(ro, rd));
-  let impact = length(ro + rd * t_core);
-  let pulsar = exp(-impact * impact * 45.0) * 1.65 + exp(-impact * 6.0) * 0.45 * smoothstep(0.40, 1.8, cam_dist);
-  accum = accum + phenom.color_a.rgb * pulsar * transmit;
-  let alpha = min(clamp(1.0 - transmit + pulsar * 0.7, 0.0, 1.0), mix(0.65, 1.0, exterior_t));
+  let p_core = ro + rd * t_core;
+  let impact = length(p_core);
+  let pulsar_star = exp(-impact * impact * 620.0) * 1.85;
+  let pwn_halo = exp(-impact * 18.0) * 0.30 * smoothstep(0.35, 1.6, cam_dist);
+  let pc_rot = rotate_tilt_x(p_core, 0.45 + 0.35 * sin(salt));
+  let jet_w = 0.018 + abs(pc_rot.y) * 0.08;
+  let pwn_jet = exp(-dot(pc_rot.xz, pc_rot.xz) / (jet_w * jet_w))
+    * smoothstep(0.03, 0.14, abs(pc_rot.y))
+    * exp(-abs(pc_rot.y) * 4.5) * 0.45 * smoothstep(0.40, 1.8, cam_dist);
+  let pwn_col = mix(phenom.color_a.rgb, vec3f(0.55, 0.86, 1.0), 0.60);
+  accum = accum + (vec3f(1.0, 0.98, 0.95) * pulsar_star + pwn_col * (pwn_halo + pwn_jet)) * transmit;
+  let alpha = min(clamp(1.0 - transmit + pulsar_star * 0.45 + pwn_halo * 0.65, 0.0, 1.0), mix(0.72, 1.0, exterior_t));
   return vec4f(hdr_phenom(accum), alpha);
 }
 
@@ -664,14 +711,14 @@ fn render_rogue_star(ro: vec3f, rd: vec3f) -> vec4f {
     // Quadratic Eddington limb darkening + rich spectral core-to-limb tint in linear HDR.
     let one_minus_mu = 1.0 - mu;
     let limb_dark = 1.0 - 0.52 * one_minus_mu - 0.22 * one_minus_mu * one_minus_mu;
-    let intensity = limb_dark * (0.68 + 0.52 * smoothstep(0.26, 0.84, granules))
+    let intensity = limb_dark * (0.58 + 0.64 * smoothstep(0.24, 0.84, granules))
       * (1.0 - 0.78 * umbra - 0.42 * penumbra) + 0.22 * faculae * (1.0 - mu * 0.4);
 
     let star_tint = pow(max(phenom.color_a.rgb, vec3f(0.0)), vec3f(1.85));
     let is_hot = clamp((phenom.color_a.b - phenom.color_a.r) * 3.0 + 0.4, 0.0, 1.0);
     let core_tint = mix(star_tint * vec3f(1.06, 1.02, 0.94), mix(star_tint, vec3f(0.96, 0.98, 1.0), 0.58), is_hot);
     let limb_tint = star_tint * mix(vec3f(1.05, 0.54, 0.20), vec3f(0.60, 0.78, 1.12), is_hot);
-    var col = mix(limb_tint, core_tint, smoothstep(0.03, 0.65, mu)) * intensity * (1.95 + 0.25 * lum);
+    var col = mix(limb_tint, core_tint, smoothstep(0.03, 0.65, mu)) * intensity * (1.72 + 0.22 * lum);
     col = mix(col, limb_tint * 0.16, umbra * 0.88);
 
     let surface = hdr_phenom(col * 0.95);
@@ -726,20 +773,28 @@ fn render_rogue_planet(ro: vec3f, rd: vec3f) -> vec4f {
     let n_rot = rotate_tilt_x(n, axial_tilt);
     let spin_lon = atan2(n_rot.z, n_rot.x) + time * 0.04;
     let q = vec3f(cos(spin_lon) * length(n_rot.xz), n_rot.y, sin(spin_lon) * length(n_rot.xz));
-    let bands = 0.5 + 0.5 * sin(n_rot.y * 14.0 + fbm3(q * 3.8, salt) * 3.5);
+    let q_band = vec3f(q.x * 0.55, q.y * 2.6, q.z * 0.55);
+    let lut1 = sample_lut(q_band * 1.4, salt);
+    let lut2 = sample_lut(q_band * 3.4 + vec3f(lut1.r - 0.5, (lut1.g - 0.5) * 0.3, lut1.b - 0.5) * 0.28, salt + 17.3);
+    let lat_warp = n_rot.y + (lut1.r - 0.5) * 0.055 + (lut2.g - 0.5) * 0.022;
+    let primary_bands = 0.5 + 0.5 * sin(lat_warp * 15.0 + 0.8 * cos(lat_warp * 7.0));
+    let fine_shear = 0.5 + 0.5 * sin(lat_warp * 34.0 + (lut2.a - 0.5) * 1.8);
+    let bands = clamp(primary_bands * 0.72 + fine_shear * 0.18 + lut2.b * 0.10, 0.0, 1.0);
     let albedo = pow(max(mix(phenom.color_a.rgb, phenom.color_b.rgb, bands), vec3f(0.0)), vec3f(1.85));
 
-    // Dim interstellar starlight + cool rim scattering + deep-crust geothermal rifts (linear HDR).
-    let starlight_dir = normalize(vec3f(0.55, 0.42, 0.72));
-    let ndotl = max(0.0, dot(n, starlight_dir));
-    let ambient = 0.035;
-    let mu = max(0.0, dot(n, -rd));
-    let fresnel = pow(1.0 - mu, 3.2);
-    let rift = smoothstep(0.66, 0.84, fbm3(q * 6.2, salt + 13.7)) * thermal * (1.0 - ndotl * 0.6);
-    let rim_col = pow(max(mix(phenom.color_b.rgb, vec3f(0.55, 0.72, 1.0), 0.5), vec3f(0.0)), vec3f(1.85));
+    // Crisp interstellar starlight terminator + atmospheric Fresnel rim + night-side deep thermal glow.
+    let starlight_dir = normalize(vec3f(0.68, 0.36, 0.64));
+    let raw_ndl = dot(n, starlight_dir);
+    let ndotl = smoothstep(-0.08, 0.88, raw_ndl);
+    let ambient = 0.022;
+    let mu = clamp(dot(n, -rd), 0.0, 1.0);
+    let fresnel = pow(1.0 - mu, 4.2);
+    let night_mask = smoothstep(0.18, -0.18, raw_ndl);
+    let rift = pow(smoothstep(0.74, 0.93, lut2.b), 2.5) * thermal * night_mask;
+    let rim_col = pow(max(mix(phenom.color_b.rgb, vec3f(0.48, 0.72, 1.0), 0.58), vec3f(0.0)), vec3f(1.85));
     let rift_col = pow(max(phenom.color_c.rgb, vec3f(0.0)), vec3f(1.65));
 
-    planet_col = albedo * (ambient + ndotl * 0.78) + rim_col * fresnel * 0.22 + rift_col * rift * 1.45;
+    planet_col = albedo * (ambient + ndotl * 0.92) + rim_col * fresnel * (0.10 + 0.28 * ndotl) + rift_col * rift * 0.55;
     planet_alpha = 1.0;
   }
 
@@ -753,117 +808,279 @@ fn render_rogue_planet(ro: vec3f, rd: vec3f) -> vec4f {
   return vec4f(pow(max(ring_col, vec3f(0.0)), vec3f(1.85)) * ring_alpha, ring_alpha);
 }
 
+fn mega_host_star(p: vec3f, rd: vec3f, star_core_col: vec3f, salt: f32, time: f32) -> vec3f {
+  let n = normalize(p);
+  let mu = max(0.0, dot(n, -rd));
+  let gran = sample_lut(n * 1.85 + vec3f(0.0, time * 0.014, 0.0), salt).g;
+  let limb = 0.34 + 0.66 * pow(mu, 0.55);
+  return star_core_col * (0.76 + 0.44 * gran) * limb * 1.85;
+}
+
+fn mega_pbr_metal(
+  n: vec3f,
+  rd: vec3f,
+  base_metal: vec3f,
+  glow: vec3f,
+  seam: f32,
+  emissive_boost: f32,
+) -> vec3f {
+  let key_dir = normalize(vec3f(0.58, 0.68, 0.45));
+  let fill_dir = normalize(vec3f(-0.55, -0.25, 0.80));
+  let view_dir = -rd;
+  let ndl_key = max(0.0, dot(n, key_dir));
+  let ndl_fill = max(0.0, dot(n, fill_dir));
+  let hv = key_dir + view_dir;
+  let half_v = select(vec3f(0.0, 1.0, 0.0), normalize(hv), dot(hv, hv) > 1e-6);
+  let spec = pow(max(0.0, dot(n, half_v)), 52.0);
+  let mu = clamp(dot(n, view_dir), 0.0, 1.0);
+  let fresnel = pow(1.0 - mu, 3.2);
+  let lit = base_metal * (0.14 + 0.86 * ndl_key + 0.24 * ndl_fill)
+    + mix(base_metal, vec3f(0.95, 0.98, 1.0), 0.55) * (spec * 0.78 + fresnel * 0.42);
+  return lit + glow * (seam * emissive_boost);
+}
+
+fn derelict_sdf(p: vec3f) -> f32 {
+  let r = length(p.xz);
+  let ang = select(0.0, atan2(p.z, p.x), r > 1e-5);
+
+  // Outer fractured orbital ring (r = 0.94, 2 asymmetric structural breaks keeping ~75% intact)
+  let d_outer_box = max(abs(r - 0.94) - 0.115, abs(p.y) - 0.055);
+  let d_gap_a = (0.28 - abs(atan2(sin(ang - 0.9), cos(ang - 0.9)))) * r;
+  let d_gap_b = (0.36 - abs(atan2(sin(ang + 1.7), cos(ang + 1.7)))) * r;
+  let d_outer = max(d_outer_box, max(d_gap_a, d_gap_b));
+
+  // Inner concentric collector ring (r = 0.56, 1 fracture break)
+  let d_inner_box = max(abs(r - 0.56) - 0.068, abs(p.y) - 0.042);
+  let d_gap_in = (0.42 - abs(atan2(sin(ang + 0.5), cos(ang + 0.5)))) * r;
+  let d_inner = max(d_inner_box, d_gap_in);
+
+  // 6 radial girder spokes connecting hub to outer ring (with 1 broken spoke)
+  let sector = 1.04719755;
+  let a_fold = ang - sector * round(ang / sector);
+  let d_spoke_ang = abs(a_fold) * r - 0.036;
+  let d_spoke_rad = max(0.24 - r, r - 0.92);
+  let d_spoke_y = abs(p.y) - 0.030;
+  let broken_spoke = (0.45 - abs(atan2(sin(ang - 1.047), cos(ang - 1.047)))) * r;
+  let d_spokes = max(max(d_spoke_ang, d_spoke_rad), max(d_spoke_y, broken_spoke));
+
+  // Central fractured power core + equatorial collar
+  let d_hub = min(length(p) - 0.24, max(abs(r - 0.26) - 0.04, abs(p.y) - 0.065));
+
+  return min(min(d_outer, d_inner), min(d_spokes, d_hub));
+}
+
+fn derelict_normal(p: vec3f) -> vec3f {
+  let e = 0.004;
+  let k0 = vec3f(1.0, -1.0, -1.0);
+  let k1 = vec3f(-1.0, -1.0, 1.0);
+  let k2 = vec3f(-1.0, 1.0, -1.0);
+  let k3 = vec3f(1.0, 1.0, 1.0);
+  let g =
+    k0 * derelict_sdf(p + k0 * e) +
+    k1 * derelict_sdf(p + k1 * e) +
+    k2 * derelict_sdf(p + k2 * e) +
+    k3 * derelict_sdf(p + k3 * e);
+  return select(vec3f(0.0, 1.0, 0.0), normalize(g), dot(g, g) > 1e-10);
+}
+
 fn render_megastructure(ro: vec3f, rd: vec3f) -> vec4f {
   let subkind = i32(round(phenom.camera_up_subkind.w));
   let time = phenom.params_a.x;
-  let metal = pow(max(phenom.color_a.rgb, vec3f(0.0)), vec3f(1.85));
+  let salt = phenom.params_a.y;
+  let raw_metal = pow(max(phenom.color_a.rgb, vec3f(0.0)), vec3f(1.85));
+  let metal = mix(raw_metal, vec3f(0.32, 0.37, 0.44), 0.36);
   let glow = pow(max(phenom.color_b.rgb, vec3f(0.0)), vec3f(1.65));
   let star_core_col = pow(max(phenom.color_c.rgb, vec3f(0.0)), vec3f(1.65));
 
   // Host star for Dyson / Ringworld variants (0, 1, 2)
   let star_hit = intersect_sphere(ro, rd, 0.24);
   let impact = length(ro - rd * dot(ro, rd));
-  let star_glow = exp(-max(0.0, impact - 0.22) * 5.2) * 0.72;
+  let star_glow = exp(-max(0.0, impact - 0.22) * 5.2) * 0.68;
 
   if (subkind == 1) {
-    // Dyson Sphere with cutaway revealing the central star
+    // Dyson Sphere with anti-aliased bevel cutaway revealing warm-lit inner shell & central star
     let shell_hit = intersect_sphere(ro, rd, 0.88);
-    var col = vec3f(0.0);
+    var star_rgb = star_core_col * star_glow;
+    var star_a = clamp(star_glow, 0.0, 1.0);
+    if (star_hit.x > 0.0 && star_hit.x <= star_hit.y) {
+      star_rgb = mega_host_star(ro + rd * star_hit.x, rd, star_core_col, salt, time);
+      star_a = 1.0;
+    }
+
+    // Inner shell backing seen through cutaway
+    var back_rgb = star_rgb;
+    var back_a = star_a;
+    if (shell_hit.y > 0.0 && (star_hit.x < 0.0 || shell_hit.y < star_hit.x)) {
+      let pb = ro + rd * shell_hit.y;
+      let nb = -normalize(pb);
+      let lat_b = abs(sin(nb.y * 16.0));
+      let lon_b = abs(sin(atan2(nb.z, nb.x) * 12.0));
+      let seam_b = smoothstep(0.92, 0.99, max(lat_b, lon_b));
+      let inner_col = metal * 0.22 + star_core_col * 0.28 + glow * seam_b * 1.15;
+      back_rgb = inner_col + star_rgb * 0.35;
+      back_a = 1.0;
+    }
+
     if (shell_hit.x > 0.0 && shell_hit.x <= shell_hit.y) {
       let p = ro + rd * shell_hit.x;
-      let cutaway = p.z > 0.32 && p.y > -0.25;
-      if (!cutaway) {
+      let cut_in = min(p.z - 0.30, p.y + 0.24);
+      let shell_mask = smoothstep(0.015, -0.015, cut_in);
+      if (shell_mask > 0.002) {
         let n = normalize(p);
         let lat = abs(sin(n.y * 16.0));
         let lon = abs(sin(atan2(n.z, n.x) * 12.0));
         let seam = smoothstep(0.92, 0.99, max(lat, lon));
-        let shade = 0.18 + 0.82 * max(0.0, dot(n, normalize(vec3f(0.4, 0.6, 0.7))));
-        col = metal * shade + glow * seam * 1.55;
-        return vec4f(col, 1.0);
+        let cut_bevel = smoothstep(0.035, 0.0, abs(cut_in));
+        let front_col = mega_pbr_metal(n, rd, metal, glow, seam + cut_bevel * 0.85, 1.45);
+        return vec4f(mix(back_rgb, front_col, shell_mask), mix(back_a, 1.0, shell_mask));
       }
     }
-    if (star_hit.x > 0.0 && star_hit.x <= star_hit.y) {
-      return vec4f(star_core_col * 2.4, 1.0);
-    }
-    return vec4f(star_core_col * star_glow, clamp(star_glow, 0.0, 1.0));
+    return vec4f(back_rgb, back_a);
   }
 
   if (subkind == 2) {
-    // Niven Ringworld tilted around host star
-    let ro_t = rotate_tilt_x(ro, 0.42);
-    let rd_t = normalize(rotate_tilt_x(rd, 0.42));
-    var ring_col = vec3f(0.0);
-    var ring_alpha = 0.0;
-    if (abs(rd_t.y) > 1e-4) {
-      let tp = -ro_t.y / rd_t.y;
-      if (tp > 0.0) {
-        let p = ro_t + rd_t * tp;
-        let r = length(p.xz);
-        if (r > 0.88 && r < 1.12) {
-          let theta = atan2(p.z, p.x) + time * 0.12;
-          let segment = smoothstep(0.82, 0.98, abs(sin(theta * 12.0)));
-          ring_col = mix(metal * 0.8, glow * 1.35, 0.55) + glow * segment * 0.65;
-          ring_alpha = 0.98;
+    // Niven Ringworld tilted around host star with 3D cylindrical band height & inner biosphere
+    let ro_t = rotate_tilt_x(ro, -0.44);
+    let rd_t = normalize(rotate_tilt_x(rd, -0.44));
+    let ring_r = 0.96;
+    let ring_hh = 0.095;
+    let a = dot(rd_t.xz, rd_t.xz);
+    let b = dot(ro_t.xz, rd_t.xz);
+    let c = dot(ro_t.xz, ro_t.xz) - ring_r * ring_r;
+    let disc = b * b - a * c;
+
+    var t_cyl = 1e9;
+    var hit_front = false;
+    var cyl_p = vec3f(0.0);
+    var cyl_inner = false;
+    if (disc >= 0.0 && a > 1e-6) {
+      let sq = sqrt(disc);
+      let t0 = (-b - sq) / a;
+      let t1 = (-b + sq) / a;
+      if (t0 > 0.0) {
+        let p0 = ro_t + rd_t * t0;
+        if (abs(p0.y) < ring_hh) {
+          t_cyl = t0;
+          cyl_p = p0;
+          hit_front = true;
+          cyl_inner = dot(normalize(vec3f(p0.x, 0.0, p0.z)), rd_t) > 0.0;
+        }
+      }
+      if (!hit_front && t1 > 0.0) {
+        let p1 = ro_t + rd_t * t1;
+        if (abs(p1.y) < ring_hh) {
+          t_cyl = t1;
+          cyl_p = p1;
+          hit_front = true;
+          cyl_inner = true;
         }
       }
     }
-    if (ring_alpha > 0.0 && (star_hit.x < 0.0 || (-ro_t.y / rd_t.y) < star_hit.x)) {
-      return vec4f(ring_col, ring_alpha);
+
+    var star_rgb = star_core_col * star_glow;
+    var star_a = clamp(star_glow, 0.0, 1.0);
+    let has_star = star_hit.x > 0.0 && star_hit.x <= star_hit.y;
+    if (has_star) {
+      star_rgb = mega_host_star(ro + rd * star_hit.x, rd, star_core_col, salt, time);
+      star_a = 1.0;
     }
-    if (star_hit.x > 0.0 && star_hit.x <= star_hit.y) {
-      return vec4f(star_core_col * 2.4, 1.0);
+
+    if (hit_front && (!has_star || t_cyl < star_hit.x)) {
+      let theta = atan2(cyl_p.z, cyl_p.x) + time * 0.08;
+      let radial_n = normalize(vec3f(cyl_p.x, 0.0, cyl_p.z));
+      let n = select(radial_n, -radial_n, cyl_inner);
+      let rim_wall = smoothstep(0.068, 0.095, abs(cyl_p.y));
+      let seg = smoothstep(0.84, 0.98, abs(sin(theta * 14.0)));
+      var col = vec3f(0.0);
+      if (cyl_inner) {
+        let bio = mix(vec3f(0.14, 0.36, 0.56), vec3f(0.28, 0.52, 0.24), smoothstep(-0.04, 0.04, sin(theta * 6.0 + cyl_p.y * 22.0)));
+        col = mix(bio * 0.85, metal * 0.9, rim_wall) + glow * seg * 0.95;
+      } else {
+        col = mega_pbr_metal(n, rd_t, metal, glow, seg + rim_wall * 0.5, 1.1);
+      }
+      return vec4f(col + star_core_col * star_glow * 0.2, 1.0);
     }
-    let total = ring_col + star_core_col * star_glow;
-    return vec4f(total, max(ring_alpha, clamp(star_glow, 0.0, 1.0)));
+    return vec4f(star_rgb, star_a);
   }
 
   if (subkind == 3) {
-    // Wormhole / Warp Gate
-    let ro_t = rotate_tilt_x(ro, 0.28);
-    let rd_t = normalize(rotate_tilt_x(rd, 0.28));
+    // Wormhole / Warp Gate: sunlit 3D metallic torus + 4 pylons + shimmering HDR vortex portal
+    let ro_t = rotate_tilt_x(ro, -0.35);
+    let rd_t = normalize(rotate_tilt_x(rd, -0.35));
+    var portal_col = vec3f(0.0);
+    var portal_a = 0.0;
     if (abs(rd_t.z) > 1e-4) {
       let tp = -ro_t.z / rd_t.z;
       if (tp > 0.0) {
         let p = ro_t + rd_t * tp;
         let r = length(p.xy);
-        let ring = exp(-pow((r - 0.86) / 0.06, 2.0));
         let angle = atan2(p.y, p.x);
-        let pylon = pow(abs(cos(angle * 2.0)), 18.0) * smoothstep(0.68, 0.85, r) * smoothstep(1.08, 0.9, r);
-        let swirl = fbm(p.xy * 4.5 + vec2f(cos(angle - time * 0.6), sin(angle - time * 0.6)), phenom.params_a.y);
-        let portal = smoothstep(0.82, 0.65, r) * (0.45 + 0.75 * swirl);
-        let rgb = metal * (ring * 1.1 + pylon * 1.3) + glow * (ring * 1.1 + portal * 1.65);
-        let alpha = clamp(ring + pylon + portal, 0.0, 1.0);
-        return vec4f(rgb, alpha);
+        let swirl = fbm(p.xy * 4.5 + vec2f(cos(angle - time * 0.6), sin(angle - time * 0.6)), salt);
+        let portal = smoothstep(0.82, 0.62, r) * (0.45 + 0.78 * swirl);
+        let d_ring = (r - 0.85) / 0.065;
+        let ring = exp(-(d_ring * d_ring));
+        let pylon = pow(abs(cos(angle * 2.0)), 14.0) * smoothstep(0.66, 0.84, r) * smoothstep(1.10, 0.88, r);
+        let frame_mask = clamp(ring + pylon, 0.0, 1.0);
+        let norm_est = normalize(vec3f(p.xy * 0.35, 0.92));
+        portal_col = mega_pbr_metal(norm_est, rd_t, metal, glow, ring * 0.8 + pylon * 0.6, 1.15) * frame_mask
+          + mix(glow, vec3f(0.45, 0.85, 1.0), 0.45) * portal * 1.45;
+        portal_a = clamp(frame_mask + portal, 0.0, 1.0);
       }
     }
-    return vec4f(0.0);
+    return vec4f(portal_col, portal_a);
   }
 
   if (subkind == 4) {
-    // Derelict Array: fractured orbital ring + pulsing beacons
-    let ro_t = rotate_tilt_x(ro, 0.55);
-    let rd_t = normalize(rotate_tilt_x(rd, 0.55));
-    if (abs(rd_t.y) > 1e-4) {
-      let tp = -ro_t.y / rd_t.y;
-      if (tp > 0.0) {
-        let p = ro_t + rd_t * tp;
-        let r = length(p.xz);
-        let angle = atan2(p.z, p.x);
-        let arc_gap = smoothstep(0.15, 0.45, sin(angle * 3.0 + 0.7));
-        let truss = exp(-pow((r - 0.78) / 0.08, 2.0)) * arc_gap;
-        let beacon = pow(max(0.0, sin(angle * 6.0)), 24.0) * (0.5 + 0.5 * sin(time * 3.2)) * truss;
-        let rgb = metal * truss * 0.85 + glow * beacon * 2.8;
-        return vec4f(rgb, clamp(truss, 0.0, 1.0));
+    // Derelict Array: 3D raymarched fractured concentric ring superstructure + radial girders + core
+    let ro_t = rotate_tilt_x(ro, -0.46);
+    let rd_t = normalize(rotate_tilt_x(rd, -0.46));
+    let sph = intersect_sphere(ro_t, rd_t, 1.32);
+    let core_glow = exp(-impact * 7.5) * 0.38;
+
+    if (sph.y > 0.0 && sph.x <= sph.y) {
+      var t = max(0.0, sph.x);
+      let t_max = sph.y;
+      for (var step = 0; step < 44; step = step + 1) {
+        let p = ro_t + rd_t * t;
+        let d = derelict_sdf(p);
+        if (d < 0.0025) {
+          let n = derelict_normal(p);
+          let r = length(p.xz);
+          let ang = atan2(p.z, p.x);
+          let panel = smoothstep(0.92, 0.995, max(abs(sin(r * 44.0)), abs(sin(ang * 20.0))));
+          let plate_var = 0.86 + 0.14 * sin(floor(r * 14.0) * 1.7 + floor((ang + 3.14159265) * 6.36619772) * 2.3);
+          let hull_metal = metal * plate_var * (1.0 - 0.52 * panel);
+          let deck_face = smoothstep(0.55, 0.90, abs(n.y));
+          let d_co = (r - 0.94) / 0.006;
+          let d_ci = (r - 0.56) / 0.005;
+          let d_be = (r - 0.94) / 0.018;
+          let conduit_r = (exp(-(d_co * d_co)) * 0.55 + exp(-(d_ci * d_ci)) * 0.45) * deck_face;
+          let beacon = pow(max(0.0, sin(ang * 6.0)), 64.0) * (0.55 + 0.45 * sin(time * 3.0))
+            * exp(-(d_be * d_be)) * deck_face;
+          let hub_core = smoothstep(0.27, 0.20, length(p)) * smoothstep(0.015, 0.0, abs(p.y));
+          let seam = conduit_r * 0.75 + beacon * 2.8 + hub_core * 1.65;
+          let shade = mega_pbr_metal(n, rd_t, hull_metal, glow, seam, 1.35);
+          return vec4f(shade + glow * core_glow * 0.35, 1.0);
+        }
+        t = t + max(d * 0.72, 0.008);
+        if (t > t_max) {
+          break;
+        }
       }
     }
-    return vec4f(0.0);
+    return vec4f(glow * core_glow, clamp(core_glow * 1.4, 0.0, 1.0));
   }
 
-  // Default subkind 0: Dyson Swarm (central star + orbital collector bands)
-  var swarm = vec3f(0.0);
-  var swarm_a = 0.0;
+  // Default subkind 0: Dyson Swarm (limb-darkened granulated host star + depth-sorted sunlit collector belts)
+  var front_col = vec3f(0.0);
+  var front_a = 0.0;
+  var back_col = vec3f(0.0);
+  var back_a = 0.0;
+  let has_star = star_hit.x > 0.0 && star_hit.x <= star_hit.y;
+  let t_star = select(1e9, star_hit.x, has_star);
+
   for (var band = 0; band < 3; band = band + 1) {
-    let tilt = 0.35 + f32(band) * 0.58;
+    let tilt = -0.35 - f32(band) * 0.52;
     let ro_t = rotate_tilt_x(ro, tilt);
     let rd_t = normalize(rotate_tilt_x(rd, tilt));
     if (abs(rd_t.y) > 1e-4) {
@@ -872,19 +1089,35 @@ fn render_megastructure(ro: vec3f, rd: vec3f) -> vec4f {
         let p = ro_t + rd_t * tp;
         let r = length(p.xz);
         let shell_r = 0.55 + f32(band) * 0.22;
-        let ring_hit = exp(-pow((r - shell_r) / 0.035, 2.0));
+        let d_sw = (r - shell_r) / 0.042;
+        let ring_hit = exp(-(d_sw * d_sw));
         let angle = atan2(p.z, p.x) + time * (0.18 - f32(band) * 0.05);
-        let node = smoothstep(0.55, 0.92, sin(angle * 18.0)) * ring_hit;
-        swarm = swarm + mix(metal, glow, 0.65) * node * 1.25;
-        swarm_a = max(swarm_a, node * 0.9);
+        let panel_w = smoothstep(0.42, 0.88, sin(angle * 16.0)) * ring_hit;
+        let beacon_w = pow(max(0.0, sin(angle * 16.0)), 14.0) * ring_hit;
+        let norm_b = rotate_tilt_x(vec3f(0.0, 1.0, 0.0), -tilt);
+        let node_col = mega_pbr_metal(norm_b, rd, metal, glow, beacon_w * 0.85, 1.4);
+        if (tp < t_star) {
+          front_col = front_col + node_col * panel_w;
+          front_a = max(front_a, panel_w * 0.92);
+        } else {
+          back_col = back_col + node_col * panel_w;
+          back_a = max(back_a, panel_w * 0.92);
+        }
       }
     }
   }
-  if (star_hit.x > 0.0 && star_hit.x <= star_hit.y) {
-    return vec4f(star_core_col * 2.4 + swarm * 0.45, 1.0);
+
+  var star_rgb = star_core_col * star_glow;
+  var star_a = clamp(star_glow, 0.0, 1.0);
+  if (has_star) {
+    star_rgb = mega_host_star(ro + rd * star_hit.x, rd, star_core_col, salt, time);
+    star_a = 1.0;
   }
-  let total = star_core_col * star_glow + swarm;
-  return vec4f(total, clamp(max(star_glow, swarm_a), 0.0, 1.0));
+
+  let behind_star = mix(back_col, star_rgb, star_a) + back_col * (1.0 - star_a) * 0.35;
+  let total_rgb = mix(behind_star, front_col, front_a) + front_col * 0.25;
+  let total_a = clamp(max(front_a, max(star_a, back_a)), 0.0, 1.0);
+  return vec4f(total_rgb, total_a);
 }
 
 @fragment
