@@ -550,11 +550,49 @@ fn fs_planet(in: PlanetOut) -> @location(0) vec4f {
   var mountain_mask = 0.0;
   var lunar_maria = 0.0;
   var coastal_factor = 0.45;
+  var pom_shadow = 1.0;
   var normal = base_geom_n;
 
   if (cube_slot >= 0) {
-    let baked_albedo_m = textureSampleGrad(planet_albedo_cube, planet_cube_sampler, dir, cube_slot, dir_ddx, dir_ddy);
-    let baked_normal_m = textureSampleGrad(planet_normal_cube, planet_cube_sampler, dir, cube_slot, dir_ddx, dir_ddy);
+    var pom_depth = 0.0060;
+    if (profile == 2) {
+      pom_depth = 0.0055;
+    } else if (profile == 3) {
+      pom_depth = 0.0075;
+    } else if (profile == 8) {
+      pom_depth = 0.0085;
+    } else if (profile == 9) {
+      pom_depth = 0.0060;
+    } else if (profile == 10) {
+      pom_depth = 0.0075;
+    } else if (profile == 12) {
+      pom_depth = 0.0065;
+    }
+    pom_depth = pom_depth * detail;
+
+    var dir_pom = dir;
+    if (detail > 0.25 && pom_depth > 1e-5) {
+      var prev_t = 0.0;
+      var hit_t = 1.0;
+      for (var s = 1; s <= 4; s = s + 1) {
+        let st = f32(s) * 0.25;
+        let q = normalize(dir - v_step * (pom_depth * st));
+        let h_s = textureSampleLevel(planet_normal_cube, planet_cube_sampler, q, cube_slot, 0.0).a;
+        if (h_s >= 1.0 - st) {
+          hit_t = st;
+          break;
+        }
+        prev_t = st;
+      }
+      let mid_t = 0.5 * (prev_t + hit_t);
+      let q_mid = normalize(dir - v_step * (pom_depth * mid_t));
+      let h_mid = textureSampleLevel(planet_normal_cube, planet_cube_sampler, q_mid, cube_slot, 0.0).a;
+      let final_t = select(hit_t, mid_t, h_mid >= 1.0 - mid_t);
+      dir_pom = normalize(dir - v_step * (pom_depth * final_t));
+    }
+
+    let baked_albedo_m = textureSampleGrad(planet_albedo_cube, planet_cube_sampler, dir_pom, cube_slot, dir_ddx, dir_ddy);
+    let baked_normal_m = textureSampleGrad(planet_normal_cube, planet_cube_sampler, dir_pom, cube_slot, dir_ddx, dir_ddy);
     albedo = baked_albedo_m.rgb;
     let baked_n = normalize(baked_normal_m.rgb * 2.0 - vec3f(1.0));
     let reg_term = select(1.0, smoothstep(-0.08, 0.35, ndl_geom), profile == 3 || profile == 8 || profile == 9);
@@ -562,9 +600,18 @@ fn fs_planet(in: PlanetOut) -> @location(0) vec4f {
     let ocean_weight = select(1.0, 0.05 + 0.95 * baked_albedo_m.a, profile == 2);
     normal = normalize(mix(base_geom_n, baked_n, detail * reg_term * ocean_weight));
 
+    if (detail > 0.25 && ndl_geom > -0.05 && ndl_geom < 0.72) {
+      let q_sun = normalize(dir_pom + sun_tan * (pom_depth * 0.65 * sun_len_scale));
+      let h_sun = textureSampleLevel(planet_normal_cube, planet_cube_sampler, q_sun, cube_slot, 0.0).a;
+      let occ = clamp((h_sun - baked_normal_m.a) * 3.8, 0.0, 1.0);
+      pom_shadow = 1.0 - occ * (0.48 * detail * smoothstep(-0.04, 0.28, ndl_geom) * select(1.0, baked_albedo_m.a, profile == 2));
+    }
+
     if (profile == 2) {
       land_mask = baked_albedo_m.a;
-      polar_ice_mask = baked_normal_m.a;
+      let cap_lut_r = sample_lut(dir_pom * 0.45 + vec3f(seed * 0.31, seed * 0.67, seed * 0.13)).r;
+      let cap_edge = 0.81 + 0.14 * (cap_lut_r - 0.5) - 0.04 * land_mask;
+      polar_ice_mask = smoothstep(cap_edge, cap_edge + 0.06, abs(dir_pom.y));
       mountain_mask = smoothstep(0.05, 0.22, length(baked_n - base_geom_n));
       coastal_factor = 0.45 + 0.55 * smoothstep(0.0, 0.85, 1.0 - abs(land_mask - 0.55) * 1.8);
       roughness = mix(0.24, 0.88, land_mask);
@@ -575,9 +622,18 @@ fn fs_planet(in: PlanetOut) -> @location(0) vec4f {
       lunar_maria = baked_albedo_m.a;
       roughness = 0.96;
     } else if (profile == 9) {
+      specular_str = 0.16 * smoothstep(0.45, 0.88, baked_normal_m.a) * detail;
       roughness = 0.58;
     } else if (profile == 10) {
-      emissive = vec3f(1.85, 0.48, 0.04) * baked_albedo_m.a * (0.45 + 0.65 * detail);
+      if (baked_albedo_m.a > 0.01) {
+        let ph_io = dual_phase_planet(anim_t * 0.22);
+        let vent_a = sample_lut(dir_pom * 4.2 + vec3f(ph_io.x * 0.38, ph_io.x * 0.22, seed)).r;
+        let vent_b = sample_lut(dir_pom * 4.2 + vec3f(ph_io.y * 0.38, ph_io.y * 0.22, seed) + vec3f(0.31)).r;
+        let magma_wave = sin(fract(anim_t * 0.16 + baked_normal_m.a * 2.5 + vent_a) * 6.2831853);
+        let pulse = clamp(0.45 + 0.95 * mix(vent_a, vent_b, ph_io.z) + 0.38 * magma_wave, 0.25, 1.85);
+        let heat_col = mix(vec3f(1.65, 0.34, 0.02), vec3f(2.90, 1.15, 0.20), clamp((pulse - 0.65) * 1.15, 0.0, 1.0));
+        emissive = heat_col * baked_albedo_m.a * pulse * (0.45 + 0.65 * detail);
+      }
       roughness = 0.88;
     } else if (profile == 12) {
       roughness = 0.84;
@@ -986,7 +1042,7 @@ fn fs_planet(in: PlanetOut) -> @location(0) vec4f {
   let lin_albedo = pow(max(albedo, vec3f(0.0)), vec3f(2.0));
   let lin_emissive = pow(max(emissive, vec3f(0.0)), vec3f(1.5)) * 2.2;
   let ambient = select(0.0045, 0.014, profile >= 4 && profile <= 7) + 0.020 * small_world * small_world;
-  let surface_shadow = mix(1.0, cloud_shadow, smoothstep(0.0, 0.4, ndl_geom));
+  let surface_shadow = mix(1.0, cloud_shadow, smoothstep(0.0, 0.4, ndl_geom)) * pom_shadow;
 
   let has_atmo = in.atmosphere > 0.02 && profile != 13 && profile != 14;
   let atmo_w = clamp(in.atmosphere, 0.0, 1.0);

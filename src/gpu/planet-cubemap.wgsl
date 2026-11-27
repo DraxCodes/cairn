@@ -255,7 +255,7 @@ fn cs_bake_planet_face(@builtin(global_invocation_id) gid: vec3u) {
     albedo = mix(albedo, ice_col, polar_ice_mask);
 
     aux_alpha = land_mask;
-    height_alpha = polar_ice_mask;
+    height_alpha = elev * land_mask;
     bump_strength = 0.04 + 0.95 * land_mask * (0.35 + 0.65 * mountain_mask) * (1.0 - polar_ice_mask * 0.7);
   } else if (profile == 3) {
     // Mars: oxidized iron-ochre highlands, dark basaltic maria/canyons, craters, and polar ice cap.
@@ -267,6 +267,7 @@ fn cs_bake_planet_face(@builtin(global_invocation_id) gid: vec3u) {
     let cap = smoothstep(0.87 + (lut_a.g - 0.5) * 0.08, 0.93, abs(dir.y));
     albedo = mix(albedo, vec3f(0.88, 0.86, 0.84), cap);
     aux_alpha = 0.94;
+    height_alpha = clamp(base_h * 0.65 + (crater_h * 0.5 + 0.5) * 0.35, 0.0, 1.0);
     bump_strength = 0.42;
   } else if (profile == 8) {
     // Cratered silicate (Luna, Mercury, Callisto, Ceres, Charon).
@@ -282,7 +283,7 @@ fn cs_bake_planet_face(@builtin(global_invocation_id) gid: vec3u) {
     color = color + vec3f(0.11, 0.11, 0.108) * (rim_bright + ejecta_rays * 0.78);
     albedo = color;
     aux_alpha = lunar_maria;
-    height_alpha = clamp(crater_h * 0.5 + 0.5, 0.0, 1.0);
+    height_alpha = clamp(base_h * 0.45 + (crater_h * 0.5 + 0.5) * 0.55, 0.0, 1.0);
     bump_strength = mix(0.38, 0.16, lunar_maria);
   } else if (profile == 9) {
     // Cryo lineae (Europa, Enceladus, Triton): bright frost + 3-tier crisscrossing tectonic double ridges.
@@ -297,6 +298,7 @@ fn cs_bake_planet_face(@builtin(global_invocation_id) gid: vec3u) {
     albedo = mix(frost, ridge_tint, clamp(crack, 0.0, 0.85));
     albedo = albedo * (0.88 + 0.22 * clamp(crater_h + 0.5, 0.0, 1.0));
     aux_alpha = 0.58;
+    height_alpha = clamp(base_h * 0.55 + clamp(crack, 0.0, 1.0) * 0.35 + (crater_h * 0.5 + 0.5) * 0.10, 0.0, 1.0);
     bump_strength = 0.46;
   } else if (profile == 10) {
     // Volcanic sulfur (Io): sulfur yellow, chartreuse, rust, SO2 frost, dark calderas & glowing vent mask.
@@ -311,6 +313,7 @@ fn cs_bake_planet_face(@builtin(global_invocation_id) gid: vec3u) {
     let lava_vents = clamp(smoothstep(0.81, 0.91, caldera_noise) * (0.45 + 0.55 * lut_hi.a), 0.0, 1.0);
     albedo = color;
     aux_alpha = lava_vents;
+    height_alpha = clamp(base_h * 0.72 * (1.0 - caldera * 0.78), 0.0, 1.0);
     bump_strength = 0.34;
   } else if (profile == 12) {
     // Pluto tholin: creamy-white Tombaugh nitrogen-ice basin + reddish-brown Cthulhu tholin plains.
@@ -322,6 +325,7 @@ fn cs_bake_planet_face(@builtin(global_invocation_id) gid: vec3u) {
     let poly_cells = 0.96 + 0.05 * smoothstep(0.3, 0.8, lut_ultra.b) * nitrogen_basin;
     albedo = mix(tholin, vec3f(0.86, 0.82, 0.76) * poly_cells, clamp(nitrogen_basin + frost_plains * 0.55, 0.0, 1.0));
     aux_alpha = 0.84;
+    height_alpha = clamp(base_h * 0.70 * (1.0 - nitrogen_basin * 0.48) + 0.18 * (1.0 - nitrogen_basin), 0.0, 1.0);
     bump_strength = 0.38;
   } else {
     albedo = base_color * (0.65 + 0.60 * base_h);
