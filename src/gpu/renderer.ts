@@ -1470,7 +1470,10 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
         v2Recipe?.morphology === 'elliptical',
       ).homeBodyOpacity;
     }
-    const key = `${viewCam.x},${viewCam.y},${viewCam.z},${width},${height},${viewCam.yaw},${viewCam.pitch},${homeBodyOpacity.toFixed(3)},${options.seed},${origin.levels.join('.')}`;
+    const camKeyX = homeBodyOpacity > 0.005 ? viewCam.x : Math.round(viewCam.x / 1e16);
+    const camKeyY = homeBodyOpacity > 0.005 ? viewCam.y : Math.round(viewCam.y / 1e16);
+    const camKeyZ = homeBodyOpacity > 0.005 ? viewCam.z : Math.round(viewCam.z / 1e16);
+    const key = `${camKeyX},${camKeyY},${camKeyZ},${width},${height},${viewCam.yaw},${viewCam.pitch},${homeBodyOpacity.toFixed(3)},${options.seed},${origin.levels.join('.')}`;
     if (key !== lastV2BodyKey || !lastV2Bodies) {
       frameV2BodiesRepacked = true;
       const scaleM = system ? displayScaleM(system) : options.phenomenon ? options.phenomenon.radiusM : 1e15;

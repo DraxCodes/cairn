@@ -64,7 +64,7 @@ fn vs_body(
   let radius_units = max(abs(arm_col.a), 1e-6);
   let outside_t = select(1.0, 0.0, is_home);
 
-  let uv = corner * 1.60;
+  var uv = corner * 1.60;
   var world = vec3f(0.0);
   var edge_on = 0.0;
   var p0_g = vec3f(uv.x, 0.0, uv.y);
@@ -86,6 +86,7 @@ fn vs_body(
     let d_over_R = max(c_len / radius_units, 1e-4);
     let view_dir = select(vec3f(0.0, 0.0, 1.0), -center_kind.xyz / max(c_len, 1e-6), c_len > 1e-6);
     edge_on = 1.0 - abs(dot(view_dir, n_hat));
+    uv = vec2f(d_over_R, 0.0);
 
     if (d_over_R < 2.2) {
       // Very close / interior view: full-viewport front quad to prevent clipping or corner cutoffs.
@@ -96,7 +97,8 @@ fn vs_body(
       let rel_c = world - center_kind.xyz;
       p0_g = vec3f(dot(rel_c, u_hat), dot(rel_c, n_hat), dot(rel_c, v_hat)) / radius_units;
       let dir_w = world / max(fwd_dist, 1e-6);
-      ray_g = vec4f(dot(dir_w, u_hat), dot(dir_w, n_hat), dot(dir_w, v_hat), d_over_R);
+      let plane_dist_R = fwd_dist / radius_units;
+      ray_g = vec4f(dot(dir_w, u_hat), dot(dir_w, n_hat), dot(dir_w, v_hat), plane_dist_R);
     } else {
       // Shifted camera-facing bounding quad: subtract `center` analytically via O(1) offset `q_off / R`
       // so there is zero float32 cancellation even for galaxies at 100+ Mpc.
@@ -263,14 +265,17 @@ fn eval_spiral_frame(
 fn fs_body(in: BodyOut) -> @location(0) vec4f {
   let kind = i32(round(in.meta_a.x));
   // Compute screen-space derivatives in uniform control flow before any discard or branch.
+  let ray_len = max(length(in.ray_g.xyz), 1e-6);
+  let rd_g = in.ray_g.xyz / ray_len;
+  let eye_dist_R = ray_len * in.ray_g.w;
+  let true_d_over_R = max(in.uv.x, 1e-4);
   let px_uv = length(fwidth(in.uv));
-  let px_3d = length(fwidth(in.p0_g.xy));
+  let px_3d = length(fwidth(rd_g)) * true_d_over_R;
   let px_scale = select(px_3d, px_uv, kind >= 6);
   let far_blend = smoothstep(0.035, 0.095, px_scale);
   let is_far = px_scale > 0.095;
 
-  let rd_g = normalize(in.ray_g.xyz);
-  let d_over_R = in.ray_g.w;
+  let d_over_R = eye_dist_R;
   let arms = max(1.0, in.meta_a.y);
   let pitch = in.meta_a.z;
   let brightness = in.meta_a.w;
@@ -560,7 +565,10 @@ fn fs_body(in: BodyOut) -> @location(0) vec4f {
 @fragment
 fn fs_dust(in: BodyOut) -> @location(0) vec4f {
   // Screen-space derivative MUST run in uniform control flow before any discard.
-  let px_scale = length(fwidth(in.p0_g.xy));
+  let ray_len = max(length(in.ray_g.xyz), 1e-6);
+  let rd_g = in.ray_g.xyz / ray_len;
+  let eye_dist_R = ray_len * in.ray_g.w;
+  let px_scale = length(fwidth(rd_g)) * max(in.uv.x, 1e-4);
   let far_blend = smoothstep(0.035, 0.095, px_scale);
   let kind = i32(round(in.meta_a.x));
   if (far_blend >= 0.99 || (kind != 0 && kind != 1 && kind != 3)) {
@@ -574,7 +582,7 @@ fn fs_dust(in: BodyOut) -> @location(0) vec4f {
   }
 
   let disc_h = mix(0.036, 0.058, clamp(max(0.08, in.shape_a.y), 0.0, 0.5));
-  let slab = intersect_galaxy_slab(in.p0_g, normalize(in.ray_g.xyz), in.ray_g.w, disc_h);
+  let slab = intersect_galaxy_slab(in.p0_g, rd_g, eye_dist_R, disc_h);
   if (slab.hit < 0.5) {
     discard;
   }

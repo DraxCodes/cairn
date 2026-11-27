@@ -138,7 +138,7 @@ fn fs(@builtin(position) frag: vec4f) -> @location(0) vec4f {
   let band_intensity = clamp(params.cam_forward.w, 0.0, 1.0);
   if (band_intensity > 0.001) {
     let vol = eval_milky_way_volume(rd, frag.xy, params, noise_lut, noise_sampler);
-    let hdr_mw = pow(max(vol.radiance, vec3f(0.0)), vec3f(1.95)) * 0.78;
+    let hdr_mw = pow(max(vol.radiance, vec3f(0.0)), vec3f(1.78)) * 1.08;
     color = mix(color, color * vol.trans + hdr_mw, band_intensity);
   }
 

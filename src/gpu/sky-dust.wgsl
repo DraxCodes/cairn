@@ -47,7 +47,7 @@ struct GalCloudSample {
 };
 
 const GAL_VOL_R_MAX: f32 = 1.44;
-const GAL_VOL_H_MAX: f32 = 0.24;
+const GAL_VOL_H_MAX: f32 = 0.48;
 const DUST_ABSORB: vec3f = vec3f(0.92, 1.00, 1.12);
 
 fn to_gal_dir(v: vec3f, p: SkyParams) -> vec3f {
@@ -138,10 +138,10 @@ fn sample_gal_cloud_field(
   }
 
   let warp_y = (n_macro.r - 0.5) * 0.052 + (n_cloud.r - 0.5) * 0.020;
-  let eff_dust_h = max(disk_h * 0.32, step_dt * 0.55);
+  let eff_dust_h = max(disk_h * 0.44, step_dt * 1.05);
   let y_dust = (p_gal.y - warp_y) / eff_dust_h;
-  let vert_dust = exp(-y_dust * y_dust) * ((disk_h * 0.32) / eff_dust_h);
-  let y_spur = (abs(p_gal.y - warp_y) - disk_h * 0.38) / max(disk_h * 0.25, step_dt * 0.45);
+  let vert_dust = exp(-y_dust * y_dust) * ((disk_h * 0.44) / eff_dust_h);
+  let y_spur = (abs(p_gal.y - warp_y) - disk_h * 0.40) / max(disk_h * 0.32, step_dt * 0.90);
   let spur_vert = exp(-y_spur * y_spur) * 0.24;
 
   // Bimodal cloud mask carves bold dark Great Rift complexes inside bright star-cloud banks.
@@ -160,8 +160,8 @@ fn sample_gal_cloud_field(
       * (vert_dust + spur_vert)
       * dust_mask
       * (0.65 + 0.70 * dust_arm)
-      * 14.5,
-    r <= GAL_VOL_R_MAX && abs(p_gal.y) <= disk_h * 2.1,
+      * 11.2,
+    r <= GAL_VOL_R_MAX && abs(p_gal.y) <= max(disk_h * 2.4, GAL_VOL_H_MAX),
   );
 
   return GalCloudSample(r, disk_h, arm_wave, dust_mask, dust_sigma, n_macro, n_cloud);
@@ -175,7 +175,7 @@ fn eval_gal_dust_sigma(
 ) -> f32 {
   let r = length(p_gal.xz);
   let disk_h = clamp(p.gal_normal.w, 0.035, 0.16);
-  if (r > GAL_VOL_R_MAX || abs(p_gal.y) > disk_h * 2.1) {
+  if (r > GAL_VOL_R_MAX || abs(p_gal.y) > max(disk_h * 2.4, GAL_VOL_H_MAX)) {
     return 0.0;
   }
   return sample_gal_cloud_field(p_gal, p, lut, samp, 0.0).dust_sigma;
@@ -198,14 +198,15 @@ fn eval_milky_way_volume(
     return MilkyWayVolumeSample(vec3f(0.0), vec3f(1.0));
   }
 
-  let steps: i32 = 16;
-  let jitter = 0.5 + (fract(52.9829189 * fract(dot(frag_xy, vec2f(0.06711056, 0.00583715)))) - 0.5) * 0.50;
+  let steps: i32 = select(22, 16, p.resolution.y > 1600.0);
+  let hash_j = fract(sin(dot(frag_xy, vec2f(12.9898, 78.233))) * 43758.5453);
+  let jitter = 0.5 + (hash_j - 0.5) * 0.14;
 
   let hii_den = clamp(p.gal_core_col.w, 0.0, 1.4);
   let bulge_factor = clamp(p.gal_arm_col.w, 0.25, 1.4);
-  let core_tint = mix(p.gal_core_col.rgb, vec3f(1.00, 0.94, 0.82), 0.45);
-  let arm_tint = mix(p.gal_arm_col.rgb, vec3f(0.62, 0.72, 1.00), 0.45);
-  let mid_tint = mix(arm_tint, vec3f(0.92, 0.68, 0.78), 0.50);
+  let core_tint = mix(p.gal_core_col.rgb, vec3f(1.00, 0.91, 0.74), 0.40);
+  let arm_tint = mix(p.gal_arm_col.rgb, vec3f(0.46, 0.65, 1.00), 0.48);
+  let mid_tint = mix(arm_tint, core_tint, 0.46);
 
   var trans = vec3f(1.0);
   var accum = vec3f(0.0);
@@ -231,7 +232,7 @@ fn eval_milky_way_volume(
     let cloud_base = c.n_macro.r * 0.50 + c.n_cloud.g * 0.32 + c.n_cloud.r * 0.18;
     let cloud_wisp = smoothstep(0.24, 0.82, cloud_base);
 
-    let bulge_pos = vec2f(c.r / 0.28, p_gal.y / (c.disk_h * 1.65));
+    let bulge_pos = vec2f(c.r / 0.30, p_gal.y / (c.disk_h * 1.95));
     let bulge = bulge_factor * exp(-dot(bulge_pos, bulge_pos) * 1.50);
 
     let disc_glow = rad_star * vert_star * (0.36 + 0.64 * cloud_wisp) * (0.55 + 0.65 * c.arm_wave);
@@ -239,9 +240,9 @@ fn eval_milky_way_volume(
     let star_col = mix(radial_band, core_tint, exp(-c.r * 2.85));
     let hii_mask = smoothstep(0.58, 0.86, cloud_base) * c.arm_wave * rad_star * vert_star * hii_den;
     let hii_col = vec3f(0.96, 0.30, 0.56) * hii_mask * 0.36;
-    let emis_rgb = (star_col * disc_glow * 1.45 + core_tint * bulge * 2.40 + hii_col)
+    let emis_rgb = (star_col * disc_glow * 1.82 + core_tint * bulge * 2.75 + hii_col)
       * emis_near
-      * (1.0 - 0.88 * smoothstep(0.05, 0.45, c.dust_mask));
+      * (1.0 - 0.72 * smoothstep(0.08, 0.50, c.dust_mask));
 
     let step_tau = c.dust_sigma * dust_near * dt * DUST_ABSORB;
     let step_trans = exp(-step_tau);
@@ -271,7 +272,7 @@ fn eval_milky_way_dust_trans(
 
   let ro = p.gal_cam_pos.xyz;
   let rd = normalize(to_gal_dir(rd_world, p));
-  let dust_h = clamp(p.gal_normal.w, 0.035, 0.16) * 2.1;
+  let dust_h = max(clamp(p.gal_normal.w, 0.035, 0.16) * 2.4, GAL_VOL_H_MAX);
   let bounds = intersect_gal_bounds(ro, rd, dust_h, GAL_VOL_R_MAX);
   let t_near = bounds.x;
   let t_far = min(bounds.y, max_dist_gal);
@@ -280,7 +281,7 @@ fn eval_milky_way_dust_trans(
     return vec3f(1.0);
   }
 
-  let steps: i32 = 4;
+  let steps: i32 = 6;
   var tau = 0.0;
   for (var i = 0; i < steps; i = i + 1) {
     let u = (f32(i) + 0.5) / f32(steps);
@@ -288,7 +289,7 @@ fn eval_milky_way_dust_trans(
     let dt = span * (0.42 + 1.16 * u) / f32(steps);
     let dust_near = smoothstep(0.008, 0.045, t);
     if (dust_near > 0.001) {
-      tau = tau + eval_gal_dust_sigma(ro + rd * t, p, lut, samp) * dt * dust_near;
+      tau = tau + sample_gal_cloud_field(ro + rd * t, p, lut, samp, dt).dust_sigma * dt * dust_near;
     }
   }
 

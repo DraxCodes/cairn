@@ -498,6 +498,16 @@ window.__ugb = {
   },
   /** Hover targets in device pixels, as the pointer hit test sees them. */
   get fieldHits() {
+    const v2Hits = renderer?.v2FieldHits() ?? [];
+    if (v2Hits.length > 0) {
+      return v2Hits.map((hit) => ({
+        address: formatAddress(hit.address),
+        x: hit.screenX,
+        y: hit.screenY,
+        radiusPx: hit.radiusPx,
+        name: hit.name,
+      }));
+    }
     return (
       renderer?.fieldHits().map((hit) => ({
         address: formatAddress(hit.address),
@@ -2928,6 +2938,7 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
     let pendingHoverClientX = 0;
     let pendingHoverClientY = 0;
     let pickRafId = 0;
+    let pointerOverCanvas = false;
 
     const runHoverPick = (): void => {
       pickRafId = 0;
@@ -3013,6 +3024,7 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
     };
 
     const onPointerMove = (event: PointerEvent): void => {
+      pointerOverCanvas = true;
       if (event.buttons !== 0) {
         // A drag is a camera gesture, not a query. Leaving a label pinned mid-orbit is noise.
         if (pickRafId !== 0) {
@@ -3024,6 +3036,13 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
       }
       pendingHoverClientX = event.clientX;
       pendingHoverClientY = event.clientY;
+      if (pickRafId === 0) {
+        pickRafId = requestAnimationFrame(runHoverPick);
+      }
+    };
+
+    const onWheel = (): void => {
+      if (!pointerOverCanvas) return;
       if (pickRafId === 0) {
         pickRafId = requestAnimationFrame(runHoverPick);
       }
@@ -3105,6 +3124,7 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
     };
 
     const onPointerLeave = (): void => {
+      pointerOverCanvas = false;
       clickTracking = false;
       clickWithCtrl = false;
       if (pickRafId !== 0) {
@@ -3119,6 +3139,7 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
     window.addEventListener('ugb:device-lost', onDeviceLost);
     window.addEventListener('popstate', onPopState);
     canvas.addEventListener('pointermove', onPointerMove);
+    canvas.addEventListener('wheel', onWheel, { passive: true });
     canvas.addEventListener('pointerdown', onPointerDown);
     canvas.addEventListener('pointerup', onPointerUp);
     canvas.addEventListener('pointerleave', onPointerLeave);
@@ -3142,6 +3163,7 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
         window.removeEventListener('ugb:device-lost', onDeviceLost);
         window.removeEventListener('popstate', onPopState);
         canvas.removeEventListener('pointermove', onPointerMove);
+        canvas.removeEventListener('wheel', onWheel);
         canvas.removeEventListener('pointerdown', onPointerDown);
         canvas.removeEventListener('pointerup', onPointerUp);
         canvas.removeEventListener('pointerleave', onPointerLeave);

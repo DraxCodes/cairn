@@ -238,6 +238,7 @@ fn fs_composite(@builtin(position) frag: vec4f) -> @location(0) vec4f {
   // lanes, alpha is 0 (pure additive over sky); in the dense luminous core once the field is
   // resolved, background infinity stars are occluded behind the bulge so they never poke clipped
   // 1 px pinpricks through it.
-  let core_alpha = smoothstep(0.08, 0.48, mapped_lum) * sprite;
+  let band_w = clamp(sky_params.cam_forward.w, 0.0, 1.0);
+  let core_alpha = smoothstep(0.08, 0.48, mapped_lum) * sprite * (1.0 - 0.82 * band_w);
   return vec4f(color, core_alpha);
 }

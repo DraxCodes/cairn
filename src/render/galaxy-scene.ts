@@ -915,11 +915,11 @@ export function galaxyTransitionWeights(
   axialNorm: number,
   isElliptical: boolean,
 ): { readonly homeBodyOpacity: number; readonly bandIntensity: number } {
-  const radialIn = 1 - smoothstep(0.82, 1.48, distNorm);
-  const heightIn = 1 - smoothstep(0.14, 0.42, axialNorm);
+  const radialIn = 1 - smoothstep(0.58, 1.88, distNorm);
+  const heightIn = 1 - smoothstep(0.10, 0.62, axialNorm);
   const interior = radialIn * heightIn;
-  const homeBodyOpacity = 1.05 * (1 - smoothstep(0.28, 0.94, interior));
-  const bandIntensity = smoothstep(0.0, 0.62, interior) * (isElliptical ? 0.4 : 1);
+  const homeBodyOpacity = 1.05 * (1 - smoothstep(0.16, 0.90, interior));
+  const bandIntensity = smoothstep(0.02, 0.68, interior) * (isElliptical ? 0.4 : 1);
   return { homeBodyOpacity, bandIntensity };
 }
 
