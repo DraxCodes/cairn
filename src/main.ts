@@ -2432,6 +2432,8 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
           activeFlight ? activeFlight.state.elapsedSimS : localFrozenElapsedSimS,
         ),
       getSpinTime: () => getVisualSpinTimeS(localState.t === null && !frozenRebaseSpin),
+      getStarActivityTime: () =>
+        localState.t !== null ? localState.t : getVisualSpinTimeS(!frozenRebaseSpin),
       galaxySpinEnabled: galaxySpinActive,
       galaxyStarFadeInS: starFadeInS,
       onReadyToPresent: () => {

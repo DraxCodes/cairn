@@ -7,7 +7,12 @@ import noise3dLutSource from './noise3d-lut.wgsl?raw';
 import tierMaskSource from './tier-mask.wgsl?raw';
 import noiseSource from './noise.wgsl?raw';
 import skyDustSource from './sky-dust.wgsl?raw';
+import starSurfaceSource from './star-surface.wgsl?raw';
+import starPromVolSource from './star-prominence-vol.wgsl?raw';
 import { getOrCreateAtmoLuts } from './atmosphere-lut';
+import { computeStarActivityTimeS } from './star-activity';
+import { createStarCubemapManager } from './star-cubemap';
+import { computeHalfResSize, createVolumetricPassManager } from './volumetric-pass';
 import {
   createPlanetCubemapManager,
   isCubemapBakeableProfile,
@@ -15,12 +20,6 @@ import {
   type PlanetBakeRequest,
   type PlanetMacroOverlayProvider,
 } from './planet-cubemap';
-import {
-  buildStarProminenceInstances,
-  createProminenceRibbonMesh,
-  MAX_STAR_PROMINENCES,
-  STAR_PROMINENCE_INSTANCE_FLOATS,
-} from './star-geometry';
 import { seedUnit } from '../lib/hash';
 import { renderPixelRatio } from '../lib/device';
 import {
@@ -205,6 +204,8 @@ export interface RendererOptions {
   getTime(): number;
   /** Wall-clock spin time (seconds) driving differential galactic rotation & phenomenon animation. */
   getSpinTime?(): number;
+  /** Deterministic simulation/activity time (seconds) driving Living Star active regions & eruptions. */
+  getStarActivityTime?(): number;
   /** When false (interior system / phenomenon scenes), lock stars to the co-moving frame instead of rotating them around the galactic centre. */
   galaxySpinEnabled?: boolean;
   /** Optional fade-in duration (seconds) for the 60k discrete star impostors on cross-galaxy arrival rebase. */
@@ -323,6 +324,10 @@ type Reload = {
   phenomenon?: (source: string) => Promise<void>;
   mask?: (source: string) => Promise<void>;
   postprocess?: (source: string) => Promise<void>;
+  starSurface?: (source: string) => Promise<void>;
+  starPromVol?: (source: string) => Promise<void>;
+  starCubemap?: (source: string) => Promise<void>;
+  volumetricPass?: (source: string) => Promise<void>;
 };
 
 let activeReload: Reload | null = null;
@@ -444,6 +449,8 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
   // ---- Shared 128³ 3D Noise LUT (sky Milky Way gas/dust + phenomena) --------
   const noiseLut = await getOrCreateNoise3dLut(device);
   const atmoLuts = await getOrCreateAtmoLuts(device);
+  const starCubemaps = await createStarCubemapManager(device);
+  const volumetricPass = await createVolumetricPassManager(device, SCENE_HDR_FORMAT);
   const planetCubemaps = await createPlanetCubemapManager(device, noiseLut, {
     macroOverlayProvider: options.macroOverlayProvider,
   });
@@ -524,17 +531,6 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     createMeshBuffers('comet nucleus', createCometNucleusMesh(3)),
   ] as const;
   const atmoMesh = createMeshBuffers('atmosphere shell', createIcosphere(4));
-  const starProminenceMesh = createMeshBuffers(
-    'star prominence ribbon',
-    createProminenceRibbonMesh(24),
-  );
-  const starProminenceInstanceBuffer = device.createBuffer({
-    label: 'star prominence instances',
-    size: MAX_STAR_PROMINENCES * STAR_PROMINENCE_INSTANCE_FLOATS * 4,
-    usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
-  });
-  let lastStarPromKey = '';
-  let starPromInstanceCount = 0;
 
   const instanceData = new Float32Array(MAX_BODIES * INSTANCE_FLOATS);
   const instanceBuffer = device.createBuffer({
@@ -624,16 +620,78 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
   let atmospherePipeline = await buildAtmospherePipeline(device, SCENE_HDR_FORMAT, sceneModule, scenePipelineLayout);
   let ringPipeline = await buildRingPipeline(device, SCENE_HDR_FORMAT, sceneModule, scenePipelineLayout);
   let starPipeline = await buildStarPipeline(device, SCENE_HDR_FORMAT, sceneModule, scenePipelineLayout);
-  let starCorePipeline = await buildStarCorePipeline(device, SCENE_HDR_FORMAT, sceneModule, scenePipelineLayout);
-  let starProminencePipeline = await buildStarProminencePipeline(
-    device,
-    SCENE_HDR_FORMAT,
-    sceneModule,
-    scenePipelineLayout,
-  );
   let orbitPipeline = await buildOrbitPipeline(device, SCENE_HDR_FORMAT, sceneModule, scenePipelineLayout);
   let beltPipeline = await buildBeltPipeline(device, SCENE_HDR_FORMAT, sceneModule, scenePipelineLayout);
   let cometPipeline = await buildCometPipeline(device, SCENE_HDR_FORMAT, sceneModule, scenePipelineLayout);
+
+  const starSurfaceModule = await compileModule(device, 'star-surface', starSurfaceSource);
+  const starSurfacePipelineLayout = device.createPipelineLayout({
+    bindGroupLayouts: [sceneLayout, phenomenonLutLayout, starCubemaps.bindGroupLayout],
+  });
+  let starSurfacePipeline = await buildStarSurfacePipeline(
+    device,
+    SCENE_HDR_FORMAT,
+    starSurfaceModule,
+    starSurfacePipelineLayout,
+  );
+  let starSpiculePipeline = await buildStarSpiculePipeline(
+    device,
+    SCENE_HDR_FORMAT,
+    starSurfaceModule,
+    starSurfacePipelineLayout,
+  );
+  let starRainPipeline = await buildStarRainPipeline(
+    device,
+    SCENE_HDR_FORMAT,
+    starSurfaceModule,
+    starSurfacePipelineLayout,
+  );
+
+  const volDepthMetaLayout = device.createBindGroupLayout({
+    label: 'volumetric prom depth layout',
+    entries: [
+      { binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } },
+      { binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+    ],
+  });
+  const volDepthData = new Float32Array(4);
+  const volDepthUniform = device.createBuffer({
+    label: 'volumetric prom depth meta',
+    size: 16,
+    usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+  });
+  let cachedVolDepthView: GPUTextureView | null = null;
+  let cachedVolDepthBg: GPUBindGroup | null = null;
+  function getVolDepthBindGroup(depthTexView: GPUTextureView): GPUBindGroup {
+    if (cachedVolDepthView !== depthTexView || !cachedVolDepthBg) {
+      cachedVolDepthBg = device.createBindGroup({
+        label: 'volumetric prom depth bind',
+        layout: volDepthMetaLayout,
+        entries: [
+          { binding: 0, resource: depthTexView },
+          { binding: 1, resource: { buffer: volDepthUniform } },
+        ],
+      });
+      cachedVolDepthView = depthTexView;
+    }
+    return cachedVolDepthBg;
+  }
+
+  const starPromVolModule = await compileModule(device, 'star-prominence-vol', starPromVolSource);
+  const starPromVolPipelineLayout = device.createPipelineLayout({
+    bindGroupLayouts: [
+      sceneLayout,
+      starCubemaps.bindGroupLayout,
+      phenomenonLutLayout,
+      volDepthMetaLayout,
+    ],
+  });
+  let starPromVolPipeline = await buildStarPromVolPipeline(
+    device,
+    SCENE_HDR_FORMAT,
+    starPromVolModule,
+    starPromVolPipelineLayout,
+  );
 
   // The galaxy accumulates additively into an offscreen rgba16float buffer, then composites onto
   // the swapchain with a soft-shoulder tone curve so Layer 1/2 scenes and the orrery are untouched.
@@ -1851,33 +1909,30 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     sceneParams[37] = height / (2 * Math.tan(FOV_Y_RAD / 2));
     sceneParams[38] = 0;
     sceneParams[39] = lod;
+    const firstPlanet = activeSystem.planets[0];
+    const starIdentityKey = `${options.seed}|${activeSystem.star.class}|${Math.round(activeSystem.star.temperatureK)}|${activeSystem.star.radiusM.toExponential(4)}|${activeSystem.planets.length}|${firstPlanet?.name ?? 'solo'}|${firstPlanet ? firstPlanet.semiMajorAxisM.toExponential(4) : '0'}`;
+    const starSeed = seedUnit(starIdentityKey);
+    const starAnimTime = options.getStarActivityTime
+      ? options.getStarActivityTime()
+      : frameSpinTime !== 0
+        ? frameSpinTime
+        : time;
+
     sceneParams[40] = scene.starTemperatureK;
-    sceneParams[41] = frameSpinTime;
-    sceneParams[42] = seed;
+    sceneParams[41] = starAnimTime;
+    sceneParams[42] = starSeed;
     sceneParams[43] = homeExitVis;
     sceneParams[44] = basis.forward.x;
     sceneParams[45] = basis.forward.y;
     sceneParams[46] = basis.forward.z;
     sceneParams[47] = 0;
     device.queue.writeBuffer(sceneUniform, 0, sceneParams);
-
-    const starPromKey = `${seed}|${scene.starTemperatureK.toFixed(0)}|${activeSystem.star.radiusM.toExponential(3)}`;
-    if (starPromKey !== lastStarPromKey) {
-      const promData = buildStarProminenceInstances(seed, scene.starTemperatureK);
-      const maxUpload = MAX_STAR_PROMINENCES * STAR_PROMINENCE_INSTANCE_FLOATS;
-      const clampedFloats = Math.min(promData.length, maxUpload);
-      starPromInstanceCount = Math.floor(clampedFloats / STAR_PROMINENCE_INSTANCE_FLOATS);
-      if (starPromInstanceCount > 0) {
-        device.queue.writeBuffer(
-          starProminenceInstanceBuffer,
-          0,
-          promData,
-          0,
-          starPromInstanceCount * STAR_PROMINENCE_INSTANCE_FLOATS,
-        );
-      }
-      lastStarPromKey = starPromKey;
-    }
+    starCubemaps.updateActivity(
+      starSeed,
+      scene.starTemperatureK,
+      computeStarActivityTimeS(starAnimTime),
+      scene.lod < 0.76,
+    );
 
     const count = Math.min(scene.bodies.length, MAX_BODIES);
     instanceData.fill(0);
@@ -2043,7 +2098,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
         label: 'depth',
         size: [width, height],
         format: DEPTH_FORMAT,
-        usage: GPUTextureUsage.RENDER_ATTACHMENT,
+        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
       });
       depthViewCached = depth.createView();
     }
@@ -2264,6 +2319,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     useTimestamps: boolean = false,
   ): void {
     planetCubemaps.encodePendingBakes(encoder);
+    starCubemaps.encodePendingUpdates(encoder);
     const hasHome = Boolean(lastGalaxy && lastGalaxy.count > 0);
     const hasField = Boolean(lastField && lastField.count > 0);
     const hasV2 = Boolean(lastV2Bodies && lastV2Bodies.count > 0);
@@ -2418,23 +2474,17 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
         frameDrawCalls += 1;
       }
 
-      // The opaque 3D photosphere icosphere first: it writes depth so back prominences and far planets occlude properly.
+      // The opaque 3D living-star surface first (writing reverse-Z depth so far planets and
+      // back-hemisphere volumetric prominences occlude accurately).
       if (lastScene.lod < 0.76) {
         const starMesh = bodyMeshes[BODY_MESH_KIND.sphere]!;
-        pass.setPipeline(starCorePipeline);
+        pass.setBindGroup(2, starCubemaps.bindGroup);
+        pass.setPipeline(starSurfacePipeline);
         pass.setVertexBuffer(0, starMesh.vertexBuffer);
         pass.setIndexBuffer(starMesh.indexBuffer, 'uint16');
         pass.drawIndexed(starMesh.mesh.indexCount);
         frameDrawCalls += 1;
-      }
-
-      if (starPromInstanceCount > 0 && lastScene.lod < 0.58) {
-        pass.setPipeline(starProminencePipeline);
-        pass.setVertexBuffer(0, starProminenceMesh.vertexBuffer);
-        pass.setVertexBuffer(1, starProminenceInstanceBuffer);
-        pass.setIndexBuffer(starProminenceMesh.indexBuffer, 'uint16');
-        pass.drawIndexed(starProminenceMesh.mesh.indexCount, starPromInstanceCount);
-        frameDrawCalls += 1;
+        pass.setBindGroup(2, atmoLuts.bindGroup);
       }
 
       pass.setPipeline(starPipeline);
@@ -2452,6 +2502,19 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
             pass.drawIndexed(entry.mesh.indexCount, bucket.instanceCount, 0, 0, bucket.firstInstance);
             frameDrawCalls += 1;
           }
+        }
+
+        // Draw additive spicule horizon AFTER opaque planets so background planets are visible
+        // beneath spicules while foreground transiting planets cleanly depth-occlude them.
+        if (lastScene.lod < 0.62) {
+          const starMesh = bodyMeshes[BODY_MESH_KIND.sphere]!;
+          pass.setBindGroup(2, starCubemaps.bindGroup);
+          pass.setPipeline(starSpiculePipeline);
+          pass.setVertexBuffer(0, starMesh.vertexBuffer);
+          pass.setIndexBuffer(starMesh.indexBuffer, 'uint16');
+          pass.drawIndexed(starMesh.mesh.indexCount);
+          frameDrawCalls += 1;
+          pass.setBindGroup(2, atmoLuts.bindGroup);
         }
 
         if (atmoInstanceCount > 0) {
@@ -2482,6 +2545,68 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     }
 
     pass.end();
+
+    if (
+      (system || activeSceneUsesApproach) &&
+      lastScene &&
+      lastScene.lod < 0.62 &&
+      !options.precision
+    ) {
+      const half = computeHalfResSize(width, height);
+      volDepthData[0] = width;
+      volDepthData[1] = height;
+      volDepthData[2] = half.width;
+      volDepthData[3] = half.height;
+      device.queue.writeBuffer(volDepthUniform, 0, volDepthData);
+
+      const { pass: volPass } = volumetricPass.beginHalfResPass(encoder, width, height);
+      const starMesh = bodyMeshes[BODY_MESH_KIND.sphere]!;
+      volPass.setPipeline(starPromVolPipeline);
+      volPass.setBindGroup(0, sceneBindGroup);
+      volPass.setBindGroup(1, starCubemaps.bindGroup);
+      volPass.setBindGroup(2, phenomenonLutBindGroup);
+      volPass.setBindGroup(3, getVolDepthBindGroup(depthView));
+      volPass.setVertexBuffer(0, starMesh.vertexBuffer);
+      volPass.setIndexBuffer(starMesh.indexBuffer, 'uint16');
+      volPass.drawIndexed(starMesh.mesh.indexCount);
+      volPass.end();
+      frameDrawCalls += 1;
+
+      volumetricPass.encodeBilateralUpsample(
+        encoder,
+        sceneHdrView,
+        depthView,
+        width,
+        height,
+        lastScene.nearUnits,
+      );
+      frameDrawCalls += 1;
+
+      if (lastScene.lod < 0.46) {
+        const rainPass = encoder.beginRenderPass({
+          label: 'star coronal rain pass',
+          colorAttachments: [
+            {
+              view: sceneHdrView,
+              loadOp: 'load',
+              storeOp: 'store',
+            },
+          ],
+          depthStencilAttachment: {
+            view: depthView,
+            depthLoadOp: 'load',
+            depthStoreOp: 'store',
+          },
+        });
+        rainPass.setPipeline(starRainPipeline);
+        rainPass.setBindGroup(0, sceneBindGroup);
+        rainPass.setBindGroup(1, phenomenonLutBindGroup);
+        rainPass.setBindGroup(2, starCubemaps.bindGroup);
+        rainPass.draw(6, 4096);
+        rainPass.end();
+        frameDrawCalls += 1;
+      }
+    }
 
     postProcess.encode(encoder, sceneHdrView, targetView, width, height, {
       ...postOpts,
@@ -2537,13 +2662,6 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
       const nextAtmo = await buildAtmospherePipeline(device, SCENE_HDR_FORMAT, module, scenePipelineLayout);
       const nextRing = await buildRingPipeline(device, SCENE_HDR_FORMAT, module, scenePipelineLayout);
       const nextStar = await buildStarPipeline(device, SCENE_HDR_FORMAT, module, scenePipelineLayout);
-      const nextStarCore = await buildStarCorePipeline(device, SCENE_HDR_FORMAT, module, scenePipelineLayout);
-      const nextStarProm = await buildStarProminencePipeline(
-        device,
-        SCENE_HDR_FORMAT,
-        module,
-        scenePipelineLayout,
-      );
       const nextOrbit = await buildOrbitPipeline(device, SCENE_HDR_FORMAT, module, scenePipelineLayout);
       const nextBelt = await buildBeltPipeline(device, SCENE_HDR_FORMAT, module, scenePipelineLayout);
       const nextComet = await buildCometPipeline(device, SCENE_HDR_FORMAT, module, scenePipelineLayout);
@@ -2552,8 +2670,6 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
       atmospherePipeline = nextAtmo;
       ringPipeline = nextRing;
       starPipeline = nextStar;
-      starCorePipeline = nextStarCore;
-      starProminencePipeline = nextStarProm;
       orbitPipeline = nextOrbit;
       beltPipeline = nextBelt;
       cometPipeline = nextComet;
@@ -2676,6 +2792,62 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     }
   }
 
+  async function reloadStarSurface(source: string): Promise<void> {
+    const token = ++reloadToken;
+    try {
+      const mod = await compileModule(device, 'star-surface', source);
+      const nextSurf = await buildStarSurfacePipeline(
+        device,
+        SCENE_HDR_FORMAT,
+        mod,
+        starSurfacePipelineLayout,
+      );
+      const nextSpic = await buildStarSpiculePipeline(
+        device,
+        SCENE_HDR_FORMAT,
+        mod,
+        starSurfacePipelineLayout,
+      );
+      const nextRain = await buildStarRainPipeline(
+        device,
+        SCENE_HDR_FORMAT,
+        mod,
+        starSurfacePipelineLayout,
+      );
+      if (disposed || token !== reloadToken) return;
+      starSurfacePipeline = nextSurf;
+      starSpiculePipeline = nextSpic;
+      starRainPipeline = nextRain;
+      generation += 1;
+      options.onPipeline(generation, null);
+    } catch (error) {
+      if (disposed || token !== reloadToken) return;
+      const message = error instanceof Error ? error.message : String(error);
+      options.onPipeline(generation, message);
+    }
+  }
+
+  async function reloadStarPromVol(source: string): Promise<void> {
+    const token = ++reloadToken;
+    try {
+      const mod = await compileModule(device, 'star-prominence-vol', source);
+      const next = await buildStarPromVolPipeline(
+        device,
+        SCENE_HDR_FORMAT,
+        mod,
+        starPromVolPipelineLayout,
+      );
+      if (disposed || token !== reloadToken) return;
+      starPromVolPipeline = next;
+      generation += 1;
+      options.onPipeline(generation, null);
+    } catch (error) {
+      if (disposed || token !== reloadToken) return;
+      const message = error instanceof Error ? error.message : String(error);
+      options.onPipeline(generation, message);
+    }
+  }
+
   activeReload = {
     sky: reloadSky,
     scene: reloadScene,
@@ -2684,6 +2856,32 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     phenomenon: reloadPhenomenon,
     mask: reloadMask,
     postprocess: reloadPostprocess,
+    starSurface: reloadStarSurface,
+    starPromVol: reloadStarPromVol,
+    starCubemap: async (source: string) => {
+      const token = ++reloadToken;
+      try {
+        await starCubemaps.reload(source);
+        if (disposed || token !== reloadToken) return;
+        generation += 1;
+        options.onPipeline(generation, null);
+      } catch (error) {
+        if (disposed || token !== reloadToken) return;
+        options.onPipeline(generation, error instanceof Error ? error.message : String(error));
+      }
+    },
+    volumetricPass: async (source: string) => {
+      const token = ++reloadToken;
+      try {
+        await volumetricPass.reload(source);
+        if (disposed || token !== reloadToken) return;
+        generation += 1;
+        options.onPipeline(generation, null);
+      } catch (error) {
+        if (disposed || token !== reloadToken) return;
+        options.onPipeline(generation, error instanceof Error ? error.message : String(error));
+      }
+    },
   };
 
   function render(now: number): void {
@@ -2907,7 +3105,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
         label: 'sample depth',
         size: [width, height],
         format: DEPTH_FORMAT,
-        usage: GPUTextureUsage.RENDER_ATTACHMENT,
+        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
       });
       sampleSceneHdr = device.createTexture({
         label: 'sample scene hdr',
@@ -3078,7 +3276,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
         label: 'capture depth',
         size: [width, height],
         format: DEPTH_FORMAT,
-        usage: GPUTextureUsage.RENDER_ATTACHMENT,
+        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
       });
       capSceneHdr = device.createTexture({
         label: 'capture scene hdr',
@@ -3283,6 +3481,9 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     galaxyHdr?.destroy();
     postProcess.dispose();
     planetCubemaps.dispose();
+    starCubemaps.dispose();
+    volumetricPass.dispose();
+    volDepthUniform.destroy();
     maskSceneTex?.destroy();
     maskHdrTex?.destroy();
     fallbackDepartTex?.destroy();
@@ -3306,9 +3507,6 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     }
     atmoMesh.vertexBuffer.destroy();
     atmoMesh.indexBuffer.destroy();
-    starProminenceMesh.vertexBuffer.destroy();
-    starProminenceMesh.indexBuffer.destroy();
-    starProminenceInstanceBuffer.destroy();
     instanceBuffer.destroy();
     atmoInstanceBuffer.destroy();
     ringInstanceBuffer.destroy();
@@ -3800,19 +3998,19 @@ async function buildStarPipeline(
  * The star's opaque 3D icosphere photosphere. It is drawn before prominences, corona, and planets
  * and writes depth so back-hemisphere prominences and far planets behind the sun are properly occluded.
  */
-async function buildStarCorePipeline(
+async function buildStarSurfacePipeline(
   device: GPUDevice,
   format: GPUTextureFormat,
   module: GPUShaderModule,
   layout: GPUPipelineLayout,
 ): Promise<GPURenderPipeline> {
-  return guardPipeline(device, 'star core', () =>
+  return guardPipeline(device, 'star surface', () =>
     device.createRenderPipelineAsync({
-      label: 'star core',
+      label: 'star surface',
       layout,
       vertex: {
         module,
-        entryPoint: 'vs_star_core',
+        entryPoint: 'vs_star_surface',
         buffers: [
           {
             arrayStride: 6 * 4,
@@ -3823,57 +4021,108 @@ async function buildStarCorePipeline(
           },
         ],
       },
-      fragment: { module, entryPoint: 'fs_star_core', targets: [{ format, blend: ALPHA_BLEND }] },
+      fragment: { module, entryPoint: 'fs_star_surface', targets: [{ format, blend: ALPHA_BLEND }] },
       primitive: { topology: 'triangle-list', frontFace: 'ccw', cullMode: 'back' },
       depthStencil: { format: DEPTH_FORMAT, depthWriteEnabled: true, depthCompare: 'greater' },
     }),
   );
 }
 
-async function buildStarProminencePipeline(
+async function buildStarSpiculePipeline(
   device: GPUDevice,
   format: GPUTextureFormat,
   module: GPUShaderModule,
   layout: GPUPipelineLayout,
 ): Promise<GPURenderPipeline> {
-  return guardPipeline(device, 'star prominence', () =>
+  return guardPipeline(device, 'star spicules', () =>
     device.createRenderPipelineAsync({
-      label: 'star prominence',
+      label: 'star spicules',
       layout,
       vertex: {
         module,
-        entryPoint: 'vs_star_prominence',
+        entryPoint: 'vs_star_spicules',
         buffers: [
           {
-            arrayStride: 4 * 4,
-            attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x4' }],
-          },
-          {
-            arrayStride: STAR_PROMINENCE_INSTANCE_FLOATS * 4,
-            stepMode: 'instance',
-            attributes: [
-              { shaderLocation: 1, offset: 0, format: 'float32x4' },
-              { shaderLocation: 2, offset: 4 * 4, format: 'float32x4' },
-              { shaderLocation: 3, offset: 8 * 4, format: 'float32x4' },
-            ],
+            arrayStride: 6 * 4,
+            attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' }],
           },
         ],
       },
       fragment: {
         module,
-        entryPoint: 'fs_star_prominence',
+        entryPoint: 'fs_star_spicules',
         targets: [
           {
             format,
             blend: {
               color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
-              alpha: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+              alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+            },
+          },
+        ],
+      },
+      primitive: { topology: 'triangle-list', frontFace: 'ccw', cullMode: 'front' },
+      depthStencil: { format: DEPTH_FORMAT, depthWriteEnabled: false, depthCompare: 'greater' },
+    }),
+  );
+}
+
+async function buildStarRainPipeline(
+  device: GPUDevice,
+  format: GPUTextureFormat,
+  module: GPUShaderModule,
+  layout: GPUPipelineLayout,
+): Promise<GPURenderPipeline> {
+  return guardPipeline(device, 'star rain', () =>
+    device.createRenderPipelineAsync({
+      label: 'star coronal rain',
+      layout,
+      vertex: { module, entryPoint: 'vs_star_rain' },
+      fragment: {
+        module,
+        entryPoint: 'fs_star_rain',
+        targets: [
+          {
+            format,
+            blend: {
+              color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+              alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
             },
           },
         ],
       },
       primitive: { topology: 'triangle-list', cullMode: 'none' },
       depthStencil: { format: DEPTH_FORMAT, depthWriteEnabled: false, depthCompare: 'greater' },
+    }),
+  );
+}
+
+async function buildStarPromVolPipeline(
+  device: GPUDevice,
+  format: GPUTextureFormat,
+  module: GPUShaderModule,
+  layout: GPUPipelineLayout,
+): Promise<GPURenderPipeline> {
+  return guardPipeline(device, 'star prominence vol', () =>
+    device.createRenderPipelineAsync({
+      label: 'star prominence vol',
+      layout,
+      vertex: {
+        module,
+        entryPoint: 'vs_star_prom_vol',
+        buffers: [
+          {
+            arrayStride: 6 * 4,
+            attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' }],
+          },
+        ],
+      },
+      fragment: {
+        module,
+        entryPoint: 'fs_star_prom_vol',
+        targets: [{ format }],
+      },
+      primitive: { topology: 'triangle-list', frontFace: 'ccw', cullMode: 'front' },
     }),
   );
 }
@@ -4094,6 +4343,22 @@ if (import.meta.hot) {
   import.meta.hot.accept('./postprocess.wgsl?raw', (module) => {
     const source = (module as { default?: unknown } | undefined)?.default;
     if (typeof source === 'string') void activeReload?.postprocess?.(source);
+  });
+  import.meta.hot.accept('./star-surface.wgsl?raw', (module) => {
+    const source = (module as { default?: unknown } | undefined)?.default;
+    if (typeof source === 'string') void activeReload?.starSurface?.(source);
+  });
+  import.meta.hot.accept('./star-prominence-vol.wgsl?raw', (module) => {
+    const source = (module as { default?: unknown } | undefined)?.default;
+    if (typeof source === 'string') void activeReload?.starPromVol?.(source);
+  });
+  import.meta.hot.accept('./star-cubemap.wgsl?raw', (module) => {
+    const source = (module as { default?: unknown } | undefined)?.default;
+    if (typeof source === 'string') void activeReload?.starCubemap?.(source);
+  });
+  import.meta.hot.accept('./volumetric-pass.wgsl?raw', (module) => {
+    const source = (module as { default?: unknown } | undefined)?.default;
+    if (typeof source === 'string') void activeReload?.volumetricPass?.(source);
   });
   // The noise & sky-dust modules are shared, so an edit to either invalidates dependent pipelines.
   import.meta.hot.accept('./noise.wgsl?raw', () => {
