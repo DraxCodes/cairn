@@ -1,8 +1,14 @@
 ---
-date: 2026-11-26
+date: 2026-11-27
 verified_against: agent/antigravity-v2-skeleton
 files:
   - docs/adr/0025-hybrid-catalog-regions-and-portable-world-store.md
+  - server/sqlite-repository.mjs
+  - server/world-api.mjs
+  - server/catalog-star-binary.mjs
+  - server/catalog-ingest-helpers.mjs
+  - tools/ingest-real-catalog.mjs
+  - src/universe/persistence/catalog-star-binary.ts
   - src/universe/authored/index.ts
   - src/universe/authored/sol.ts
   - src/universe/v2/spatial-grid.ts
@@ -32,8 +38,8 @@ Precedence everywhere (`resolveSystem`, `resolveV2Phenomenon`, `v2NodeName`, `v2
 
 | Scope | Procedural (Layer 0) | Real-World Catalog (Layer 1) | Authored / Persistent (Layer 2) | Special |
 | --- | --- | --- | --- | --- |
-| Intergalactic (`v2/cx.cy.cz.slot`) | `0 .. 999` (`0.0.0.0` = Milky Way) | `1_000 .. 99_999` | `100_000+` | — |
-| Intra-galactic (`...sector.node`) | `1 .. 99_999` (`0.0` = Sol) | `100_000 .. 499_999` | `500_000 .. 899_999` | `999_999` = SMBH |
+| Intergalactic (`v2/cx.cy.cz.slot`) | `0 .. 999` (`0.0.0.0` = Milky Way) | `1_000 .. 99_999` (`1_000..19_999` seed; `20_000..99_999` OpenNGC) | `100_000+` | — |
+| Intra-galactic (`...sector.node`) | `1 .. 99_999` (`0.0` = Sol) | `100_000 .. 499_999` (`100k` seed; `110k` HYG; `240k` Gaia DR3; `400k` OpenNGC) | `500_000 .. 899_999` | `999_999` = SMBH |
 
 Layer 2 may also **pin and override** any existing Layer 0 or Layer 1 address sparsely (e.g., claiming a discovered procedural star or attaching a gate/civilization) without rewriting coordinates.
 
@@ -42,17 +48,25 @@ Layer 2 may also **pin and override** any existing Layer 0 or Layer 1 address sp
 - Infinite v2 spatial cell grid (`spatial-grid.ts`), deterministic recipes (`recipes.ts`), and 60k galaxy populations (`galaxy-population.ts`).
 - Consumes shipped or scoped Layer 2 `Archetype` seeds via `ArchetypeRegistry` so hand-crafted designs appear as procedural variations elsewhere in the cosmos without breaking standard shared-URL determinism.
 
-### Layer 1 — Real-World Astronomical Catalog Overlays (`public/catalog/`)
+### Layer 1/2 Unified Real-World Persistence (`catalog_stars`, Binary `CSTR` & Ingester)
 
-- **Multi-chunk manifest (`public/catalog/manifest.json`)**: Lists additive intergalactic chunk files (`intergalactic/local-group.json`, `intergalactic/messier-galaxies.json`, etc.) and per-galaxy chunk arrays (`v2/0.0.0.0` → `["milky-way/core-landmarks.json", "milky-way/nebulae.json", ...]`; `v2/0.0.0.1001` → `["andromeda/landmarks.json"]`). Future expansion to 10k+ HYG/Gaia stars or OpenNGC objects only adds JSON chunks and manifest entries.
-- **Coordinate transform (`src/universe/catalog/coords.ts`)**: Stores raw Galactic `(lDeg, bDeg, distanceLy | distanceMpc)` or Equatorial J2000 `(raDeg, decDeg, distance)` and converts them through one pure transform into Cairn's rotated disc frame (`galaxyCentreOffsetV2` + `galaxyDiscBasis`) so Sol's sky aligns IRL nebulae, Sgr A*, LMC/SMC, and Andromeda in true relative directions and scales.
-- **Zero per-frame cost**: Lazy-fetched once on cell/galaxy entry and merged into `galaxy.stars` / `galaxyPhenomena` (`O(1)` cell lookup, dynamic star buffer headroom replacing the fixed `512`-star cap).
+- **Seed chunks (`public/catalog/`)**: Offline/static baseline (`manifest.json`, Local Group galaxies, curated Milky Way nebulae, SNRs, black holes, globulars, notable stars, and Andromeda landmarks). Also ingested into SQLite under `pack_id = 'cairn-real-world'`.
+- **SQLite `v2` (`WORLD_SCHEMA_VERSION = 2`) `catalog_stars` table**: Stores large real-world star catalogs directly in `data/cairn-world.sqlite` (PostgreSQL-portable `DOUBLE PRECISION` coords/photometry, 4 indexes on `(galaxy_address, is_landmark DESC, brightness DESC)`, spatial cell `(galaxy_address, cell_x, cell_y, cell_z)`, `pack_id`, and `(source, source_id)`).
+- **`'CSTR'` v1 binary stream (`GET /api/world/galaxy-stars.bin`)**: `16`-byte header + `48`-byte `Float64`-aligned records (`xM, yM, zM, sector, nodeIndex, brightness, size, r, g, b, flags`). Cached in IndexedDB (`cairn-world-v1`) and merged via `ensureGalaxyBufferCapacity` without the old `4096`-star cap; click/focus fetches rich photometry on demand via `GET /api/world/catalog-star` + `/catalog-stars/search`.
+- **One-time / repeatable combo ingester (`tools/ingest-real-catalog.mjs --source combo`)**:
+  - Downloads and caches raw sources into gitignored `.scratch/catalog-cache/` and persists deduplicated real-world astronomical data only:
+    1. `local-seed` (`cairn-real-world`)
+    2. `hyg-v3` (`110_000..239_999`): HYG (`codeberg.org/astronexus/hyg` / `HYG-Database`), converting `ra` hours→degrees, filtering `dist < 50_000 pc` (`100000` is unknown sentinel), `V <= 8.4` + named + `<= 50 pc` stars, filling Gaia's `G < 3.5` saturation gap.
+    3. `gaia-dr3` (`240_000..399_999`): Tier 2 stars (`parallax_over_error > 5`, `G <= 11.5`) spatially and catalog-ID deduplicated against seed + HYG.
+    4. `openngc` (`400_000+` Milky Way / `20_000+` galaxies): Official `mattiaverga/OpenNGC` `NGC.csv` + `addendum.csv` cross-matched against SIMBAD `mesDistance` + OpenNGC `Pax`, strictly skipping distance-less rows (zero artificial distance shells) and deduplicating against `local-seed`.
+  - **TAP endpoint operational note (2026-11-27):** `gea.esac.esa.int/tap-server/tap/sync` returned a DR1 HTML SPA on ADQL requests and `simbad.cds.unistra.fr/simbad/sim-tap/sync` returned HTTP 404; `tools/ingest-real-catalog.mjs` defaults to official TAP mirrors (`gaia.ari.uni-heidelberg.de/tap/sync` and `simbad.cfa.harvard.edu/simbad/sim-tap/sync`) via POST and rejects HTML responses before caching.
+- **Coordinate transform (`src/universe/catalog/coords.ts` & `server/catalog-ingest-helpers.mjs`)**: Pure Galactic `(lDeg, bDeg, d)` / Equatorial J2000 `(raDeg, decDeg, d)` transforms into Cairn's rotated disc frame so Sol's sky aligns IRL stars, nebulae, Sgr A*, LMC/SMC, and Virgo Cluster galaxies in true 3D relative directions and scales.
 
 ### Layer 2 — Self-Hostable Persistent World Store (`WorldStore` & `WorldRepository`)
 
 - **Client seam (`WorldStore`)**: Probes `/api/world/status` at boot. Uses `RemoteWorldStore` when backed by a server; falls back seamlessly to `IndexedDbWorldStore` (`cairn-world-v1`) on static/offline hosts.
 - **Server topology**:
-  - `server/world-api.mjs`: Shared HTTP JSON handler (`/api/world/status`, `/galaxy/:addr`, `/cells`, `/regions`, `/civilizations`, `/archetypes`, `/connections`, `/networks`, `/entities/:id`, `/pack`, `/snapshot`), with optional `CAIRN_WRITE_TOKEN` editorial write guard (public read-only visitors vs. authorized editors).
+  - `server/world-api.mjs`: Shared HTTP JSON + binary handler (`/api/world/status`, `/galaxy-stars.bin`, `/catalog-star`, `/catalog-stars/search`, `/catalog-stars/batch`, `/galaxy/:addr`, `/cells`, `/regions`, `/civilizations`, `/archetypes`, `/connections`, `/networks`, `/entities/:id`, `/pack`, `/snapshot`), with optional `CAIRN_WRITE_TOKEN` editorial write guard (public read-only visitors vs. authorized editors).
   - `vite-plugin-world.mjs`: Mounts `/api/world/...` inside Vite `npm run dev` (loopback-checked like `vite-plugin-diagnostics.mjs`).
   - `server/serve.mjs`: Standalone zero-dependency Node 22 production server (`npm run start`) serving `dist/` + `/api/world/...`.
 - **Database & PostgreSQL portability**:

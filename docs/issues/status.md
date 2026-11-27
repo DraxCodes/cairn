@@ -1,14 +1,14 @@
 # Status — Cairn v2 (Infinite Hybrid Universe) & Historical Layer 3/4 Log
 
-Updated: 2026-11-27 (Update 21)
+Updated: 2026-11-27 (Update 22)
 Name: **Cairn** (ADR-0016). Licence: MIT (ADR-0017). GitHub: `DraxCodes/cairn`.
-Branch: `agent/antigravity-v2-skeleton` (branched from `0cd4121` on `main`, checkpoint commits `6637b18` Phase 1 + `a3c126a` Phase 2A/2B + `d6e7e38`/`3456539` Phase 2C + `c8c4aa0` `P3A-Sol`/Hillclimb Pass 1/6-pillar rubric/`Phase 3B-Fix` + `224fa68` Phase A + `85b3238`/`0a56054`/`3de023a` Phase B1–B3).
+Branch: `agent/antigravity-v2-skeleton` (branched from `0cd4121` on `main`, checkpoint commits `6637b18` Phase 1 + `a3c126a` Phase 2A/2B + `d6e7e38`/`3456539` Phase 2C + `c8c4aa0` `P3A-Sol`/Hillclimb Pass 1/6-pillar rubric/`Phase 3B-Fix` + `224fa68` Phase A + `85b3238`/`0a56054`/`3de023a` Phase B1–B3 + `0b40523`/`2c8cd15`/`f465889`/`7b72e0e`/`240ca99` Living Stars & Depth/Motion Passes 1–4 + `32ecf10` Option A Binary Catalog Pipeline).
 Working tree note: pre-existing local modifications in `opencode.json` and `package-lock.json` are intentionally left untouched.
 
 **The owner's dashboard is `public/status.html`, linked from the HUD ("status ↗").** It is a
 one-screen summary; its structure is checked by `src/status-page.test.ts`.
 
-## Current v2 Status (2026-11-26, `agent/antigravity-v2-skeleton`)
+## Current v2 Status (2026-11-27, `agent/antigravity-v2-skeleton`)
 
 ### Completed v2 Foundations (M1–M8) & Phase 1–2 Passes
 - **v2 spatial grid & taxonomy (`M1`–`T1`):** Infinite `O(1)` 3D cell grid (`v2/cx.cy.cz.slot.sector.node`, `4 Mpc` local cells + `32 Mpc` super-cell heroes), linear-RGB `GalaxyRecipe`s, and `v2/0.0.0.0` (Milky Way) + `v2/0.0.0.0.0.0` (Sol) boot target.
@@ -47,16 +47,27 @@ one-screen summary; its structure is checked by `src/status-page.test.ts`.
   - **B2 (`0a56054`):** Physical Hillaire / UE5 Sky-Atmosphere LUTs — compute-precomputed `256×64×8` transmittance + `32×32×8` multi-scattering `rgba16float` LUTs across 8 planetary atmosphere archetypes (`src/gpu/atmosphere-lut.{wgsl,ts,test.ts}`), integrated into `fs_planet` and `fs_atmosphere` with hardware radiative transmittance blending and Planck star-temperature tinting.
   - **B3 (`3de023a`):** On-demand compute-baked `1024×1024×6` procedural planet cubemaps — 4-slot LRU `rgba8unorm` `texture_cube_array` (`albedo+mask` + object-space `normal+height`, `2` faces/frame progressive bake, 11-level compute mipmap chains over ping-pong scratch arrays, `src/gpu/planet-cubemap.{wgsl,ts,test.ts}`), uniform-control-flow `textureSampleGrad` in `fs_planet`, live clouds/ocean glint/night cities/auroras/Io vents, procedural fallback for giants/irregulars, and a dormant `PlanetMacroOverlayProvider` seam for optional real-data macro overlays.
   - Verified green floor (**55/56 test files, 511/512 tests passing** with 1 skipped, clean `tsc --noEmit && vite build`) and live RDNA-3 (`RX 7800 XT`, `'rich'`): **1080p `165 FPS` (`2.16–2.79 ms` total GPU, `0` WebGPU/console errors)** across Earth, Luna, Mars, Europa, Io, Titan, Saturn, and procedural worlds.
+- **Living Stars + Surface Depth & Motion Passes 1–4 (`0b40523`, `2c8cd15`, `f465889`, `7b72e0e`, `240ca99`, verified live):**
+  - **Living Stars (`0b40523`):** Parallax-stratified photosphere granulation floor + elevated chromospheric fibril canopy + Wilson-depression sunspot cavities, crisp coronal loops/filaments, multi-scale corona depth, and Time Speed-driven physical differential rotation (`starRotDays`).
+  - **Pass 1 (`2c8cd15`) — Terrestrial Atmospheres, Oceans & Clouds:** Animated cloud-layer parallax shadows, Fresnel specular ocean glint, polar auroral curtains, and thick Venus/Titan atmospheric haze (4K `94.4–119.9 FPS`).
+  - **Pass 2 (`f465889`) — Gas & Ice Giants:** Continuous counter-flowing zonal band shear, swirling storm vortices (`storm_shape_live`), and Saturn's rotating polar hexagon (4K `87.8–127.2 FPS`).
+  - **Pass 3 (`7b72e0e`) — Rocky Worlds & Moons:** Cubemap `out_normal.a` height packing with 4-step + midpoint Parallax Occlusion Mapping (POM) relief, terminator micro-shadows, Europa cryo-fissure glint, and Io pulsing magma vents (4K `85.1–116.6 FPS`).
+  - **Pass 4 (`240ca99`) — Exotics & Volumetric Phenomena:** Ring-free segment-integrated (`tanh`) flared volumetric black-hole accretion disc depth, helical polar jets, dual-phase billowing nebulae, and supernova remnant + pulsar-wind ripple (`sgr_a` `34.79% >2`, `orion` `90.74% >2`; 1080p `223.6–301.7 FPS`, 4K `78.1–110.6 FPS`).
+- **Option A Portable Binary Catalog Pipeline & First Real-World Ingestion (`32ecf10` + current commit):**
+  - Added `'CSTR'` v1 binary codec (`48`-byte `Float64`-aligned records, `server/catalog-star-binary.mjs` & `src/universe/persistence/catalog-star-binary.ts`), PostgreSQL-portable SQLite v2 (`WORLD_SCHEMA_VERSION = 2`) `catalog_stars` table, HTTP routes (`GET /galaxy-stars.bin`, `/catalog-star`, `/catalog-stars/search`, `POST /catalog-stars/batch`), `RemoteWorldStore` / `IndexedDbWorldStore` caching, dynamic GPU `ensureGalaxyBufferCapacity` (replacing fixed `4096` cap), and `tools/ingest-real-catalog.mjs`.
+  - Executed first real-world-only ingestion (`--source combo`) into `data/cairn-world.sqlite` (**59.02 MB**, WAL truncated): **108,400** `catalog_stars` (`58,801` HYG bright/named stars in `110_000..239_999` + `49,582` deduplicated Gaia DR3 Tier 2 stars with `parallax_over_error > 5` in `240_000..399_999` + `17` curated seed stars) and **5,630** `entities` (`59` curated seed landmarks/systems + `5,571` OpenNGC Option O1 entries with SIMBAD-verified real distances only: `4,914` galaxies across 5 Hubble morphologies, `155` nebulae, `3` SNRs, `499` globular/open clusters; `283` seed overlaps deduplicated, `6,464` distance-less objects skipped with zero artificial shells). Live `/galaxy-stars.bin` streams `108,397` Milky Way stars in **4.96 MB** (`1,197.7 ms`). Verified green floor (**58/59 test files, 527/528 tests passing** with 1 skipped, clean `tsc --noEmit && vite build`) and live WebGPU (`0` console/WebGPU errors, `169,082` Milky Way stars at `807 FPS` @ 1080p / `261 FPS` @ 4K).
 
 ### Active Roadmap (Next Focus → Long-Term)
-1. **Hillclimb Pass 2 — Phase A+B Visual Polish & Continuity (Next Up):**
-   - Visual & continuity iteration targeting Phase B stars, atmospheres, and compute-baked planet cubemaps alongside nebulae/exotic phenomena and the deferred galaxy exterior↔interior 1-scroll transition pop (`galaxyTransitionWeights` / `sky-dust.wgsl` vs `galaxy-body.wgsl`), gated against `docs/rubrics/cairn-visual.md`.
-2. **Phase C — Half-Res Volumetrics, GGX PBR Meshes & Colossal Composite Phenomena (`C1 → C2 → C3`):**
+1. **Nebula Scale Reassessment & Quality Fine-Tuning (Next Up):**
+   - Re-assess volumetric nebula physical vs. visual scale across real-world extents (`0.3–110 ly`, curated + OpenNGC nebulae) before fine-tuning quality, silhouette/core balance, and internal detail.
+2. **Hillclimb Pass 2 — Phase A+B Visual Polish & Continuity:**
+   - Visual & continuity iteration targeting Phase B + Depth/Motion passes alongside nebulae, exotic phenomena, and the deferred galaxy exterior↔interior 1-scroll transition pop (`galaxyTransitionWeights` / `sky-dust.wgsl` vs `galaxy-body.wgsl`), gated against `docs/rubrics/cairn-visual.md`.
+3. **Phase C — Half-Res Volumetrics, GGX PBR Meshes & Colossal Composite Phenomena (`C1 → C2 → C3`):**
    - **C1:** Dedicated half-resolution (`1/2 × 1/2`) HDR volumetric pass with depth-aware bilateral upsampling (net 4K speedup, unlocking multi-scattering, internal OB-star illumination, and curved 3D plasma ribbons).
    - **C2:** Lightweight GGX metallic/roughness PBR mesh pipeline (instanced procedural modular kits + `.glb`) for fly-through stargates, supergates, space stations, Dyson rings/spheres, and ships.
    - **C3:** **Composite Scene** abstraction combining multiple render layers at a single node for colossal astrophysical phenomena: Active Galactic Nuclei / Quasars (galaxy + SMBH + dusty torus + galactic-scale polar jets), Blazar magnetic arcs, Hypernovae / GRB jet explosions, Roche-lobe overflow feeding black-hole binaries, and volumetric wormholes.
-3. **Long-Term Expansion (`P3-Data`, `P3-Lore`, `P3-Scale`):**
-   - Larger HYG/Gaia/OpenNGC catalog chunks, multi-canon `CosmicRegion`s (`sphere`/`disc-wedge` territories + conduits/gate networks), optional `PostgresWorldRepository` (`DATABASE_URL`), and GPU compute star culling / Web Worker generation.
+4. **Long-Term Expansion (`P3-Data`, `P3-Lore`, `P3-Scale`):**
+   - Additive deeper Gaia DR3 tiers & exoplanet host systems, multi-canon `CosmicRegion`s (Star Trek, Stargate, Andromeda, original lore; `sphere`/`disc-wedge` territories + conduits/gate networks), optional `PostgresWorldRepository` (`DATABASE_URL`), and GPU compute star culling / Web Worker generation.
 
 See `docs/rubrics/cairn-visual.md`, `docs/authoring-regions-and-canons.md`, and `docs/notes/persistence-catalogs-and-authored-worlds.md` for full specifications.
 

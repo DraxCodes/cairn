@@ -4,9 +4,14 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { SqliteWorldRepository, WORLD_SCHEMA_VERSION } from '../../../server/sqlite-repository.mjs';
 import { createWorldApiHandler } from '../../../server/world-api.mjs';
 import {
+  buildStarSpatialIndex,
+  collectNormalizedCatalogIds,
   convertLocalCatalogJsonToDbRecords,
+  normalizeCatalogId,
   parseGaiaCsvRows,
+  parseHygCsvRows,
   parseOpenNgcCsvRows,
+  parseSimbadDistanceCsv,
 } from '../../../server/catalog-ingest-helpers.mjs';
 import { parseAddressOrThrow } from '../../frame/address';
 import { writeGalaxyFrame, GALAXY_INSTANCE_FLOATS } from '../../render/galaxy-scene';
@@ -319,5 +324,95 @@ describe('Option A Catalog DB, Binary Star Stream & Ingestion Helpers', () => {
     const localSeed = convertLocalCatalogJsonToDbRecords(path.resolve('public/catalog'));
     expect(localSeed.entities.length).toBeGreaterThan(5);
     expect(localSeed.catalogStars.length).toBeGreaterThan(0);
+  });
+
+  it('parses HYG stars (hours RA, pc sentinel, B-V temp), enforces Gaia SNR, and dedupes across sources', () => {
+    const hygCsv = [
+      'id,hip,hd,hr,gl,bf,proper,ra,dec,dist,mag,absmag,spect,ci,con',
+      '0,,,,,,Sol,0,0,0,-26.7,4.85,G2V,0.656,',
+      '1,32349,48915,2491,Gl 244A,9Alp CMa,Sirius,6.752477,-16.716116,2.6371,-1.44,1.45,A0m...,0.009,CMa',
+      '2,69673,124897,5340,,16Alp Boo,Arcturus,14.261021,19.182409,11.2575,-0.05,-0.31,K2IIIp,1.239,Boo',
+      '3,11767,8890,424,,1Alp UMi,Polaris,2.530301,89.264109,132.626,1.97,-3.64,F7:Ib-IIv,0.636,UMi',
+      '4,999999,,,,,,GhostStar,10.0,10.0,100000,5.0,0.0,G2V,0.65,Leo',
+    ].join('\n');
+
+    // Existing Sirius in seed deduplicates Sirius from HYG, while Sol & GhostStar (dist >= 100000) skip.
+    const existingIds = collectNormalizedCatalogIds({
+      catalogStars: [{ name: 'Sirius', sourceId: 'sirius', meta: { catalogIds: ['HIP 32349'] } }],
+    });
+    const hygRes = parseHygCsvRows(hygCsv, { existingIds });
+    expect(hygRes.stars.length).toBe(2);
+    expect(hygRes.duplicates).toBe(1);
+    expect(hygRes.skipped).toBe(2);
+    expect(hygRes.stars[0].name).toBe('Arcturus');
+    expect(hygRes.stars[0].raDeg).toBeCloseTo(14.261021 * 15, 3);
+    expect(hygRes.stars[0].spectralClass).toBe('K');
+    expect(hygRes.stars[1].name).toBe('Polaris');
+    expect(hygRes.stars[1].isLandmark).toBe(true);
+
+    // Gaia SNR filter + spatial deduplication against Arcturus (HIP 69673)
+    const starIndex = buildStarSpatialIndex(hygRes.stars);
+    const gaiaCsv = [
+      'source_id,ra,dec,parallax,parallax_over_error,phot_g_mean_mag,bp_rp,teff_gspphot',
+      `101,${14.261021 * 15},19.182409,88.83,220.0,0.1,1.3,4300`,
+      '102,180.0,45.0,10.0,2.5,9.0,0.8,5600',
+      '103,182.0,-30.0,12.5,45.0,9.2,0.55,6100',
+    ].join('\n');
+    const gaiaRes = parseGaiaCsvRows(gaiaCsv, {
+      startIndex: 240_000,
+      minSnr: 5,
+      existingIds,
+      existingStarIndex: starIndex,
+    });
+    expect(gaiaRes.duplicates).toBe(1); // Arcturus spatial duplicate caught!
+    expect(gaiaRes.skipped).toBe(1); // SNR 2.5 <= 5 filtered!
+    expect(gaiaRes.stars.length).toBe(1);
+    expect(gaiaRes.stars[0].nodeIndex).toBe(240_000);
+  });
+
+  it('enforces OpenNGC Option O1 verified distances only, SIMBAD lookup, morphology, and seed dedupe', () => {
+    expect(normalizeCatalogId('NGC 0224')).toBe('NGC224');
+    expect(normalizeCatalogId('M 042')).toBe('M42');
+
+    const simbadCsv = [
+      'id,dist,unit',
+      'M  87,16.4,Mpc',
+      'NGC 6853,417,pc',
+      'NGC 6210,2.04,kpc',
+    ].join('\n');
+    const distanceLookup = parseSimbadDistanceCsv(simbadCsv);
+    expect(distanceLookup.get('M87')?.distMpc).toBeCloseTo(16.4, 3);
+    expect(distanceLookup.get('NGC6853')?.distLy).toBeCloseTo(417 * 3.261563777, 1);
+
+    const openNgcCsv = [
+      'Name;Type;RA;Dec;Const;MajAx;Hubble;M;NGC;IC;Common names',
+      'NGC 0224;G;00:42:44.3;+41:16:09;And;177.8;Sb;31;224;;Andromeda Galaxy',
+      'NGC 1300;G;03:19:41.1;-19:24:40;Eri;6.2;SBbc;;1300;;',
+      'NGC 4486;G;12:30:49.4;+12:23:28;Vir;7.2;E0;87;4486;;',
+      'NGC 6853;PN;19:59:36.3;+22:43:16;Vul;8.0;;27;6853;;Dumbbell Nebula',
+      'NGC 6210;PN;16:44:29.5;+23:47:59;Her;0.33;;;6210;;Turtle Nebula',
+      'NGC 9999;G;01:00:00.0;+10:00:00;Psc;2.0;Sc;;9999;;NoDistanceGalaxy',
+    ].join('\n');
+
+    // Mark NGC 224 and M 87 as already present in local-seed, and supply NGC 1300 in distanceLookup
+    distanceLookup.set('NGC1300', { distMpc: 18.8, distLy: 18.8e6 * 3.26156, source: 'test' });
+    const existingIds = new Set(['NGC224', 'M87']);
+
+    const out = parseOpenNgcCsvRows(openNgcCsv, {
+      requireDistance: true,
+      distanceLookup,
+      existingIds,
+    });
+    expect(out.duplicates).toBe(2); // NGC 0224 & NGC 4486 (alias M 87) deduplicated!
+    expect(out.skippedNoDistance).toBe(1); // NGC 9999 skipped (NO artificial 12 Mpc shell!)
+    expect(out.entities.length).toBe(3);
+
+    const ngc1300 = out.entities.find((e) => e.id === 'openngc-ngc-1300');
+    expect(ngc1300?.kind).toBe('galaxy');
+    expect(ngc1300?.payload?.galaxyRecipe?.morphology).toBe('barred-spiral');
+
+    const dumbbell = out.entities.find((e) => e.id === 'openngc-ngc-6853');
+    expect(dumbbell?.kind).toBe('nebula');
+    expect(dumbbell?.payload?.nebulaRecipe?.morphology).toBe('planetary');
   });
 });

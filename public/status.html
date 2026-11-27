@@ -86,7 +86,7 @@
   <body>
     <main>
       <h1>Cairn <span>build status</span></h1>
-      <p class="meta">Updated 2026-11-27 · update 21 · branch <code>agent/antigravity-v2-skeleton</code> · 511 tests passing · see also <code>docs/issues/status.md</code></p>
+      <p class="meta">Updated 2026-11-27 · update 22 · branch <code>agent/antigravity-v2-skeleton</code> · 527 tests passing · see also <code>docs/issues/status.md</code></p>
       <p class="lede">
         <strong>Target:</strong> one seamless, infinite WebGPU universe where accurate astronomy
         around Sol and the Local Group coexists alongside hand-authored sci-fi canons, colossal
@@ -95,13 +95,14 @@
       </p>
       <p class="lede">
         <strong>Current state (AMD RDNA-3, <code>rich</code> tier):</strong> <code>v2/0.0.0.0</code>
-        infinite spatial grid, catalogs + SQLite/IndexedDB world store, 3D volumetric Milky Way,
-        Keplerian Sol (22 moons, rings, belts, comets), filamentary nebulae, Phase A HDR + AgX +
-        auto-exposure, and Phase B1–B3 true 3D stars, Hillaire atmosphere LUTs &amp; compute-baked
-        <code>1024²×6</code> planet cubemaps run live at
-        <strong>1080p: <code>165 FPS</code> (<code>2.16–2.79 ms</code> total GPU across Sol &amp; procedural worlds)</strong>
-        and <strong>4K: <code>165 FPS</code> Sol/Milky Way, <code>106 FPS</code> Sgr A*</strong> with
-        zero WebGPU errors, gated by <code>docs/rubrics/cairn-visual.md</code>.
+        infinite spatial grid, 3D volumetric Milky Way, Keplerian Sol (22 moons, rings, belts,
+        comets), Phase A HDR + AgX, Phase B1–B3 Hillaire LUTs &amp; <code>1024²×6</code> POM
+        planet cubemaps, living depth/motion across stars, atmospheres, gas giants &amp;
+        black holes, and Option A portable SQLite v2 persistence (<strong>108,400</strong> real
+        HYG/Gaia DR3 + seed stars + <strong>5,630</strong> verified-distance OpenNGC &amp; curated entities,
+        <code>4.96 MB</code> <code>CSTR</code> binary stream) run live at
+        <strong>1080p: <code>224–302 FPS</code>+</strong> and <strong>4K: <code>78–165 FPS</code></strong>
+        with zero WebGPU errors, gated by <code>docs/rubrics/cairn-visual.md</code>.
       </p>
 
       <h2>Up Next — Active Execution Plan</h2>
@@ -111,9 +112,14 @@
         </thead>
         <tbody>
           <tr>
-            <td>Hillclimb 2</td>
-            <td class="task">Phase A+B visual polish &amp; continuity iteration<em>8-iteration gate against <code>docs/rubrics/cairn-visual.md</code> targeting Phase B stars, Hillaire atmospheres &amp; baked planet cubemaps alongside nebulae, exotic phenomena, and the deferred galaxy exterior↔interior 1-scroll transition pop.</em></td>
+            <td>Nebulae</td>
+            <td class="task">Nebula scale reassessment &amp; visual quality fine-tuning<em>Re-assess volumetric nebula physical vs. visual scale across 0.3–110 ly extents before fine-tuning quality and morphology detail for curated + OpenNGC nebulae.</em></td>
             <td class="status s-now">Next up</td>
+          </tr>
+          <tr>
+            <td>Hillclimb 2</td>
+            <td class="task">Phase A+B visual polish &amp; continuity iteration<em>8-iteration gate against <code>docs/rubrics/cairn-visual.md</code> targeting depth/motion passes alongside nebulae, exotic phenomena, and the deferred galaxy exterior↔interior 1-scroll transition pop.</em></td>
+            <td class="status s-next">Planned</td>
           </tr>
           <tr>
             <td>Phase C1</td>
@@ -127,7 +133,7 @@
           </tr>
           <tr>
             <td>P3-Data</td>
-            <td class="task">Large-scale IRL catalog expansion<em>Additive HYG/Gaia bright stars, OpenNGC nebulae/clusters, and exoplanet hosts streamed via <code>public/catalog/</code> chunks with zero engine changes.</em></td>
+            <td class="task">Further IRL catalog &amp; exoplanet host expansion<em>Additive deep Gaia DR3 tiers and confirmed exoplanet host systems layered cleanly into SQLite <code>catalog_stars</code> and <code>entities</code> with zero engine changes.</em></td>
             <td class="status s-later">Long-term</td>
           </tr>
           <tr>
@@ -222,6 +228,16 @@
           <tr>
             <td>Phase B1–B3</td>
             <td class="task">True 3D stars, Hillaire atmosphere LUTs &amp; baked planet cubemaps (<code>85b3238</code>, <code>0a56054</code>, <code>3de023a</code>)<em>Planck blackbody icosphere stars with curl-Voronoi granulation &amp; 3D prominence arches; <code>256×64×8</code> + <code>32×32×8</code> multi-scattering LUTs across 8 archetypes; and 4-slot LRU <code>1024²×6</code> compute-baked planet cubemap arrays (+ dormant <code>PlanetMacroOverlayProvider</code> seam).</em></td>
+            <td class="status s-done">Done</td>
+          </tr>
+          <tr>
+            <td>Depth &amp; Motion</td>
+            <td class="task">Living stars &amp; Passes 1–4 3D surface relief + continuous motion (<code>0b40523</code>..<code>240ca99</code>)<em>Parallax granulation, coronal loops/filaments &amp; differential solar rotation; planetary cloud parallax, ocean glint, polar auroras &amp; zonal giant bands; 4-step POM rocky relief; and ring-free flared black-hole discs, helical jets &amp; SNR/PWN ripples (4K <code>78–127 FPS</code>).</em></td>
+            <td class="status s-done">Done</td>
+          </tr>
+          <tr>
+            <td>Option A + IRL</td>
+            <td class="task">Portable SQLite v2 binary catalog pipeline &amp; first IRL ingestion (<code>32ecf10</code>+)<em>Postgres-portable <code>catalog_stars</code> + <code>CSTR</code> binary stream (<code>/api/world/galaxy-stars.bin</code>), dynamic GPU star buffer capacity, and 108,400 HYG/Gaia DR3 + seed stars + 5,630 verified-distance OpenNGC &amp; curated entities persisted in <code>data/cairn-world.sqlite</code>.</em></td>
             <td class="status s-done">Done</td>
           </tr>
           <tr>
