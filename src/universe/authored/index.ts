@@ -51,6 +51,7 @@ export function authoredSystemFor(address: Address): StarSystem | null {
   return (
     ACTIVE_WORLD_CACHE.systemFor(address) ??
     BY_ADDRESS.get(formatAddress(address)) ??
+    ACTIVE_WORLD_CACHE.resolveCatalogStarSystem(address) ??
     DEFAULT_CATALOG_REGISTRY.systemFor(address) ??
     null
   );

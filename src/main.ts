@@ -44,6 +44,7 @@ import {
   getWorldStatusSummary,
   hydrateWorldForGalaxy,
   initWorldStore,
+  prefetchCatalogStarDetail,
 } from './universe/persistence';
 import {
   generateGalaxy,
@@ -1890,6 +1891,7 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
           DEFAULT_CATALOG_REGISTRY.loadGalaxyCatalog(v2Obj),
           hydrateWorldForGalaxy(v2Obj, cell),
         ]);
+        await prefetchCatalogStarDetail(state.address);
       } else {
         await hydrateWorldForGalaxy(null, { cx: 0, cy: 0, cz: 0 });
       }

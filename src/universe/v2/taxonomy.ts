@@ -119,6 +119,7 @@ export function classifyIntergalactic(seed: string, objectAddress: Address): Int
 export function classifyNode(seed: string, nodeAddress: Address): NodeKind {
   const authored = ACTIVE_WORLD_CACHE.nodeByAddr(nodeAddress);
   if (authored) return authored.kind as NodeKind;
+  if (ACTIVE_WORLD_CACHE.hasCatalogStar(nodeAddress)) return 'star-system';
   const catalog = DEFAULT_CATALOG_REGISTRY.nodeByAddress(nodeAddress);
   if (catalog) return catalog.entry.kind;
   if (formatAddress(nodeAddress) === V2_SOL_ADDRESS_STR) return 'star-system';

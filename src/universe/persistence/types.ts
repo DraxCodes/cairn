@@ -195,6 +195,52 @@ export interface WorldPack {
   readonly networkMembers: readonly NetworkMemberRecord[];
 }
 
+export type CatalogSpectralClass = 'M' | 'K' | 'G' | 'F' | 'A' | 'B' | 'O';
+
+export interface CatalogStarPackedView {
+  readonly galaxyAddress: string;
+  readonly count: number;
+  readonly x: Float64Array;
+  readonly y: Float64Array;
+  readonly z: Float64Array;
+  readonly sector: Int32Array;
+  readonly nodeIndex: Int32Array;
+  readonly brightness: Float32Array;
+  readonly size: Float32Array;
+  readonly colorRgb: Uint8Array;
+  readonly flags: Uint8Array;
+}
+
+export interface CatalogStarDetail {
+  readonly address: string;
+  readonly galaxyAddress: string;
+  readonly regionId: string;
+  readonly packId: string;
+  readonly source: string;
+  readonly sourceId: string;
+  readonly sector: number;
+  readonly nodeIndex: number;
+  readonly name?: string;
+  readonly spectralClass: CatalogSpectralClass;
+  readonly offsetM: Vec3;
+  readonly color: Rgb;
+  readonly brightness: number;
+  readonly size: number;
+  readonly absMag?: number;
+  readonly appMag?: number;
+  readonly distLy?: number;
+  readonly raDeg?: number;
+  readonly decDeg?: number;
+  readonly lDeg?: number;
+  readonly bDeg?: number;
+  readonly tempK?: number;
+  readonly cell: { readonly x: number; readonly y: number; readonly z: number };
+  readonly isLandmark: boolean;
+  readonly meta: Readonly<Record<string, unknown>>;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
 export interface WorldStoreStatus {
   readonly ok: boolean;
   readonly backend: 'sqlite' | 'postgres' | 'indexeddb' | 'memory';
@@ -208,6 +254,7 @@ export interface WorldStoreStatus {
     readonly archetypes: number;
     readonly connections: number;
     readonly networks: number;
+    readonly catalogStars?: number;
   };
 }
 
@@ -219,6 +266,13 @@ export interface WorldStore {
 
   queryByGalaxy(galaxyAddress: string): Promise<readonly WorldEntity[]>;
   queryByCells(cellKeys: readonly string[]): Promise<readonly WorldEntity[]>;
+  queryGalaxyStarsBinary?(galaxyAddress: string, limit?: number): Promise<CatalogStarPackedView | null>;
+  getCatalogStarByAddress?(address: string): Promise<CatalogStarDetail | null>;
+  searchCatalogStars?(
+    query: string,
+    galaxyAddress?: string,
+    limit?: number,
+  ): Promise<readonly CatalogStarDetail[]>;
   getEntityByAddress(address: string): Promise<WorldEntity | null>;
   upsertEntity(entity: WorldEntity): Promise<WorldEntity>;
   deleteEntity(id: string): Promise<boolean>;

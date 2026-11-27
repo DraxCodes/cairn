@@ -99,6 +99,43 @@ export function createWorldApiHandler(repo, options = {}) {
         return;
       }
 
+      if (method === 'GET' && reqPath === '/galaxy-stars.bin') {
+        const address = parsedUrl.searchParams.get('address') || '';
+        const limitParam = parsedUrl.searchParams.get('limit');
+        const minBrightParam = parsedUrl.searchParams.get('minBrightness');
+        const bin = address
+          ? await repo.queryCatalogStarsBinary(address, {
+              limit: limitParam ? Number(limitParam) : undefined,
+              minBrightness:
+                minBrightParam !== null && minBrightParam !== '' ? Number(minBrightParam) : undefined,
+            })
+          : new Uint8Array(0);
+        res.statusCode = 200;
+        res.setHeader('Content-Type', 'application/octet-stream');
+        res.setHeader('Cache-Control', 'no-cache');
+        res.end(Buffer.from(bin.buffer, bin.byteOffset, bin.byteLength));
+        return;
+      }
+
+      if (method === 'GET' && reqPath === '/catalog-star') {
+        const address = parsedUrl.searchParams.get('address') || '';
+        const star = address ? await repo.getCatalogStarByAddress(address) : null;
+        sendJson(res, 200, { ok: true, star });
+        return;
+      }
+
+      if (method === 'GET' && reqPath === '/catalog-stars/search') {
+        const q = parsedUrl.searchParams.get('q') || '';
+        const galaxyAddress = parsedUrl.searchParams.get('galaxy') || undefined;
+        const limitParam = parsedUrl.searchParams.get('limit');
+        const stars = await repo.searchCatalogStars(q, {
+          galaxyAddress,
+          limit: limitParam ? Number(limitParam) : undefined,
+        });
+        sendJson(res, 200, { ok: true, stars });
+        return;
+      }
+
       if (method === 'GET' && reqPath === '/cells') {
         const raw = parsedUrl.searchParams.get('keys') || '';
         const keys = raw.split(',').map((s) => s.trim()).filter(Boolean);
@@ -262,6 +299,16 @@ export function createWorldApiHandler(repo, options = {}) {
       if (method === 'POST' && reqPath === '/snapshot') {
         const ndjson = await readBodyText(req);
         const result = await repo.importSnapshotNdjson(ndjson);
+        sendJson(res, 200, { ok: true, ...result });
+        return;
+      }
+
+      if (method === 'POST' && reqPath === '/catalog-stars/batch') {
+        const body = await readJsonBody(req);
+        const stars = Array.isArray(body?.stars) ? body.stars : [];
+        const result = await repo.upsertCatalogStarsBatch(stars, {
+          replacePackId: body?.replacePack && body?.packId ? String(body.packId) : undefined,
+        });
         sendJson(res, 200, { ok: true, ...result });
         return;
       }

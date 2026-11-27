@@ -1,8 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { encodeCatalogStarsBinary } from './catalog-star-binary.mjs';
 
-export const WORLD_SCHEMA_VERSION = 1;
+export const WORLD_SCHEMA_VERSION = 2;
 
 const DDL_STATEMENTS = [
   `CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -118,6 +119,45 @@ const DDL_STATEMENTS = [
   )`,
   `CREATE INDEX IF NOT EXISTS idx_net_members_net ON network_members (network_id)`,
   `CREATE INDEX IF NOT EXISTS idx_net_members_addr ON network_members (address)`,
+  `CREATE TABLE IF NOT EXISTS catalog_stars (
+    address TEXT PRIMARY KEY,
+    galaxy_address TEXT NOT NULL,
+    region_id TEXT NOT NULL,
+    pack_id TEXT NOT NULL,
+    source TEXT NOT NULL,
+    source_id TEXT NOT NULL,
+    sector INTEGER NOT NULL,
+    node_index INTEGER NOT NULL,
+    name TEXT,
+    spectral_class TEXT NOT NULL,
+    r DOUBLE PRECISION NOT NULL,
+    g DOUBLE PRECISION NOT NULL,
+    b DOUBLE PRECISION NOT NULL,
+    brightness DOUBLE PRECISION NOT NULL,
+    size DOUBLE PRECISION NOT NULL,
+    abs_mag DOUBLE PRECISION,
+    app_mag DOUBLE PRECISION,
+    dist_ly DOUBLE PRECISION,
+    ra_deg DOUBLE PRECISION,
+    dec_deg DOUBLE PRECISION,
+    l_deg DOUBLE PRECISION,
+    b_deg DOUBLE PRECISION,
+    temp_k DOUBLE PRECISION,
+    x_m DOUBLE PRECISION NOT NULL,
+    y_m DOUBLE PRECISION NOT NULL,
+    z_m DOUBLE PRECISION NOT NULL,
+    cell_x INTEGER NOT NULL,
+    cell_y INTEGER NOT NULL,
+    cell_z INTEGER NOT NULL,
+    is_landmark INTEGER NOT NULL DEFAULT 0,
+    meta_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_cat_stars_galaxy_bright ON catalog_stars (galaxy_address, is_landmark DESC, brightness DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_cat_stars_galaxy_cell ON catalog_stars (galaxy_address, cell_x, cell_y, cell_z)`,
+  `CREATE INDEX IF NOT EXISTS idx_cat_stars_pack ON catalog_stars (pack_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_cat_stars_source ON catalog_stars (source, source_id)`,
 ];
 
 function nowIso() {
@@ -253,6 +293,38 @@ function rowToNetworkMember(row) {
   };
 }
 
+function rowToCatalogStar(row) {
+  return {
+    address: row.address,
+    galaxyAddress: row.galaxy_address,
+    regionId: row.region_id,
+    packId: row.pack_id,
+    source: row.source,
+    sourceId: row.source_id,
+    sector: row.sector,
+    nodeIndex: row.node_index,
+    ...(row.name != null ? { name: row.name } : {}),
+    spectralClass: row.spectral_class,
+    offsetM: { x: row.x_m, y: row.y_m, z: row.z_m },
+    color: [row.r, row.g, row.b],
+    brightness: row.brightness,
+    size: row.size,
+    ...(row.abs_mag != null ? { absMag: row.abs_mag } : {}),
+    ...(row.app_mag != null ? { appMag: row.app_mag } : {}),
+    ...(row.dist_ly != null ? { distLy: row.dist_ly } : {}),
+    ...(row.ra_deg != null ? { raDeg: row.ra_deg } : {}),
+    ...(row.dec_deg != null ? { decDeg: row.dec_deg } : {}),
+    ...(row.l_deg != null ? { lDeg: row.l_deg } : {}),
+    ...(row.b_deg != null ? { bDeg: row.b_deg } : {}),
+    ...(row.temp_k != null ? { tempK: row.temp_k } : {}),
+    cell: { x: row.cell_x, y: row.cell_y, z: row.cell_z },
+    isLandmark: Boolean(row.is_landmark),
+    meta: safeJsonParse(row.meta_json, {}),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
 /**
  * Portable async `WorldRepository` backed by Node 22's built-in `node:sqlite`.
  * Keeps every method async and every column PostgreSQL-portable so swapping to a
@@ -322,6 +394,7 @@ export class SqliteWorldRepository {
         archetypes: countOf('archetypes'),
         connections: countOf('connections'),
         networks: countOf('networks'),
+        catalogStars: countOf('catalog_stars'),
       },
     };
   }
@@ -883,6 +956,217 @@ export class SqliteWorldRepository {
       imported += 1;
     }
     return { imported };
+  }
+
+  async deleteCatalogStarsByPack(packId) {
+    const res = this.db.prepare('DELETE FROM catalog_stars WHERE pack_id = ?').run(packId);
+    return { deleted: Number(res.changes ?? 0) };
+  }
+
+  async upsertCatalogStarsBatch(stars, options = {}) {
+    const list = Array.isArray(stars) ? stars : [];
+    const ts = nowIso();
+    const stmt = this.db.prepare(
+      `INSERT INTO catalog_stars (
+        address, galaxy_address, region_id, pack_id, source, source_id,
+        sector, node_index, name, spectral_class,
+        x_m, y_m, z_m, r, g, b, brightness, size,
+        abs_mag, app_mag, dist_ly, ra_deg, dec_deg, l_deg, b_deg, temp_k,
+        cell_x, cell_y, cell_z, is_landmark, meta_json, created_at, updated_at
+      ) VALUES (
+        ?, ?, ?, ?, ?, ?,
+        ?, ?, ?, ?,
+        ?, ?, ?, ?, ?, ?, ?, ?,
+        ?, ?, ?, ?, ?, ?, ?, ?,
+        ?, ?, ?, ?, ?, ?, ?
+      )
+      ON CONFLICT(address) DO UPDATE SET
+        galaxy_address = excluded.galaxy_address,
+        region_id = excluded.region_id,
+        pack_id = excluded.pack_id,
+        source = excluded.source,
+        source_id = excluded.source_id,
+        sector = excluded.sector,
+        node_index = excluded.node_index,
+        name = excluded.name,
+        spectral_class = excluded.spectral_class,
+        x_m = excluded.x_m,
+        y_m = excluded.y_m,
+        z_m = excluded.z_m,
+        r = excluded.r,
+        g = excluded.g,
+        b = excluded.b,
+        brightness = excluded.brightness,
+        size = excluded.size,
+        abs_mag = excluded.abs_mag,
+        app_mag = excluded.app_mag,
+        dist_ly = excluded.dist_ly,
+        ra_deg = excluded.ra_deg,
+        dec_deg = excluded.dec_deg,
+        l_deg = excluded.l_deg,
+        b_deg = excluded.b_deg,
+        temp_k = excluded.temp_k,
+        cell_x = excluded.cell_x,
+        cell_y = excluded.cell_y,
+        cell_z = excluded.cell_z,
+        is_landmark = excluded.is_landmark,
+        meta_json = excluded.meta_json,
+        updated_at = excluded.updated_at`,
+    );
+
+    let inTx = false;
+    try {
+      this.db.exec('BEGIN;');
+      inTx = true;
+      if (options.replacePackId) {
+        this.db.prepare('DELETE FROM catalog_stars WHERE pack_id = ?').run(options.replacePackId);
+      }
+      for (const s of list) {
+        const xm = s.offsetM?.x ?? s.xM ?? 0;
+        const ym = s.offsetM?.y ?? s.yM ?? 0;
+        const zm = s.offsetM?.z ?? s.zM ?? 0;
+        const col = Array.isArray(s.color) ? s.color : [s.r ?? 1, s.g ?? 1, s.b ?? 1];
+        const cellX = s.cell?.x ?? s.cellX ?? 0;
+        const cellY = s.cell?.y ?? s.cellY ?? 0;
+        const cellZ = s.cell?.z ?? s.cellZ ?? 0;
+        stmt.run(
+          s.address,
+          s.galaxyAddress,
+          s.regionId ?? 'local-group',
+          s.packId ?? 'gaia-dr3',
+          s.source ?? 'gaia-dr3',
+          String(s.sourceId ?? s.id ?? s.address),
+          s.sector | 0,
+          s.nodeIndex | 0,
+          s.name ?? null,
+          s.spectralClass ?? 'G',
+          xm,
+          ym,
+          zm,
+          col[0] ?? 1,
+          col[1] ?? 1,
+          col[2] ?? 1,
+          s.brightness ?? 0.5,
+          s.size ?? 1.0,
+          s.absMag ?? null,
+          s.appMag ?? null,
+          s.distLy ?? null,
+          s.raDeg ?? null,
+          s.decDeg ?? null,
+          s.lDeg ?? null,
+          s.bDeg ?? null,
+          s.tempK ?? null,
+          cellX | 0,
+          cellY | 0,
+          cellZ | 0,
+          s.isLandmark ? 1 : 0,
+          JSON.stringify(s.meta ?? {}),
+          s.createdAt || ts,
+          s.updatedAt || ts,
+        );
+      }
+      this.db.exec('COMMIT;');
+      inTx = false;
+      return { upserted: list.length };
+    } catch (err) {
+      if (inTx) {
+        try {
+          this.db.exec('ROLLBACK;');
+        } catch {
+          // ignore rollback secondary failure
+        }
+      }
+      throw err;
+    }
+  }
+
+  async queryCatalogStarsBinary(galaxyAddress, options = {}) {
+    const rawLimit = Number(options.limit);
+    const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(500_000, Math.floor(rawLimit)) : 120_000;
+    const minBrightness =
+      typeof options.minBrightness === 'number' && Number.isFinite(options.minBrightness)
+        ? options.minBrightness
+        : null;
+    const rows =
+      minBrightness !== null
+        ? this.db
+            .prepare(
+              `SELECT x_m, y_m, z_m, sector, node_index, brightness, size, r, g, b, is_landmark, spectral_class
+               FROM catalog_stars
+               WHERE galaxy_address = ? AND (is_landmark = 1 OR brightness >= ?)
+               ORDER BY is_landmark DESC, brightness DESC
+               LIMIT ?`,
+            )
+            .all(galaxyAddress, minBrightness, limit)
+        : this.db
+            .prepare(
+              `SELECT x_m, y_m, z_m, sector, node_index, brightness, size, r, g, b, is_landmark, spectral_class
+               FROM catalog_stars
+               WHERE galaxy_address = ?
+               ORDER BY is_landmark DESC, brightness DESC
+               LIMIT ?`,
+            )
+            .all(galaxyAddress, limit);
+    return encodeCatalogStarsBinary(rows);
+  }
+
+  async getCatalogStarByAddress(address) {
+    const row = this.db.prepare('SELECT * FROM catalog_stars WHERE address = ?').get(address);
+    return row ? rowToCatalogStar(row) : null;
+  }
+
+  async searchCatalogStars(query, options = {}) {
+    const q = String(query ?? '').trim();
+    if (!q) return [];
+    const like = `%${q}%`;
+    const rawLimit = Number(options.limit);
+    const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(100, Math.floor(rawLimit)) : 25;
+    const galaxy = options.galaxyAddress ? String(options.galaxyAddress) : null;
+    const rows = galaxy
+      ? this.db
+          .prepare(
+            `SELECT * FROM catalog_stars
+             WHERE galaxy_address = ? AND (name LIKE ? OR source_id LIKE ? OR address LIKE ?)
+             ORDER BY is_landmark DESC, brightness DESC
+             LIMIT ?`,
+          )
+          .all(galaxy, like, like, like, limit)
+      : this.db
+          .prepare(
+            `SELECT * FROM catalog_stars
+             WHERE (name LIKE ? OR source_id LIKE ? OR address LIKE ?)
+             ORDER BY is_landmark DESC, brightness DESC
+             LIMIT ?`,
+          )
+          .all(like, like, like, limit);
+    return rows.map(rowToCatalogStar);
+  }
+
+  async upsertEntitiesBatch(entities, options = {}) {
+    const list = Array.isArray(entities) ? entities : [];
+    let inTx = false;
+    try {
+      this.db.exec('BEGIN;');
+      inTx = true;
+      if (options.replacePackId) {
+        this.db.prepare('DELETE FROM entities WHERE pack_id = ?').run(options.replacePackId);
+      }
+      for (const e of list) {
+        await this.upsertEntity(e);
+      }
+      this.db.exec('COMMIT;');
+      inTx = false;
+      return { upserted: list.length };
+    } catch (err) {
+      if (inTx) {
+        try {
+          this.db.exec('ROLLBACK;');
+        } catch {
+          // ignore rollback secondary failure
+        }
+      }
+      throw err;
+    }
   }
 
   close() {

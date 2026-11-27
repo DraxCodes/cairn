@@ -292,6 +292,8 @@ export function v2NodeName(seed: string, address: Address, kind: NodeKind): stri
   if (authored) return ACTIVE_WORLD_CACHE.formatDisplayName(authored);
   const catalog = DEFAULT_CATALOG_REGISTRY.nodeByAddress(address);
   if (catalog) return catalog.entry.name;
+  const dbStar = ACTIVE_WORLD_CACHE.catalogStarDetail(address);
+  if (dbStar) return dbStar.name ?? `${dbStar.source.toUpperCase()} ${dbStar.sourceId}`;
 
   const formatted = formatAddress(address);
   if (formatted === SOL_ADDRESS_STR) return 'Sol';

@@ -3,8 +3,11 @@
  * standalone `server/serve.mjs`).
  */
 
+import { decodeCatalogStarsBinary } from './catalog-star-binary';
 import type {
   ArchetypeRecord,
+  CatalogStarDetail,
+  CatalogStarPackedView,
   CivilizationRecord,
   ConnectionRecord,
   CosmicRegion,
@@ -94,6 +97,59 @@ export class RemoteWorldStore implements WorldStore {
       `/cells?keys=${encodeURIComponent(cellKeys.join(','))}`,
     );
     return res.entities ?? [];
+  }
+
+  private async tryGetJson<T>(path: string): Promise<T | null> {
+    try {
+      const res = await fetch(`${this.baseUrl}${path}`);
+      if (!res.ok) return null;
+      return (await res.json()) as T;
+    } catch {
+      return null;
+    }
+  }
+
+  async queryGalaxyStarsBinary(
+    galaxyAddress: string,
+    limit: number = 120_000,
+  ): Promise<CatalogStarPackedView | null> {
+    try {
+      const res = await fetch(
+        `${this.baseUrl}/galaxy-stars.bin?address=${encodeURIComponent(galaxyAddress)}&limit=${encodeURIComponent(String(limit))}`,
+      );
+      if (!res.ok) return null;
+      const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
+      if (contentType.includes('text/html') || contentType.includes('application/json')) {
+        return null;
+      }
+      const buf = await res.arrayBuffer();
+      if (buf.byteLength < 16) return null;
+      return decodeCatalogStarsBinary(galaxyAddress, buf);
+    } catch {
+      return null;
+    }
+  }
+
+  async getCatalogStarByAddress(address: string): Promise<CatalogStarDetail | null> {
+    const json = await this.tryGetJson<{ star?: CatalogStarDetail | null }>(
+      `/catalog-star?address=${encodeURIComponent(address)}`,
+    );
+    return json?.star ?? null;
+  }
+
+  async searchCatalogStars(
+    query: string,
+    galaxyAddress?: string,
+    limit: number = 25,
+  ): Promise<readonly CatalogStarDetail[]> {
+    const q = query.trim();
+    if (!q) return [];
+    const qs = new URLSearchParams({ q, limit: String(limit) });
+    if (galaxyAddress) qs.set('galaxy', galaxyAddress);
+    const json = await this.tryGetJson<{ stars?: CatalogStarDetail[] }>(
+      `/catalog-stars/search?${qs.toString()}`,
+    );
+    return json?.stars ?? [];
   }
 
   async getEntityByAddress(address: string): Promise<WorldEntity | null> {

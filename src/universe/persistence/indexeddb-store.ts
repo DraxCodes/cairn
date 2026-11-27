@@ -5,6 +5,8 @@
 
 import type {
   ArchetypeRecord,
+  CatalogStarDetail,
+  CatalogStarPackedView,
   CivilizationRecord,
   ConnectionRecord,
   CosmicRegion,
@@ -179,6 +181,7 @@ export class IndexedDbWorldStore implements WorldStore {
         archetypes: archetypes.length,
         connections: connections.length,
         networks: networks.length,
+        catalogStars: 0,
       },
     };
   }
@@ -210,6 +213,18 @@ export class IndexedDbWorldStore implements WorldStore {
     const set = new Set(cellKeys);
     const all = await this.getAll<WorldEntity>('entities');
     return all.filter((e) => e.cellKey && set.has(e.cellKey));
+  }
+
+  async queryGalaxyStarsBinary(): Promise<CatalogStarPackedView | null> {
+    return null;
+  }
+
+  async getCatalogStarByAddress(): Promise<CatalogStarDetail | null> {
+    return null;
+  }
+
+  async searchCatalogStars(): Promise<readonly CatalogStarDetail[]> {
+    return [];
   }
 
   async getEntityByAddress(address: string): Promise<WorldEntity | null> {

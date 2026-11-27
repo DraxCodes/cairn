@@ -10,6 +10,7 @@ import { SOL_SYSTEM } from '../authored/sol';
 import {
   AU_M,
   buildCatalogPlanet,
+  generateSystem,
   orbitalPeriodSeconds,
   SIZE_FRACTION,
   starProfile,
@@ -18,6 +19,7 @@ import {
   type StarClass,
   type StarSystem,
 } from '../system';
+import { packCatalogNodeKey, unpackStarSpectralClass } from './catalog-star-binary';
 import {
   astroCoordToIntergalacticRootM,
   astroCoordToMilkyWayOffsetM,
@@ -30,6 +32,8 @@ import type { CatalogStarPlanetSpec } from '../catalog/types';
 import { v2ObjectOf } from '../v2/address';
 import type { GalaxyOrientationAngles } from '../v2/galaxy-motion';
 import type {
+  CatalogStarDetail,
+  CatalogStarPackedView,
   CivilizationRecord,
   ConnectionRecord,
   CosmicRegion,
@@ -210,6 +214,10 @@ export class WorldRuntimeCache {
   private readonly nodesByGalaxy = new Map<string, WorldEntity[]>();
   private readonly nodeByAddress = new Map<string, WorldEntity>();
   private readonly systemsByAddress = new Map<string, StarSystem>();
+  private readonly catalogStarsByGalaxy = new Map<string, CatalogStarPackedView>();
+  private readonly catalogStarIndexByGalaxy = new Map<string, Map<number, number>>();
+  private readonly catalogStarDetails = new Map<string, CatalogStarDetail>();
+  private readonly catalogStarSystems = new Map<string, StarSystem>();
   private readonly civilizations: CivilizationRecord[] = [];
   private readonly connections: ConnectionRecord[] = [];
   private readonly networks: NetworkWithMembers[] = [];
@@ -299,6 +307,87 @@ export class WorldRuntimeCache {
     return this.systemsByAddress.get(formatAddress(address)) ?? null;
   }
 
+  private static normalizeGalaxyKey(addrOrStr: Address | string): string {
+    if (typeof addrOrStr === 'string') {
+      return addrOrStr.replace(/^v\d+\//, '');
+    }
+    return `${addrOrStr.levels[0] ?? 0}.${addrOrStr.levels[1] ?? 0}.${addrOrStr.levels[2] ?? 0}.${addrOrStr.levels[3] ?? 0}`;
+  }
+
+  setGalaxyCatalogStars(galaxyAddress: string, packed: CatalogStarPackedView | null): void {
+    const key = WorldRuntimeCache.normalizeGalaxyKey(galaxyAddress);
+    this.catalogStarSystems.clear();
+    if (!packed || packed.count === 0) {
+      this.catalogStarsByGalaxy.delete(key);
+      this.catalogStarIndexByGalaxy.delete(key);
+      return;
+    }
+    this.catalogStarsByGalaxy.set(key, packed);
+    const idxMap = new Map<number, number>();
+    for (let i = 0; i < packed.count; i += 1) {
+      idxMap.set(
+        packCatalogNodeKey(packed.sector[i]!, packed.nodeIndex[i]!),
+        i,
+      );
+    }
+    this.catalogStarIndexByGalaxy.set(key, idxMap);
+  }
+
+  catalogStarsInGalaxy(galaxyAddress: Address | string): CatalogStarPackedView | null {
+    if (this.catalogStarsByGalaxy.size === 0) return null;
+    return this.catalogStarsByGalaxy.get(WorldRuntimeCache.normalizeGalaxyKey(galaxyAddress)) ?? null;
+  }
+
+  private lookupCatalogStarIndex(address: Address): {
+    readonly packed: CatalogStarPackedView;
+    readonly index: number;
+  } | null {
+    if (this.catalogStarsByGalaxy.size === 0) return null;
+    if (address.version !== 2 || address.levels.length < 6) return null;
+    const gKey = WorldRuntimeCache.normalizeGalaxyKey(address);
+    const idxMap = this.catalogStarIndexByGalaxy.get(gKey);
+    if (!idxMap) return null;
+    const rowIdx = idxMap.get(
+      packCatalogNodeKey(address.levels[4]!, address.levels[5]!),
+    );
+    if (rowIdx === undefined) return null;
+    const packed = this.catalogStarsByGalaxy.get(gKey);
+    return packed ? { packed, index: rowIdx } : null;
+  }
+
+  hasCatalogStar(address: Address): boolean {
+    return this.lookupCatalogStarIndex(address) !== null;
+  }
+
+  catalogStarSpectralClass(address: Address): StarClass | 'B' | 'O' | null {
+    const hit = this.lookupCatalogStarIndex(address);
+    if (!hit) return null;
+    return unpackStarSpectralClass(hit.packed.flags[hit.index]!);
+  }
+
+  resolveCatalogStarSystem(address: Address): StarSystem | null {
+    const hit = this.lookupCatalogStarIndex(address);
+    if (!hit) return null;
+    const key = formatAddress(address);
+    const cached = this.catalogStarSystems.get(key);
+    if (cached) return cached;
+    const specClass = unpackStarSpectralClass(hit.packed.flags[hit.index]!);
+    const generated = generateSystem('cairn-catalog', address);
+    const star = resolveStarSpec(specClass);
+    const sys: StarSystem = { ...generated, star };
+    this.catalogStarSystems.set(key, sys);
+    return sys;
+  }
+
+  setCatalogStarDetail(detail: CatalogStarDetail): void {
+    this.catalogStarDetails.set(detail.address, detail);
+  }
+
+  catalogStarDetail(address: Address): CatalogStarDetail | null {
+    if (this.catalogStarDetails.size === 0) return null;
+    return this.catalogStarDetails.get(formatAddress(address)) ?? null;
+  }
+
   rootPositionForObject(address: Address): RootPosition | null {
     const entity = this.intergalacticByAddress(address);
     if (!entity) return null;
@@ -354,6 +443,10 @@ export class WorldRuntimeCache {
     this.nodesByGalaxy.clear();
     this.nodeByAddress.clear();
     this.systemsByAddress.clear();
+    this.catalogStarsByGalaxy.clear();
+    this.catalogStarIndexByGalaxy.clear();
+    this.catalogStarDetails.clear();
+    this.catalogStarSystems.clear();
     this.civilizations.length = 0;
     this.connections.length = 0;
     this.networks.length = 0;

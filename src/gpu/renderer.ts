@@ -418,13 +418,24 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     size: GALAXY_BYTES,
     usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
   });
-  const galaxyCapacity = Math.max(GALAXY_MAX_INSTANCES, (options.galaxy?.stars.length ?? 0) + 512);
-  const galaxyInstanceData = new Float32Array(galaxyCapacity * GALAXY_INSTANCE_FLOATS);
-  const galaxyInstanceBuffer = device.createBuffer({
+  let galaxyCapacity = Math.max(GALAXY_MAX_INSTANCES, (options.galaxy?.stars.length ?? 0) + 512);
+  let galaxyInstanceData = new Float32Array(galaxyCapacity * GALAXY_INSTANCE_FLOATS);
+  let galaxyInstanceBuffer = device.createBuffer({
     label: 'galaxy instances',
     size: Math.max(4, galaxyInstanceData.byteLength),
     usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
   });
+  const ensureGalaxyBufferCapacity = (requiredCount: number): void => {
+    if (requiredCount <= galaxyCapacity) return;
+    galaxyCapacity = Math.max(requiredCount + 1024, Math.ceil(galaxyCapacity * 1.5));
+    galaxyInstanceData = new Float32Array(galaxyCapacity * GALAXY_INSTANCE_FLOATS);
+    galaxyInstanceBuffer.destroy();
+    galaxyInstanceBuffer = device.createBuffer({
+      label: 'galaxy instances',
+      size: Math.max(4, galaxyInstanceData.byteLength),
+      usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+    });
+  };
 
   // ---- Field (neighbour galaxies) ------------------------------------------
   //
@@ -1354,6 +1365,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
         lastGalaxyStarFade = starFade;
       } else {
         frameGalaxyRepacked = true;
+        ensureGalaxyBufferCapacity(galaxy.stars.length + 512);
         const discNormal = v2Recipe ? galaxyDiscBasis(v2Recipe.orientation).normal : GALACTIC_PLANE_NORMAL;
         const legibility = galaxyLegibility(galaxy, viewCam, height, discNormal);
         const next = writeGalaxyFrame(

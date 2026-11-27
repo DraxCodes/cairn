@@ -9,7 +9,7 @@
 import { formatAddress, type Address } from '../../frame/address';
 import { fnv1a32 } from '../../lib/hash';
 import { createRng, type Rng } from '../../lib/random';
-import { DEFAULT_CATALOG_REGISTRY } from '../catalog';
+import { CATALOG_NODE_INDEX_MIN, DEFAULT_CATALOG_REGISTRY } from '../catalog';
 import {
   DISC_SCALE_LENGTH_FRACTION,
   DISC_THICKNESS_FRACTION,
@@ -20,7 +20,12 @@ import {
 } from '../disc';
 import { GALAXY_TIER_STARS, type Galaxy, type GalaxyStar, type GalaxyTier } from '../galaxy';
 import { sectorCountForSize, sectorIndexForAngle } from '../levels';
-import { ACTIVE_WORLD_CACHE, resolveEntityNodeOffsetM } from '../persistence';
+import {
+  ACTIVE_WORLD_CACHE,
+  packCatalogNodeKey,
+  resolveEntityNodeOffsetM,
+  unpackStarIsLandmark,
+} from '../persistence';
 import { GALAXY_RADIUS_MAX_M } from '../../render/scale';
 import { v2NodeAddress, v2ObjectOf, v2SmbhAddress } from './address';
 import {
@@ -525,27 +530,84 @@ export function mergeGalaxyExternalNodes(
   seed: string = 'ugb-0',
 ): Galaxy {
   const obj = v2ObjectOf(galaxyAddress) ?? galaxyAddress;
+  const packedStars = ACTIVE_WORLD_CACHE.catalogStarsInGalaxy(obj);
   const catalogNodes = DEFAULT_CATALOG_REGISTRY.nodesInGalaxy(obj);
   const authoredNodes = ACTIVE_WORLD_CACHE.nodesInGalaxy(obj);
-  if (catalogNodes.length === 0 && authoredNodes.length === 0) return galaxy;
+  if (!packedStars && catalogNodes.length === 0 && authoredNodes.length === 0) return galaxy;
 
   const recipe = galaxyRecipe(seed, obj);
   const stars = [...galaxy.stars];
-  const indexByAddr = new Map<string, number>();
-  for (let i = 0; i < stars.length; i += 1) {
-    indexByAddr.set(formatAddress(stars[i]!.address), i);
+
+  let needsProcOverride = false;
+  for (let i = 0; i < catalogNodes.length; i += 1) {
+    if (catalogNodes[i]!.entry.nodeIndex < CATALOG_NODE_INDEX_MIN) {
+      needsProcOverride = true;
+      break;
+    }
+  }
+  if (!needsProcOverride && authoredNodes.length > 0) {
+    for (let i = 0; i < authoredNodes.length; i += 1) {
+      const levels = authoredNodes[i]!.address.replace(/^v\d+\//, '').split('.');
+      const nodeIdx = Number(levels[5] ?? NaN);
+      if (!Number.isFinite(nodeIdx) || nodeIdx < CATALOG_NODE_INDEX_MIN) {
+        needsProcOverride = true;
+        break;
+      }
+    }
+  }
+
+  const indexByKey = new Map<number, number>();
+  const addressKey = (addr: Address): number | null =>
+    addr.levels.length >= 6 ? packCatalogNodeKey(addr.levels[4]!, addr.levels[5]!) : null;
+
+  if (needsProcOverride) {
+    for (let i = 0; i < stars.length; i += 1) {
+      const k = addressKey(stars[i]!.address);
+      if (k !== null) indexByKey.set(k, i);
+    }
   }
 
   const upsertStar = (star: GalaxyStar): void => {
-    const key = formatAddress(star.address);
-    const existingIdx = indexByAddr.get(key);
+    const k = addressKey(star.address);
+    const existingIdx = k !== null ? indexByKey.get(k) : undefined;
     if (existingIdx !== undefined) {
       stars[existingIdx] = star;
     } else {
-      indexByAddr.set(key, stars.length);
+      if (k !== null) indexByKey.set(k, stars.length);
       stars.push(star);
     }
   };
+
+  // Precedence order: bulk Layer 1.5 binary stars -> Layer 1 catalog JSON -> Layer 2 authored entities.
+  if (packedStars) {
+    const inv255 = 1 / 255;
+    for (let i = 0; i < packedStars.count; i += 1) {
+      const sec = packedStars.sector[i]!;
+      const nodeIdx = packedStars.nodeIndex[i]!;
+      const addr = v2NodeAddress(obj, sec, nodeIdx);
+      const cBase = i * 3;
+      const star: GalaxyStar = {
+        address: addr,
+        x: packedStars.x[i]!,
+        y: packedStars.y[i]!,
+        z: packedStars.z[i]!,
+        brightness: packedStars.brightness[i]!,
+        color: [
+          packedStars.colorRgb[cBase + 0]! * inv255,
+          packedStars.colorRgb[cBase + 1]! * inv255,
+          packedStars.colorRgb[cBase + 2]! * inv255,
+        ],
+        size: packedStars.size[i]!,
+        home: false,
+        landmark: unpackStarIsLandmark(packedStars.flags[i]!),
+      };
+      if (catalogNodes.length > 0 || authoredNodes.length > 0 || needsProcOverride) {
+        upsertStar(star);
+      } else {
+        stars.push(star);
+      }
+    }
+  }
 
   for (const cat of catalogNodes) {
     upsertStar({

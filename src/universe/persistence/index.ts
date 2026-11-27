@@ -12,6 +12,7 @@ import type { WorldStore, WorldStoreStatus } from './types';
 import { ACTIVE_WORLD_CACHE } from './world-cache';
 
 export * from './types';
+export * from './catalog-star-binary';
 export * from './indexeddb-store';
 export * from './remote-store';
 export * from './archetypes';
@@ -116,24 +117,42 @@ export async function hydrateWorldForGalaxy(
   const galaxyAddrStr = obj ? formatAddress(obj) : null;
 
   try {
-    const [cellEntities, galaxyEntities, civilizations, connections, regions] = await Promise.all([
-      store.queryByCells(cellKeys),
-      galaxyAddrStr ? store.queryByGalaxy(galaxyAddrStr) : Promise.resolve([]),
-      galaxyAddrStr ? store.listCivilizations({ galaxyAddress: galaxyAddrStr }) : Promise.resolve([]),
-      store.listConnections(),
-      store.listRegions(),
-    ]);
+    const [cellEntities, galaxyEntities, packedStars, civilizations, connections, regions] =
+      await Promise.all([
+        store.queryByCells(cellKeys),
+        galaxyAddrStr ? store.queryByGalaxy(galaxyAddrStr) : Promise.resolve([]),
+        galaxyAddrStr && store.queryGalaxyStarsBinary
+          ? store.queryGalaxyStarsBinary(galaxyAddrStr)
+          : Promise.resolve(null),
+        galaxyAddrStr ? store.listCivilizations({ galaxyAddress: galaxyAddrStr }) : Promise.resolve([]),
+        store.listConnections(),
+        store.listRegions(),
+      ]);
 
     ACTIVE_WORLD_CACHE.setRegions(regions);
     ACTIVE_WORLD_CACHE.setIntergalacticEntities(cellEntities);
     if (galaxyAddrStr) {
       ACTIVE_WORLD_CACHE.setGalaxyEntities(galaxyAddrStr, galaxyEntities);
+      ACTIVE_WORLD_CACHE.setGalaxyCatalogStars(galaxyAddrStr, packedStars);
     }
     ACTIVE_WORLD_CACHE.setCivilizations(civilizations);
     ACTIVE_WORLD_CACHE.setConnections(connections);
     activeStatus = await store.getStatus();
   } catch {
     // Non-fatal; procedural + catalog layers stay live.
+  }
+}
+
+export async function prefetchCatalogStarDetail(address: Address): Promise<void> {
+  if (!ACTIVE_WORLD_CACHE.hasCatalogStar(address)) return;
+  if (ACTIVE_WORLD_CACHE.catalogStarDetail(address)) return;
+  const store = await initWorldStore();
+  if (!store.getCatalogStarByAddress) return;
+  try {
+    const detail = await store.getCatalogStarByAddress(formatAddress(address));
+    if (detail) ACTIVE_WORLD_CACHE.setCatalogStarDetail(detail);
+  } catch {
+    // Graceful non-fatal fallback if offline or pre-restart server.
   }
 }
 
