@@ -1,8 +1,8 @@
 # Status — Cairn v2 (Infinite Hybrid Universe) & Historical Layer 3/4 Log
 
-Updated: 2026-11-27 (Update 20)
+Updated: 2026-11-27 (Update 21)
 Name: **Cairn** (ADR-0016). Licence: MIT (ADR-0017). GitHub: `DraxCodes/cairn`.
-Branch: `agent/antigravity-v2-skeleton` (branched from `0cd4121` on `main`, checkpoint commits `6637b18` Phase 1 + `a3c126a` Phase 2A/2B + `d6e7e38`/`3456539` Phase 2C + `c8c4aa0` `P3A-Sol`/Hillclimb Pass 1/6-pillar rubric/`Phase 3B-Fix`).
+Branch: `agent/antigravity-v2-skeleton` (branched from `0cd4121` on `main`, checkpoint commits `6637b18` Phase 1 + `a3c126a` Phase 2A/2B + `d6e7e38`/`3456539` Phase 2C + `c8c4aa0` `P3A-Sol`/Hillclimb Pass 1/6-pillar rubric/`Phase 3B-Fix` + `224fa68` Phase A + `85b3238`/`0a56054`/`3de023a` Phase B1–B3).
 Working tree note: pre-existing local modifications in `opencode.json` and `package-lock.json` are intentionally left untouched.
 
 **The owner's dashboard is `public/status.html`, linked from the HUD ("status ↗").** It is a
@@ -37,21 +37,24 @@ one-screen summary; its structure is checked by `src/status-page.test.ts`.
   - Added oriented 2D ellipse sky picking (`pickV2FieldHit`), reciprocal Milky Way visibility on external-galaxy look-back, and cross-galaxy `came from` compass pins (`crossGalaxyCameFromOffset` in `src/universe/navigation.ts`).
   - Added sign-oriented symmetric 3D edge-on bulge & equatorial dust silhouette (`galaxy-body.wgsl`), relaxed oblique Milky Way trough (`sky-dust.wgsl` `smoothstep(0.012, 0.055, t)`), restored multi-scale deep-space stars (`stage0.wgsl` `44.0` + `72.0`), tightened Moon/regolith highland slope & terminator shading + hoisted `fwidth(u)` in `fs_ring` (`scene.wgsl`), and fixed `clearSystemFocus` camera mutation (`main.ts`).
   - Verified green floor (**51/52 test files, 497/498 tests passing**, clean build) and live RDNA-3 (`RX 7800 XT`, `'rich'`): **1080p `156–165 FPS`** (`0.59–1.37 ms` GPU standard, `2.40–2.96 ms` Sgr A\*/nebulae), **4K Sol/Moon `141.8 FPS`** (`5.01 ms` GPU), `0` console/WebGPU errors, followed by `/code-review`.
-- **Phase A — Unified Full-Scene HDR Pipeline, Jimenez Bloom, AgX & Auto-Exposure (uncommitted, verified live):**
+- **Phase A — Unified Full-Scene HDR Pipeline, Jimenez Bloom, AgX & Auto-Exposure (`224fa68`, verified live):**
   - Created `src/gpu/postprocess.ts`, `src/gpu/postprocess.wgsl`, and `src/gpu/postprocess.test.ts`: routed all main-pass scene pipelines (`stage0.wgsl`, `galaxy.wgsl` composite, `phenomenon.wgsl`, planets, atmospheres, rings, stars, orbits, belts, comets) into one shared `rgba16float` HDR buffer + reverse-Z depth (`src/gpu/renderer.ts`).
   - Implemented 6-level Jimenez 13-tap downsample (with Karis firefly suppression on mip 0) + 9-tap tent upsample bloom, 256-bin log2 compute-histogram temporal **Auto-Exposure** (`cs_histogram` + `cs_adapt_exposure`), Blender 4.0 **AgX Punchy** tonemapping + IGN triangular dither (`fs_tonemap`), `'bypass'` mode for linear precision probes, and deterministic `'fixed'` mode for `sampleFrame()`.
-  - Calibrated linear HDR emission/albedo curves across `stage0.wgsl`, `galaxy.wgsl`, `phenomenon.wgsl`, `scene.wgsl`, and `tier-mask.wgsl`, and extended GPU timestamp & diagnostics telemetry with `gpuPostPassMs` (`src/render/perf-metrics.ts`, `src/diagnostics/panel.ts`, `src/diagnostics/store.ts`).
+  - Calibrated linear HDR emission/albedo curves across `stage0.wgsl`, `galaxy.wgsl`, `phenomenon.wgsl`, `scene.wgsl`, and `tier-mask.wgsl`, fixed 3D comet/phenomenon/irregular-galaxy (`kind == 4`) raymarch orientation & depth handling, and extended GPU timestamp & diagnostics telemetry with `gpuPostPassMs` (`src/render/perf-metrics.ts`, `src/diagnostics/panel.ts`, `src/diagnostics/store.ts`).
   - Verified live on RDNA-3 (`RX 7800 XT`, `'rich'`): **1080p `165 FPS`** across Sol, Earth, Moon, Saturn, Milky Way, Sgr A\*, and Orion M42 (**`0.27–1.00 ms` GPU Post**, `1.13–3.55 ms` total GPU), **4K `165 FPS` Sol (`5.35 ms` tot) / `165 FPS` Milky Way (`2.35 ms` tot) / `106 FPS` Sgr A\* (`9.34 ms` tot)**, `0` WebGPU/console errors.
+- **Phase B (`B1` `85b3238` + `B2` `0a56054` + `B3` `3de023a`) — True 3D Stars, Physical Atmospheres & Compute-Baked Planet Cubemaps (verified live):**
+  - **B1 (`85b3238`):** True 3D stars — depth-writing icosphere photosphere (`vs_star_core`/`fs_star_core`), D65-normalized Planck blackbody RGB, quadratic wavelength-dependent limb darkening, dual-phase curl-advected Voronoi granulation, compact sunspots/faculae, and lockstep 3D instanced prominence arches & coronal streamers (`src/gpu/star-geometry.{ts,test.ts}`, `src/gpu/scene.wgsl`, `src/gpu/renderer.ts`).
+  - **B2 (`0a56054`):** Physical Hillaire / UE5 Sky-Atmosphere LUTs — compute-precomputed `256×64×8` transmittance + `32×32×8` multi-scattering `rgba16float` LUTs across 8 planetary atmosphere archetypes (`src/gpu/atmosphere-lut.{wgsl,ts,test.ts}`), integrated into `fs_planet` and `fs_atmosphere` with hardware radiative transmittance blending and Planck star-temperature tinting.
+  - **B3 (`3de023a`):** On-demand compute-baked `1024×1024×6` procedural planet cubemaps — 4-slot LRU `rgba8unorm` `texture_cube_array` (`albedo+mask` + object-space `normal+height`, `2` faces/frame progressive bake, 11-level compute mipmap chains over ping-pong scratch arrays, `src/gpu/planet-cubemap.{wgsl,ts,test.ts}`), uniform-control-flow `textureSampleGrad` in `fs_planet`, live clouds/ocean glint/night cities/auroras/Io vents, procedural fallback for giants/irregulars, and a dormant `PlanetMacroOverlayProvider` seam for optional real-data macro overlays.
+  - Verified green floor (**55/56 test files, 511/512 tests passing** with 1 skipped, clean `tsc --noEmit && vite build`) and live RDNA-3 (`RX 7800 XT`, `'rich'`): **1080p `165 FPS` (`2.16–2.79 ms` total GPU, `0` WebGPU/console errors)** across Earth, Luna, Mars, Europa, Io, Titan, Saturn, and procedural worlds.
 
 ### Active Roadmap (Next Focus → Long-Term)
-1. **Phase B — True 3D Stars, Physical Atmospheres & Compute-Baked Procedural Planet Cubemaps (Next Up):**
-   - Real 3D stars: Planck blackbody spectrum, wavelength-dependent limb darkening, curl-advected Voronoi granulation, and 3D instanced magnetic prominence loops & coronal streamers.
-   - Precomputed Hillaire / UE5 Sky-Atmosphere LUTs (transmittance + multi-scattering + ozone twilight + aerial perspective in `fs_planet`).
-   - On-demand compute-baked per-body procedural cubemaps (`1024²×6` / `2048²×6`) for procedural exoplanets/moons + optional compact KTX2/WebP macro overlays with procedural micro-detail synthesis for Sol.
-2. **Phase C — Half-Res Volumetrics, GGX PBR Meshes & Colossal Composite Phenomena:**
-   - Dedicated half-resolution (`1/2 × 1/2`) HDR volumetric pass with depth-aware bilateral upsampling (net 4K speedup, unlocking multi-scattering, internal OB-star illumination, and curved 3D plasma ribbons).
-   - Lightweight GGX metallic/roughness PBR mesh pipeline (instanced procedural modular kits + `.glb`) for fly-through stargates, supergates, space stations, Dyson rings/spheres, and ships.
-   - **Composite Scene** abstraction combining multiple render layers at a single node for colossal astrophysical phenomena: Active Galactic Nuclei / Quasars (galaxy + SMBH + dusty torus + galactic-scale polar jets), Blazar magnetic arcs, Hypernovae / GRB jet explosions, Roche-lobe overflow feeding black-hole binaries, and volumetric wormholes.
+1. **Hillclimb Pass 2 — Phase A+B Visual Polish & Continuity (Next Up):**
+   - Visual & continuity iteration targeting Phase B stars, atmospheres, and compute-baked planet cubemaps alongside nebulae/exotic phenomena and the deferred galaxy exterior↔interior 1-scroll transition pop (`galaxyTransitionWeights` / `sky-dust.wgsl` vs `galaxy-body.wgsl`), gated against `docs/rubrics/cairn-visual.md`.
+2. **Phase C — Half-Res Volumetrics, GGX PBR Meshes & Colossal Composite Phenomena (`C1 → C2 → C3`):**
+   - **C1:** Dedicated half-resolution (`1/2 × 1/2`) HDR volumetric pass with depth-aware bilateral upsampling (net 4K speedup, unlocking multi-scattering, internal OB-star illumination, and curved 3D plasma ribbons).
+   - **C2:** Lightweight GGX metallic/roughness PBR mesh pipeline (instanced procedural modular kits + `.glb`) for fly-through stargates, supergates, space stations, Dyson rings/spheres, and ships.
+   - **C3:** **Composite Scene** abstraction combining multiple render layers at a single node for colossal astrophysical phenomena: Active Galactic Nuclei / Quasars (galaxy + SMBH + dusty torus + galactic-scale polar jets), Blazar magnetic arcs, Hypernovae / GRB jet explosions, Roche-lobe overflow feeding black-hole binaries, and volumetric wormholes.
 3. **Long-Term Expansion (`P3-Data`, `P3-Lore`, `P3-Scale`):**
    - Larger HYG/Gaia/OpenNGC catalog chunks, multi-canon `CosmicRegion`s (`sphere`/`disc-wedge` territories + conduits/gate networks), optional `PostgresWorldRepository` (`DATABASE_URL`), and GPU compute star culling / Web Worker generation.
 

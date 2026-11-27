@@ -86,7 +86,7 @@
   <body>
     <main>
       <h1>Cairn <span>build status</span></h1>
-      <p class="meta">Updated 2026-11-27 · update 20 · branch <code>agent/antigravity-v2-skeleton</code> · 500 tests passing · see also <code>docs/issues/status.md</code></p>
+      <p class="meta">Updated 2026-11-27 · update 21 · branch <code>agent/antigravity-v2-skeleton</code> · 511 tests passing · see also <code>docs/issues/status.md</code></p>
       <p class="lede">
         <strong>Target:</strong> one seamless, infinite WebGPU universe where accurate astronomy
         around Sol and the Local Group coexists alongside hand-authored sci-fi canons, colossal
@@ -96,9 +96,10 @@
       <p class="lede">
         <strong>Current state (AMD RDNA-3, <code>rich</code> tier):</strong> <code>v2/0.0.0.0</code>
         infinite spatial grid, catalogs + SQLite/IndexedDB world store, 3D volumetric Milky Way,
-        Keplerian Sol (22 moons, rings, belts, comets), filamentary nebulae, Phase 3B-Fix continuity,
-        and Phase A unified HDR + bloom + AgX + auto-exposure run live at
-        <strong>1080p: <code>165 FPS</code> (<code>0.27–1.00 ms</code> GPU Post, <code>1.13–3.55 ms</code> total)</strong>
+        Keplerian Sol (22 moons, rings, belts, comets), filamentary nebulae, Phase A HDR + AgX +
+        auto-exposure, and Phase B1–B3 true 3D stars, Hillaire atmosphere LUTs &amp; compute-baked
+        <code>1024²×6</code> planet cubemaps run live at
+        <strong>1080p: <code>165 FPS</code> (<code>2.16–2.79 ms</code> total GPU across Sol &amp; procedural worlds)</strong>
         and <strong>4K: <code>165 FPS</code> Sol/Milky Way, <code>106 FPS</code> Sgr A*</strong> with
         zero WebGPU errors, gated by <code>docs/rubrics/cairn-visual.md</code>.
       </p>
@@ -110,8 +111,8 @@
         </thead>
         <tbody>
           <tr>
-            <td>Phase B</td>
-            <td class="task">True 3D stars, physical atmospheres &amp; compute-baked planet cubemaps<em>Planck blackbody stars with limb darkening, curl-advected Voronoi granulation &amp; 3D prominence/coronal loops; Hillaire multi-scattering atmosphere LUTs; and on-demand compute-baked <code>1024²×6</code>/<code>2048²×6</code> procedural cubemaps (+ optional Sol macro overlays).</em></td>
+            <td>Hillclimb 2</td>
+            <td class="task">Phase A+B visual polish &amp; continuity iteration<em>8-iteration gate against <code>docs/rubrics/cairn-visual.md</code> targeting Phase B stars, Hillaire atmospheres &amp; baked planet cubemaps alongside nebulae, exotic phenomena, and the deferred galaxy exterior↔interior 1-scroll transition pop.</em></td>
             <td class="status s-now">Next up</td>
           </tr>
           <tr>
@@ -215,7 +216,12 @@
           </tr>
           <tr>
             <td>Phase A</td>
-            <td class="task">Unified full-scene HDR pipeline, bloom, AgX &amp; auto-exposure<em>Shared <code>rgba16float</code> scene HDR buffer, 6-level Jimenez + Karis bloom, Blender 4.0 AgX Punchy tonemapping + IGN dither, 256-bin compute-histogram eye adaptation, and <code>gpuPostPassMs</code> diagnostics (<code>0.27–1.00 ms</code> GPU Post at 1080p).</em></td>
+            <td class="task">Unified full-scene HDR pipeline, bloom, AgX &amp; auto-exposure (<code>224fa68</code>)<em>Shared <code>rgba16float</code> scene HDR buffer, 6-level Jimenez + Karis bloom, Blender 4.0 AgX Punchy tonemapping + IGN dither, 256-bin compute-histogram eye adaptation, 3D raymarch orientation fixes &amp; <code>gpuPostPassMs</code> diagnostics.</em></td>
+            <td class="status s-done">Done</td>
+          </tr>
+          <tr>
+            <td>Phase B1–B3</td>
+            <td class="task">True 3D stars, Hillaire atmosphere LUTs &amp; baked planet cubemaps (<code>85b3238</code>, <code>0a56054</code>, <code>3de023a</code>)<em>Planck blackbody icosphere stars with curl-Voronoi granulation &amp; 3D prominence arches; <code>256×64×8</code> + <code>32×32×8</code> multi-scattering LUTs across 8 archetypes; and 4-slot LRU <code>1024²×6</code> compute-baked planet cubemap arrays (+ dormant <code>PlanetMacroOverlayProvider</code> seam).</em></td>
             <td class="status s-done">Done</td>
           </tr>
           <tr>
