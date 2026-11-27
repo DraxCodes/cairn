@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { LY_M } from '../universe/disc';
-import type { Galaxy, GalaxyStar } from '../universe/galaxy';
+import { V2_GALAXY_TIER_STARS, type Galaxy, type GalaxyStar } from '../universe/galaxy';
 import {
   V2_HOME_GALAXY_ADDRESS,
   galaxyRecipe,
@@ -185,5 +185,25 @@ describe('pickGalaxyNode', () => {
     const awayCam = { x: 0, y: 0, z: 0, yaw: yaw + Math.PI, pitch: -pitch, target: { x: 0, y: 0, z: 0 } };
     const awayHit = pickGalaxyNode(galaxy, 'ugb-0', recipe, awayCam, 1280, 800, 640, 400, 12.5);
     expect(awayHit?.name).not.toBe('Sagittarius A*');
+  });
+
+  it('ignores suppressed synthetic local stars when galaxy.hasBulkCatalog is true', () => {
+    const base = generateGalaxyV2('ugb-0', V2_HOME_GALAXY_ADDRESS, 'low');
+    const localStar = base.stars[1]!;
+    const horiz = Math.hypot(localStar.x, localStar.z);
+    const yaw = Math.atan2(-localStar.x, -localStar.z);
+    const pitch = Math.atan2(localStar.y, horiz);
+    const cam = { x: 0, y: 0, z: 0, yaw, pitch, target: { x: 0, y: 0, z: 0 } };
+
+    // Without hasBulkCatalog, the synthetic local star at index 1 is pickable.
+    const rawHit = pickGalaxyNode(base, 'ugb-0', null, cam, 1280, 800, 640, 400, 0);
+    expect(rawHit).not.toBeNull();
+    expect(rawHit!.address).toEqual(localStar.address);
+
+    // With hasBulkCatalog: true, synthetic local stars (1..V2_GALAXY_TIER_STARS[tier].local) are skipped.
+    const withCatalog: Galaxy = { ...base, hasBulkCatalog: true };
+    const filteredHit = pickGalaxyNode(withCatalog, 'ugb-0', null, cam, 1280, 800, 640, 400, 0);
+    expect(filteredHit?.address).not.toEqual(localStar.address);
+    expect(V2_GALAXY_TIER_STARS.low.local).toBe(1600);
   });
 });

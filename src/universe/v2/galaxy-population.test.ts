@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { formatAddress } from '../../frame/address';
 import { DEFAULT_CAMERA } from '../../state/url-state';
 import { DEFAULT_CATALOG_REGISTRY, type CatalogNodeEntry } from '../catalog';
-import { GALAXY_TIER_STARS } from '../galaxy';
+import { V2_GALAXY_TIER_STARS } from '../galaxy';
 import {
   LOCAL_BUBBLE_RADIUS_M,
   V2_HOME_GALAXY_ADDRESS,
@@ -21,7 +21,7 @@ import {
 describe('generateGalaxyV2', () => {
   it('produces exact tier counts, v2 star addresses, and finite values for the home galaxy', () => {
     const galaxy = generateGalaxyV2('ugb-0', V2_HOME_GALAXY_ADDRESS, 'rich');
-    const counts = GALAXY_TIER_STARS.rich;
+    const counts = V2_GALAXY_TIER_STARS.rich;
     expect(galaxy.stars).toHaveLength(1 + counts.local + counts.disc);
     expect(galaxy.stars[0]?.home).toBe(true);
     expect(formatAddress(galaxy.stars[0]!.address)).toBe('v2/0.0.0.0');
@@ -47,7 +47,7 @@ describe('generateGalaxyV2', () => {
       seen.add(recipe.morphology);
 
       const galaxy = generateGalaxyV2('ugb-0', addr, 'low');
-      const expected = 1 + GALAXY_TIER_STARS.low.local + GALAXY_TIER_STARS.low.disc;
+      const expected = 1 + V2_GALAXY_TIER_STARS.low.local + V2_GALAXY_TIER_STARS.low.disc;
       expect(galaxy.stars).toHaveLength(expected);
       for (const s of galaxy.stars) {
         expect(Number.isFinite(s.x) && Number.isFinite(s.y) && Number.isFinite(s.z)).toBe(true);
@@ -58,7 +58,7 @@ describe('generateGalaxyV2', () => {
       }
     }
     expect(seen.size).toBe(6);
-  });
+  }, 15_000);
 
   it('keeps DEFAULT_CAMERA importable and does not mutate recipe state', () => {
     expect(DEFAULT_CAMERA.x).toBe(0);
@@ -103,7 +103,7 @@ describe('generateGalaxyV2', () => {
   it('emits nebula, black-hole, supernova and megastructure node addresses in the rich home galaxy', () => {
     const galaxy = generateGalaxyV2('ugb-0', V2_HOME_GALAXY_ADDRESS, 'rich');
     expect(galaxy.stars).toHaveLength(
-      1 + GALAXY_TIER_STARS.rich.local + GALAXY_TIER_STARS.rich.disc,
+      1 + V2_GALAXY_TIER_STARS.rich.local + V2_GALAXY_TIER_STARS.rich.disc,
     );
 
     const firstAddressByKind = new Map<NodeKind, string>();
@@ -177,7 +177,7 @@ describe('generateGalaxyV2', () => {
     const galaxy = generateGalaxyV2('ugb-0', V2_HOME_GALAXY_ADDRESS, 'rich');
     const recipe = galaxyRecipe('ugb-0', V2_HOME_GALAXY_ADDRESS);
     const basis = galaxyDiscBasis(recipe.orientation);
-    const discStart = 1 + GALAXY_TIER_STARS.rich.local;
+    const discStart = 1 + V2_GALAXY_TIER_STARS.rich.local;
 
     let discCount = 0;
     let rimPileup = 0;
@@ -217,7 +217,7 @@ describe('generateGalaxyV2', () => {
       const galaxy = generateGalaxyV2('ugb-0', addr, 'rich');
       const recipe = galaxyRecipe('ugb-0', addr);
       const basis = galaxyDiscBasis(recipe.orientation);
-      const discStart = 1 + GALAXY_TIER_STARS.rich.local;
+      const discStart = 1 + V2_GALAXY_TIER_STARS.rich.local;
 
       let discCount = 0;
       let innerRingPileup = 0;

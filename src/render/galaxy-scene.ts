@@ -33,6 +33,8 @@ import {
   GALACTIC_PLANE_NORMAL,
   GALAXY_TIER_STARS,
   LOCAL_RADIUS_M,
+  V2_GALAXY_TIER_STARS,
+  hasSuppressedSyntheticLocal,
   toDiscFrame,
   type Galaxy,
   type GalaxyTier,
@@ -213,7 +215,10 @@ export const GALAXY_EXTRA_STAR_HEADROOM = 4096;
 export const GALAXY_INSTANCE_FLOATS = 8;
 /** The rich tier's local + disc stars plus extra headroom for nebula interior populations. */
 export const GALAXY_MAX_INSTANCES =
-  GALAXY_TIER_STARS.rich.local + GALAXY_TIER_STARS.rich.disc + GALAXY_EXTRA_STAR_HEADROOM;
+  Math.max(
+    GALAXY_TIER_STARS.rich.local + GALAXY_TIER_STARS.rich.disc,
+    V2_GALAXY_TIER_STARS.rich.local + V2_GALAXY_TIER_STARS.rich.disc,
+  ) + GALAXY_EXTRA_STAR_HEADROOM;
 
 /** The near plane must match `system-scene`'s, or the two passes disagree about depth. */
 const NEAR_UNITS = 0.002;
@@ -460,7 +465,9 @@ export function writeGalaxyFrame(
   aspect: number,
   legibility: GalaxyLegibility = galaxyLegibility(galaxy, camera, viewportHeightPx),
 ): GalaxyFrame {
-  const counts = GALAXY_TIER_STARS[tier];
+  const isV2 = galaxy.version === 2;
+  const tierTable = isV2 ? V2_GALAXY_TIER_STARS : GALAXY_TIER_STARS;
+  const counts = tierTable[tier];
   const focalPx = viewportHeightPx / (2 * Math.tan(FOV_Y_RAD / 2));
   const basis = cameraBasis(camera.yaw, camera.pitch);
   const viewProjection = multiply(reverseZProjection(aspect, NEAR_UNITS), viewFromBasis(basis));
@@ -470,7 +477,6 @@ export function writeGalaxyFrame(
   // is 1 everywhere the galaxy is the subject. Everything about drawing a *star* keys on this, so
   // flying into the disc resolves the field instead of reverting it to the boot dust band. See
   // `galaxyResolve` for why the threshold has seven decades of margin.
-  const isV2 = galaxy.version === 2;
   const cameraToHomeM = Math.hypot(camera.x, camera.y, camera.z);
   const resolve = isV2 ? 1 : galaxyResolve(galaxy.radius, cameraToHomeM);
 
@@ -550,7 +556,7 @@ export function writeGalaxyFrame(
   const apparentDiscFrac = (2 * galaxy.radius * focalPx) / Math.max(centreDistance * viewportHeightPx, 1e-9);
   const compactSizeScale = Math.max(0.50, Math.min(0.92, 0.40 + apparentDiscFrac * 0.62));
   const v2SizeScale = 1 + (compactSizeScale - 1) * outsideBlend;
-  const v2MacroDamp = 1 - 0.45 * outsideBlend;
+  const v2MacroDamp = 1 - 0.52 * outsideBlend;
 
   // At resolve 0 (boot/orrery view), the disc forms the faint sky dust band behind the isotropic
   // local field. Compensate for the denser 55k disc and wider impostor PSF there so the dust band
@@ -572,6 +578,7 @@ export function writeGalaxyFrame(
     fieldReveal: number,
     emissionScale: number,
     checkMax: boolean,
+    applyCatalogLod: boolean = false,
   ): void => {
     const limit = end < starLen ? end : starLen;
     for (let index = start; index < limit; index += 1) {
@@ -589,6 +596,9 @@ export function writeGalaxyFrame(
       else if (adjustedSize > 1) adjustedSize = 1;
       adjustedSize += sizeBias;
       if (adjustedSize > 1) adjustedSize = 1;
+      if (applyCatalogLod && !star.catalogBulk && star.landmark && outsideBlend > 0) {
+        adjustedSize *= 1 - 0.65 * outsideBlend;
+      }
 
       const footprintPx = (minPx + spanPx * adjustedSize) * heightScale * v2SizeScale;
       const rad = footprintPx * distance * invFocalPx;
@@ -624,7 +634,25 @@ export function writeGalaxyFrame(
       let bright = star.brightness;
       if (bright < 0) bright = 0;
       else if (bright > 1) bright = 1;
-      const amplitude = bright * emissionScale;
+      let starEmissionScale = emissionScale;
+
+      if (applyCatalogLod && star.catalogBulk) {
+        const starDistLy = (distance * scaleM) / LY_M;
+        const lum = Math.pow(bright, 2.4);
+        const visHorizonLy = star.landmark ? 2400 + lum * 7600 : 650 + lum * 2600;
+        const catFade = 1 - smoothstep(visHorizonLy * 0.40, visHorizonLy, starDistLy);
+        const macroFade = star.landmark
+          ? 1 - smoothstep(2800 * LY_M, 13000 * LY_M, cameraToHomeM)
+          : 1 - smoothstep(900 * LY_M, 6500 * LY_M, cameraToHomeM);
+        const localNearOverride = 1 - smoothstep(350, 1400, starDistLy);
+        reveal *= catFade * Math.max(macroFade, localNearOverride);
+        if (reveal <= 0.002) continue;
+        bright = Math.pow(bright, 1.45) * (star.landmark ? 0.95 : 0.78);
+      } else if (applyCatalogLod && !star.catalogBulk && star.landmark && outsideBlend > 0) {
+        starEmissionScale *= 1 - 0.82 * outsideBlend;
+      }
+
+      const amplitude = bright * starEmissionScale;
       const base = write * GALAXY_INSTANCE_FLOATS;
       out[base + 0] = x;
       out[base + 1] = y;
@@ -641,14 +669,16 @@ export function writeGalaxyFrame(
   // Home is index 0; each field is a prefix of its own stream. The **layout** is the tier the
   // galaxy object was generated at, not the tier being drawn: the watchdog may ask for fewer
   // stars than were generated, so the disc block always starts after the generated local block.
-  const layout = GALAXY_TIER_STARS[galaxy.tier];
+  const layout = tierTable[galaxy.tier];
   const localEnd = 1 + Math.min(counts.local, layout.local);
   const discStart = 1 + layout.local;
   const discEnd = discStart + Math.min(counts.disc, layout.disc);
-  packRange(1, localEnd, localConvergence, v2MacroDamp, false);
+  if (!hasSuppressedSyntheticLocal(galaxy)) {
+    packRange(1, localEnd, localConvergence, v2MacroDamp, false);
+  }
   packRange(discStart, discEnd, 1, discBootLift * v2MacroDamp, false);
   const extraStart = 1 + layout.local + layout.disc;
-  packRange(extraStart, starLen, 1, discBootLift * v2MacroDamp, true);
+  packRange(extraStart, starLen, 1, discBootLift * v2MacroDamp, true, isV2);
 
   // Smoothly hand off the v2 home star from `fs_star` (which fades out over 22..50 ly)
   // to the galaxy impostor pass across 20..45 ly so zooming past 50 ly never pops it out.

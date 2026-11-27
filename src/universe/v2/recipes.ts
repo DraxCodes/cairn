@@ -151,11 +151,11 @@ const CORE_PALETTES: readonly Rgb[] = [
 ];
 
 const ARM_PALETTES: readonly Rgb[] = [
-  hexLinear('#5da9ff'),
-  hexLinear('#78b8ff'),
-  hexLinear('#96ccff'),
-  hexLinear('#7fd9d2'),
-  hexLinear('#b5c4ff'),
+  hexLinear('#7cb2f0'),
+  hexLinear('#92c0f5'),
+  hexLinear('#adcdf7'),
+  hexLinear('#9ad4d4'),
+  hexLinear('#bfc8f2'),
 ];
 
 const HII_PALETTES: readonly Rgb[] = [
@@ -165,8 +165,8 @@ const HII_PALETTES: readonly Rgb[] = [
 ];
 
 const HOME_GALAXY_CORE_COLOR = hexLinear('#fff0d6');
-const HOME_GALAXY_MID_COLOR = hexLinear('#e6c9a2');
-const HOME_GALAXY_ARM_COLOR = hexLinear('#7eb8ff');
+const HOME_GALAXY_MID_COLOR = hexLinear('#ebd3b2');
+const HOME_GALAXY_ARM_COLOR = hexLinear('#9fc2f2');
 const HOME_GALAXY_HII_COLOR = hexLinear('#ff4d88');
 const HOME_GALAXY_DUST_COLOR = hexLinear('#1a0d08');
 const DEFAULT_GALAXY_DUST_COLOR = hexLinear('#140805');
@@ -322,7 +322,7 @@ export function galaxyRecipe(seed: string, objectAddress: Address): GalaxyRecipe
     return mergeGalaxy({
       morphology: 'barred-spiral',
       radiusM: 5.0e20,
-      diskThicknessFraction: 0.045,
+      diskThicknessFraction: 0.055,
       armCount: 4,
       armAsymmetry: 0.10,
       spiralPitch: 3.05,

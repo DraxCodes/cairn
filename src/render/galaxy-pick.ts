@@ -10,7 +10,11 @@
 
 import { sameAddress, type Address } from '../frame/address';
 import type { Camera } from '../state/url-state';
-import type { Galaxy } from '../universe/galaxy';
+import {
+  V2_GALAXY_TIER_STARS,
+  hasSuppressedSyntheticLocal,
+  type Galaxy,
+} from '../universe/galaxy';
 import { LY_M } from '../universe/disc';
 import { MPC_M } from '../universe/layout';
 import { AU_M } from '../universe/system';
@@ -103,6 +107,11 @@ function getOrBuildPickIndex(galaxy: Galaxy): GalaxyPickIndex {
   const brightness = new Float32Array(count);
   const flags = new Uint8Array(count);
 
+  const suppressSyntheticLocal = hasSuppressedSyntheticLocal(galaxy);
+  const localLimit = suppressSyntheticLocal
+    ? V2_GALAXY_TIER_STARS[galaxy.tier].local
+    : 0;
+
   for (let i = 0; i < count; i += 1) {
     const s = galaxy.stars[i]!;
     x[i] = s.x;
@@ -110,7 +119,12 @@ function getOrBuildPickIndex(galaxy: Galaxy): GalaxyPickIndex {
     z[i] = s.z;
     brightness[i] = s.brightness;
     let f = 0;
-    if (s.ambient) f |= FLAG_AMBIENT;
+    if (
+      s.ambient ||
+      (suppressSyntheticLocal && !s.home && !s.catalogBulk && !s.landmark && i <= localLimit)
+    ) {
+      f |= FLAG_AMBIENT;
+    }
     if (v2KindOf(s.address) === 'body') f |= FLAG_BODY;
     if (isSmbhAddress(s.address)) f |= FLAG_SMBH;
     if (s.landmark) f |= FLAG_LANDMARK;

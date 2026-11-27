@@ -18,7 +18,12 @@ import {
   type GalaxyShape,
   type Vec3,
 } from '../disc';
-import { GALAXY_TIER_STARS, type Galaxy, type GalaxyStar, type GalaxyTier } from '../galaxy';
+import {
+  V2_GALAXY_TIER_STARS,
+  type Galaxy,
+  type GalaxyStar,
+  type GalaxyTier,
+} from '../galaxy';
 import { sectorCountForSize, sectorIndexForAngle } from '../levels';
 import {
   ACTIVE_WORLD_CACHE,
@@ -351,7 +356,7 @@ export function galaxyCentreOffsetV2(recipe: GalaxyRecipe): Vec3 {
 export function generateGalaxyV2(seed: string, address: Address, tier: GalaxyTier): Galaxy {
   const obj = v2ObjectOf(address) ?? address;
   const recipe = galaxyRecipe(seed, obj);
-  const counts = GALAXY_TIER_STARS[tier];
+  const counts = V2_GALAXY_TIER_STARS[tier];
   const centre = galaxyCentreOffsetV2(recipe);
   const sectors = sectorCountForSize(Math.min(1, recipe.radiusM / GALAXY_RADIUS_MAX_M));
 
@@ -447,21 +452,21 @@ export function generateGalaxyV2(seed: string, address: Address, tier: GalaxyTie
       color = mixRgb(
         recipe.midDiskColor,
         recipe.outerArmColor,
-        Math.min(1, sample.onArm * 0.82 + sample.rNorm * 0.35),
+        Math.min(1, sample.onArm * 0.72 + sample.rNorm * 0.30),
       );
       if (sample.onArm > 0.55) {
-        if (discRng.chance(0.07)) {
-          color = mixRgb(color, recipe.hiiColor, 0.78);
+        if (discRng.chance(0.06)) {
+          color = mixRgb(color, recipe.hiiColor, 0.72);
         } else {
-          color = mixRgb(color, [0.92, 0.96, 1.0], 0.45 * uBright);
+          color = mixRgb(color, [0.95, 0.97, 1.0], 0.52 * uBright);
         }
       } else if (sample.onArm < 0.2) {
-        brightness *= 0.68;
+        brightness *= 0.65;
       }
     }
 
     const sizePow = Math.pow(uBright, 1.75);
-    let size = sample.inBulge ? 0.34 + 0.52 * sizePow : 0.38 + 0.98 * sizePow;
+    let size = sample.inBulge ? 0.30 + 0.48 * sizePow : 0.34 + 0.88 * sizePow;
 
     let outerFade = 1;
     if (sample.inHalo || recipe.morphology === 'elliptical') {
@@ -600,6 +605,7 @@ export function mergeGalaxyExternalNodes(
         size: packedStars.size[i]!,
         home: false,
         landmark: unpackStarIsLandmark(packedStars.flags[i]!),
+        catalogBulk: true,
       };
       if (catalogNodes.length > 0 || authoredNodes.length > 0 || needsProcOverride) {
         upsertStar(star);
@@ -654,5 +660,7 @@ export function mergeGalaxyExternalNodes(
     });
   }
 
-  return { ...galaxy, stars };
+  const hasBulkCatalog =
+    Boolean(packedStars && packedStars.count >= 1000) || Boolean(galaxy.hasBulkCatalog);
+  return { ...galaxy, hasBulkCatalog, stars };
 }

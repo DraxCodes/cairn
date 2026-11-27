@@ -17,6 +17,7 @@ import { parseAddressOrThrow } from '../../frame/address';
 import { writeGalaxyFrame, GALAXY_INSTANCE_FLOATS } from '../../render/galaxy-scene';
 import { DEFAULT_SEED } from '../../state/url-state';
 import { LY_M } from '../disc';
+import { V2_GALAXY_TIER_STARS } from '../galaxy';
 import { generateGalaxyV2, mergeGalaxyExternalNodes, V2_HOME_GALAXY_ADDRESS } from '../v2';
 import { astroCoordToMilkyWayOffsetM } from '../catalog/coords';
 import { resolveSystem } from '../authored';
@@ -275,7 +276,7 @@ describe('Option A Catalog DB, Binary Star Stream & Ingestion Helpers', () => {
       16 / 9,
       { lod: 0, contrast: 1, fit: 1, resolved: 1 },
     );
-    expect(frame.count).toBeGreaterThan(base.stars.length + 4096);
+    expect(frame.count).toBeGreaterThan(1 + V2_GALAXY_TIER_STARS.rich.disc + 4096);
 
     // O(1) taxonomy / lazy spectral StarSystem / cached name resolution
     const probeAddr = parseAddressOrThrow('v2/0.0.0.0.0.110000');

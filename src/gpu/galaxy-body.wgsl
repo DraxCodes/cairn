@@ -133,6 +133,18 @@ fn body_ign(frag_xy: vec2f) -> f32 {
   return fract(52.9829189 * fract(dot(frag_xy, vec2f(0.06711056, 0.00583715))));
 }
 
+fn salt_offset(salt: f32) -> vec3f {
+  return vec3f(fract(salt * 0.1731), fract(salt * 0.3179), fract(salt * 0.6183));
+}
+
+fn eval_bar_factor(p_uv: vec2f, r: f32, bar_strength: f32) -> f32 {
+  let bar_uv = vec2f(
+    p_uv.x / (0.28 + bar_strength * 0.24),
+    p_uv.y / (0.075 + (1.0 - bar_strength) * 0.065),
+  );
+  return bar_strength * exp(-dot(bar_uv, bar_uv) * 2.4) * smoothstep(0.56, 0.12, r);
+}
+
 fn ray_ellipsoid_bounds(p0_e: vec3f, rd_e: vec3f, d_over_R: f32, r_max: f32) -> vec2f {
   let a = max(dot(rd_e, rd_e), 1e-6);
   let b = dot(p0_e, rd_e);
@@ -252,11 +264,7 @@ fn eval_spiral_frame(
   let flow_uv = vec2f(cos(spiral_a), sin(spiral_a)) * (0.45 + r * 2.2) + vec2f(log_r * 0.55, -log_r * 0.35);
 
   // Elongated galactic bar along local X with soft peanut/boxy ends seeding the primary arms.
-  let bar_uv = vec2f(
-    p_uv.x / (0.28 + bar_strength * 0.24),
-    p_uv.y / (0.075 + (1.0 - bar_strength) * 0.065),
-  );
-  let bar_factor = bar_strength * exp(-dot(bar_uv, bar_uv) * 2.4) * smoothstep(0.56, 0.12, r);
+  let bar_factor = eval_bar_factor(p_uv, r, bar_strength);
 
   return SpiralFrame(p_uv, flow_uv, phase, major_boost, bar_factor);
 }
@@ -300,7 +308,7 @@ fn fs_body(in: BodyOut) -> @location(0) vec4f {
   var silhouette = 1.0;
 
   if (kind == 0 || kind == 1) {
-    // 3D Spiral & Barred-Spiral (symmetric oblate bulge + intersected 3D disc slab + equatorial dust lane).
+    // 3D Spiral & Barred-Spiral (symmetric oblate bulge + volumetric 3D raymarched disc/dust + far fallback).
     let b_rx = max(0.10, bulge_r * 0.88);
     let b_ry = max(0.058, bulge_r * 0.48);
     let inv_ba = vec3f(1.0 / b_rx, 1.0 / b_ry, 1.0 / b_rx);
@@ -311,82 +319,177 @@ fn fs_body(in: BodyOut) -> @location(0) vec4f {
     let r_bulge_3d = length(p_bs + d_bs * s_bulge);
     let bulge_fwd = smoothstep(-d_over_R - 0.55, -d_over_R + 0.05, s_raw);
 
-    let sersic_bulge = exp(-pow(r_bulge_3d * 1.15, 0.78)) * 1.44;
-    let nuclear_core = exp(-r_bulge_3d * 9.5) * 1.18;
+    let sersic_bulge = exp(-pow(r_bulge_3d * 1.15, 0.78)) * 1.38;
+    let nuclear_core = exp(-r_bulge_3d * 9.5) * 1.12;
     let bulge = (sersic_bulge + nuclear_core) * bulge_fwd;
 
-    let disc_h = mix(0.036, 0.058, clamp(bulge_r, 0.0, 0.5));
-    let slab = intersect_galaxy_slab(in.p0_g, rd_g, d_over_R, disc_h * 1.45);
-    var disc_rgb = vec3f(0.0);
-    var slab_dust = 1.0;
+    let star_cloud_tint = mix(vec3f(0.86, 0.91, 0.98), arm_col, 0.55);
+    let ob_col = mix(arm_col, vec3f(0.94, 0.97, 1.0), 0.58);
+    let hii_col = vec3f(0.96, 0.25, 0.48);
 
-    if (slab.hit > 0.5) {
-      let uv_disc = slab.p.xz;
-      let r_disc = length(uv_disc);
-      let sf = eval_spiral_frame(uv_disc, r_disc, arms, pitch, bar_strength, arm_noise, salt, is_far, is_home);
+    // Volumetric 3D raymarch for resolved spirals; fast analytic slab only when distant (`is_far`).
+    var vol_rgb = vec3f(0.0);
+    var vol_hit = 0.0;
+    if (!is_far) {
+      let slab_h = mix(0.115, 0.160, clamp(bulge_r, 0.0, 0.5));
+      let slab = intersect_galaxy_slab(in.p0_g, rd_g, d_over_R, slab_h);
+      if (slab.hit > 0.5) {
+        vol_hit = 1.0;
+        let span = max(slab.s_out - slab.s_in, 1e-4);
+        let steps = 12;
+        let ds = span / f32(steps);
+        let jitter = body_ign(in.position.xy);
+        let ds_emit = ds * mix(3.20, 1.28, smoothstep(0.32, 0.90, edge_on));
+        let salt_off = salt_offset(salt);
+        let is_4bar = arms > 3.5 && bar_strength > 0.30;
 
-      let asym_n = fbm2(sf.p_uv * 1.65 + vec2f(0.3, -0.4), salt + 5.1);
-      let r_warp = (asym_n - 0.5) * 0.28;
-      let ridge_core = pow(0.5 + 0.5 * cos(sf.phase), 2.15 / arm_spread) * sf.major_boost;
-      let ridge_halo = pow(0.5 + 0.5 * cos(sf.phase), 1.05 / arm_spread) * sf.major_boost;
-      let base_disc = exp(-r_disc * 3.10) * smoothstep(0.02, 0.18, r_disc) * smoothstep(1.06 + r_warp, 0.34, r_disc);
-      let arm_env = smoothstep(0.08, 0.26, r_disc) * exp(-r_disc * 1.52) * smoothstep(1.42 + r_warp + ridge_halo * 0.22, 0.44, r_disc);
+        var acc_disc = vec3f(0.0);
+        var trans = 1.0;
+        var bulge_trans = 1.0;
 
-      let gas_n = fbm2(sf.p_uv * 4.8, salt + 7.13);
-      var cloud_fbm = 0.55 + 0.75 * gas_n;
-      var fil_ridge = 0.50;
-      var spur_ridge = 0.0;
-      var hii = 0.0;
-      var ob_clusters = 0.0;
-      if (!is_far) {
-        let detail_w = 1.0 - far_blend;
-        let cloud_n = fbm_rot(sf.p_uv * 4.2 + sf.flow_uv * 0.35, salt + 7.13);
-        fil_ridge = fbm_ridged(vec2f(sf.flow_uv.x * 1.45, sf.flow_uv.y * 2.1), salt + 13.4);
-        let near_cloud = 0.42 + 0.55 * cloud_n + 0.48 * fil_ridge;
-        cloud_fbm = mix(near_cloud, cloud_fbm, far_blend);
+        for (var i = 0; i < 12; i = i + 1) {
+          let s = slab.s_in + (f32(i) + jitter) * ds;
+          let q = in.p0_g + rd_g * s;
+          let q_xz = rotate_home_uv(q.xz, is_home);
+          let r_q = length(q_xz);
+          if (r_q > 1.56) {
+            continue;
+          }
 
-        let spur_phase = pow(0.5 + 0.5 * cos(sf.phase - 0.85), 2.6);
-        let spur_noise = fbm_ridged2(sf.p_uv * 11.5 + sf.flow_uv * 0.4, salt + 27.1);
-        spur_ridge = spur_phase * spur_noise * 0.55 * detail_w;
+          let flare = 1.0 + 0.55 * smoothstep(0.25, 1.25, r_q);
+          let h_thick = slab_h * 0.58 * flare;
+          let h_arm = slab_h * 0.40 * flare;
+          let h_dust = slab_h * 0.21 * (0.90 + 0.35 * r_q);
 
-        let hii_cell = fbm_rot(sf.p_uv * 13.5 + sf.flow_uv * 0.25, salt + 31.7);
-        let hii_mask = smoothstep(0.58, 0.82, hii_cell) * smoothstep(0.42, 0.78, fil_ridge);
-        hii = hii_density * (ridge_core + spur_ridge * 0.5) * arm_env * hii_mask * 1.10 * detail_w;
+          let z_thick = exp(-pow(q.y / h_thick, 2.0));
+          let z_arm = exp(-pow(q.y / h_arm, 2.0));
+          let z_dust = exp(-pow(q.y / h_dust, 2.0));
 
-        let ob_noise = fbm_rot(sf.p_uv * 18.0, salt + 43.2);
-        ob_clusters = ridge_core * arm_env * smoothstep(0.60, 0.84, ob_noise) * 0.65 * detail_w;
-      }
+          if (z_thick < 0.004 && z_arm < 0.004 && z_dust < 0.004) {
+            continue;
+          }
 
-      let hii_col = vec3f(0.98, 0.22, 0.50);
-      let ob_col = mix(arm_col, vec3f(0.90, 0.96, 1.0), 0.58);
-      let disc_glow = base_disc * 0.36
-        + (ridge_halo * 0.38 + ridge_core * 0.72 + spur_ridge * 0.45) * arm_env * cloud_fbm * (0.48 + emission_opacity * 0.82);
-      let disc_col = mix(mid_col, arm_col, smoothstep(0.16, 0.76, r_disc));
+          let theta = atan2(q_xz.y, q_xz.x);
+          let log_r = log(max(r_q, 0.045));
+          let spiral_angle = theta - log_r * pitch * 0.70;
+          let spiral_radius = 0.34 + r_q * 0.58;
 
-      let slab_path = mix(1.0, clamp((slab.s_out - slab.s_in) * 0.55, 0.85, 2.0), smoothstep(0.55, 0.95, edge_on));
-      let z_falloff = exp(-pow(slab.p.y / (disc_h * 0.72), 2.0));
-      disc_rgb = (core_col * sf.bar_factor * 1.08 + disc_col * disc_glow + ob_col * ob_clusters + hii_col * hii)
-        * z_falloff * slab_path;
+          let noise_coarse = textureSampleLevel(
+            noise_lut,
+            noise_sampler,
+            vec3f(q_xz.x * 0.44, q.y * 2.6, q_xz.y * 0.44) + salt_off,
+            0.0,
+          );
+          let noise_spiral = textureSampleLevel(
+            noise_lut,
+            noise_sampler,
+            vec3f(cos(spiral_angle) * spiral_radius, q.y * 4.2 + log_r * 0.16, sin(spiral_angle) * spiral_radius) * 1.45 + salt_off * 1.37,
+            0.0,
+          );
 
-      // Continuous spiral dust when far/approached, plus front-side 3D equatorial dust slab obscuring the bulge.
-      let inline_dust_w = max(far_blend, in.arm_col.a);
-      if (inline_dust_w > 0.01) {
-        let far_dust = pow(0.5 + 0.5 * cos(sf.phase + 0.58), 2.1) * dust_opacity
-          * smoothstep(0.12, 0.30, r_disc) * exp(-r_disc * 1.35);
-        disc_rgb = disc_rgb * (1.0 - clamp(far_dust * 0.54 * inline_dust_w, 0.0, 0.54));
-      }
-      if (dust_opacity > 0.01 && edge_on > 0.40 && slab.s_in < s_bulge) {
-        let p_front = in.p0_g + rd_g * slab.s_in;
-        let dust_h = disc_h * 0.36;
-        let eq_mask = exp(-pow(p_front.y / dust_h, 2.0)) * smoothstep(1.30, 0.14, length(p_front.xz));
-        let dust_tex = 0.68 + 0.52 * fbm2(vec2f(p_front.x * 6.5, p_front.z * 6.5), salt + 17.3);
-        let front_w = smoothstep(0.40, 0.84, edge_on);
-        slab_dust = 1.0 - clamp(dust_opacity * eq_mask * dust_tex * front_w * 0.98, 0.0, 0.95);
+          let wave = 0.12 * sin(r_q * 10.5 + theta * 2.0);
+          let warp = (noise_coarse.r - 0.5) * (0.95 + arm_noise * 1.85) + (noise_spiral.b - 0.5) * 0.55 + wave;
+          let base_phase = theta - log_r * pitch;
+          let phase = base_phase * arms + warp;
+
+          var major_boost = 1.0;
+          if (is_4bar) {
+            major_boost = mix(0.62, 1.24, 0.5 + 0.5 * cos(base_phase * 2.0));
+          }
+
+          let bar_factor = eval_bar_factor(q_xz, r_q, bar_strength);
+
+          let ridge_core = pow(0.5 + 0.5 * cos(phase), 2.15 / arm_spread) * major_boost;
+          let ridge_halo = pow(0.5 + 0.5 * cos(phase), 1.05 / arm_spread) * major_boost;
+          let arm_env = smoothstep(0.08, 0.28, r_q) * exp(-r_q * 1.24) * smoothstep(1.48 + ridge_halo * 0.22, 0.42, r_q);
+          let thick_env = exp(-r_q * 2.45) * smoothstep(0.02, 0.20, r_q) * smoothstep(1.26, 0.32, r_q);
+
+          // Flocculent 3D star-clouds, feathered spurs & unresolved micro-grain
+          let cloud_clump = smoothstep(0.18, 0.86, noise_coarse.r * 0.42 + noise_coarse.g * 0.34 + noise_spiral.b * 0.24);
+          let micro_grain = 0.72 + 0.58 * smoothstep(0.38, 0.88, noise_spiral.a);
+          let spur = pow(0.5 + 0.5 * cos(phase - 0.90), 2.2) * smoothstep(0.32, 0.82, noise_spiral.b) * 0.52;
+          let arm_cloud = (ridge_halo * 0.34 + ridge_core * 0.76 + spur) * arm_env * (0.28 + 0.92 * cloud_clump) * micro_grain * (0.50 + emission_opacity * 0.78);
+
+          let ob_knots = ridge_core * arm_env * smoothstep(0.56, 0.86, noise_coarse.g * 0.55 + noise_spiral.a * 0.45) * 0.58;
+          let hii_knots = hii_density * (ridge_core + spur * 0.5) * arm_env * smoothstep(0.58, 0.86, noise_spiral.g) * smoothstep(0.40, 0.80, noise_spiral.b) * 0.95;
+
+          let warm_disc_col = mix(core_col, mid_col, smoothstep(0.10, 0.55, r_q));
+          let cloud_col = mix(mid_col, star_cloud_tint, smoothstep(0.16, 0.72, r_q));
+          let step_emit = warm_disc_col * (bar_factor * 1.05 + thick_env * 0.46) * z_thick
+            + (cloud_col * arm_cloud + ob_col * ob_knots + hii_col * hii_knots) * z_arm;
+
+          // Volumetric 3D molecular dust extinction (spiral inner shock lanes + clumpy equatorial belt)
+          let lane_d = pow(0.5 + 0.5 * cos(phase + 0.56), 2.1) * major_boost;
+          let dust_clump = smoothstep(0.24, 0.84, noise_spiral.b * 0.54 + noise_coarse.g * 0.46);
+          let eq_dust = (0.34 + 0.66 * dust_clump) * smoothstep(1.38, 0.14, r_q) * exp(-r_q * 0.85);
+          let sigma_dust = dust_opacity * z_dust * (lane_d * dust_clump * 1.45 + eq_dust * 0.74) * smoothstep(0.06, 0.22, r_q);
+          let step_atten = exp(-sigma_dust * ds * 3.8);
+
+          let dust_backlit = vec3f(0.025, 0.013, 0.008) * (1.0 - step_atten) * (0.4 + 0.6 * exp(-r_q * 1.8));
+          acc_disc = acc_disc + (step_emit * ds_emit + dust_backlit) * trans;
+          trans = trans * step_atten;
+
+          let front_w = smoothstep(s_bulge + ds * 0.5, s_bulge - ds * 0.5, s);
+          bulge_trans = bulge_trans * mix(1.0, step_atten, front_w);
+        }
+
+        vol_rgb = acc_disc + core_col * bulge * bulge_trans;
+      } else {
+        vol_rgb = core_col * bulge;
       }
     }
 
-    rgb = (core_col * bulge + disc_rgb) * slab_dust;
-    if (bulge < 0.002 && slab.hit < 0.5) {
+    var far_rgb = vec3f(0.0);
+    var far_hit = 0.0;
+    if (is_far || far_blend > 0.001) {
+      let disc_h = mix(0.058, 0.088, clamp(bulge_r, 0.0, 0.5));
+      let slab = intersect_galaxy_slab(in.p0_g, rd_g, d_over_R, disc_h * 1.45);
+      var disc_rgb = vec3f(0.0);
+      var slab_dust = 1.0;
+
+      if (slab.hit > 0.5) {
+        far_hit = 1.0;
+        let uv_disc = slab.p.xz;
+        let r_disc = length(uv_disc);
+        let sf = eval_spiral_frame(uv_disc, r_disc, arms, pitch, bar_strength, arm_noise, salt, true, is_home);
+
+        let asym_n = fbm2(sf.p_uv * 1.65 + vec2f(0.3, -0.4), salt + 5.1);
+        let r_warp = (asym_n - 0.5) * 0.28;
+        let ridge_core = pow(0.5 + 0.5 * cos(sf.phase), 2.15 / arm_spread) * sf.major_boost;
+        let ridge_halo = pow(0.5 + 0.5 * cos(sf.phase), 1.05 / arm_spread) * sf.major_boost;
+        let base_disc = exp(-r_disc * 2.95) * smoothstep(0.02, 0.18, r_disc) * smoothstep(1.12 + r_warp, 0.34, r_disc);
+        let arm_env = smoothstep(0.08, 0.26, r_disc) * exp(-r_disc * 1.50) * smoothstep(1.42 + r_warp + ridge_halo * 0.22, 0.44, r_disc);
+
+        let gas_n = fbm2(sf.p_uv * 4.8, salt + 7.13);
+        let cloud_fbm = 0.55 + 0.75 * gas_n;
+        let disc_glow = base_disc * 0.40
+          + (ridge_halo * 0.36 + ridge_core * 0.70) * arm_env * cloud_fbm * (0.48 + emission_opacity * 0.80);
+        let disc_col = mix(mid_col, star_cloud_tint, smoothstep(0.16, 0.76, r_disc));
+
+        let slab_path = mix(1.0, clamp((slab.s_out - slab.s_in) * 0.55, 0.85, 2.0), smoothstep(0.55, 0.95, edge_on));
+        let z_falloff = exp(-pow(slab.p.y / (disc_h * 0.72), 2.0));
+        disc_rgb = (core_col * sf.bar_factor * 1.05 + disc_col * disc_glow) * z_falloff * slab_path;
+
+        let inline_dust_w = max(far_blend, in.arm_col.a);
+        if (inline_dust_w > 0.01) {
+          let far_dust = pow(0.5 + 0.5 * cos(sf.phase + 0.58), 2.1) * dust_opacity
+            * smoothstep(0.12, 0.30, r_disc) * exp(-r_disc * 1.35);
+          disc_rgb = disc_rgb * (1.0 - clamp(far_dust * 0.54 * inline_dust_w, 0.0, 0.54));
+        }
+        if (dust_opacity > 0.01 && edge_on > 0.40 && slab.s_in < s_bulge) {
+          let p_front = in.p0_g + rd_g * slab.s_in;
+          let dust_h = disc_h * 0.38;
+          let eq_mask = exp(-pow(p_front.y / dust_h, 2.0)) * smoothstep(1.30, 0.14, length(p_front.xz));
+          let dust_tex = 0.68 + 0.52 * fbm2(vec2f(p_front.x * 6.5, p_front.z * 6.5), salt + 17.3);
+          let front_w = smoothstep(0.40, 0.84, edge_on);
+          slab_dust = 1.0 - clamp(dust_opacity * eq_mask * dust_tex * front_w * 0.98, 0.0, 0.95);
+        }
+      }
+      far_rgb = (core_col * bulge + disc_rgb) * slab_dust;
+    }
+
+    rgb = select(mix(vol_rgb, far_rgb, far_blend), far_rgb, is_far);
+    if (bulge < 0.002 && max(vol_hit, far_hit) < 0.5) {
       discard;
     }
   } else if (kind == 2) {
@@ -448,7 +551,7 @@ fn fs_body(in: BodyOut) -> @location(0) vec4f {
     let hit = ray_ellipsoid_bounds(p0_e, rd_e, d_over_R, r_max);
     if (hit.y > hit.x) {
       let span = hit.y - hit.x;
-      let salt_off = vec3f(fract(salt * 0.1731), fract(salt * 0.3179), fract(salt * 0.6183));
+      let salt_off = salt_offset(salt);
       var acc_rgb = vec3f(0.0);
       if (is_far) {
         let ds = span * 0.5;
@@ -581,7 +684,7 @@ fn fs_dust(in: BodyOut) -> @location(0) vec4f {
     discard;
   }
 
-  let disc_h = mix(0.036, 0.058, clamp(max(0.08, in.shape_a.y), 0.0, 0.5));
+  let disc_h = mix(0.065, 0.095, clamp(max(0.08, in.shape_a.y), 0.0, 0.5));
   let slab = intersect_galaxy_slab(in.p0_g, rd_g, eye_dist_R, disc_h);
   if (slab.hit < 0.5) {
     discard;
@@ -620,13 +723,39 @@ fn fs_dust(in: BodyOut) -> @location(0) vec4f {
     let bar_dust = bar_strength * exp(-pow(bar_lane_y / 0.032, 2.0))
       * smoothstep(0.05, 0.14, r) * smoothstep(0.38, 0.18, r) * (0.45 + 0.55 * shear_fil) * 0.55;
 
-    dust_density = (primary_dust + cross_spurs) * exp(-r * 0.95) + bar_dust;
+    let face_dust = (primary_dust + cross_spurs) * exp(-r * 0.95) + bar_dust;
+
+    // 4. Edge-on 3D equatorial molecular dust belt attenuating background stars behind the midplane
+    var edge_dust = 0.0;
+    if (e_blend > 0.01) {
+      let salt_off = salt_offset(salt);
+      var edge_acc = 0.0;
+      for (var k = 0; k < 3; k = k + 1) {
+        let sk = mix(slab.s_in, mix(slab.s_in, slab.s_out, 0.65), (f32(k) + 0.5) / 3.0);
+        let qk = in.p0_g + rd_g * sk;
+        let qk_xz = rotate_home_uv(qk.xz, is_home);
+        let rk = length(qk_xz);
+        let h_d = disc_h * 0.38 * (0.90 + 0.35 * rk);
+        let zk = exp(-pow(qk.y / h_d, 2.0));
+        let tap = textureSampleLevel(
+          noise_lut,
+          noise_sampler,
+          vec3f(qk_xz.x * 0.65, qk.y * 4.5, qk_xz.y * 0.65) + salt_off,
+          0.0,
+        );
+        let clump = smoothstep(0.22, 0.82, tap.b * 0.56 + tap.g * 0.44);
+        edge_acc = edge_acc + zk * (0.35 + 0.65 * clump) * smoothstep(1.38, 0.14, rk) * exp(-rk * 0.72);
+      }
+      edge_dust = (edge_acc / 3.0) * 1.25;
+    }
+
+    dust_density = face_dust * (1.0 - e_blend) + edge_dust * e_blend;
   }
 
   let dust_alpha = clamp(
-    dust_density * dust_opacity * clamp(brightness, 0.0, 1.0) * edge_fade * (1.0 - far_blend) * (1.0 - e_blend),
+    dust_density * dust_opacity * clamp(brightness, 0.0, 1.0) * mix(edge_fade, 1.0, e_blend) * (1.0 - far_blend),
     0.0,
-    0.74,
+    0.76,
   );
   if (dust_alpha <= 0.004) {
     discard;

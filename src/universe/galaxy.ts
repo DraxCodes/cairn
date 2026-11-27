@@ -127,6 +127,19 @@ export const GALAXY_TIER_STARS: Readonly<Record<GalaxyTier, { local: number; dis
     low: Object.freeze({ local: 1600, disc: 12000 }),
   });
 
+/** Expanded disc star budgets for v2 galaxies (denser arms & inter-arm disc while keeping v1 pinned). */
+export const V2_GALAXY_TIER_STARS: Readonly<Record<GalaxyTier, { local: number; disc: number }>> =
+  Object.freeze({
+    rich: Object.freeze({ local: 5000, disc: 95000 }),
+    medium: Object.freeze({ local: 2500, disc: 36000 }),
+    low: Object.freeze({ local: 1600, disc: 18000 }),
+  });
+
+/** True when synthetic procedural local stars are suppressed because a real bulk star catalog owns the Solar neighborhood. */
+export function hasSuppressedSyntheticLocal(galaxy: Pick<Galaxy, 'version' | 'hasBulkCatalog'>): boolean {
+  return galaxy.version === 2 && Boolean(galaxy.hasBulkCatalog);
+}
+
 /**
  * A world position expressed in the disc's own frame, measured from the galactic centre: `x`/`z`
  * span the plane and `y` is height above it.
@@ -162,6 +175,8 @@ export interface GalaxyStar {
   readonly ambient?: boolean;
   /** True for Layer 1 catalog / Layer 2 authored landmarks (prioritized in picking). */
   readonly landmark?: boolean;
+  /** True for Layer 1.5 HYG/Gaia bulk binary catalog stars (subject to scale-aware apparent-flux LOD). */
+  readonly catalogBulk?: boolean;
 }
 
 export interface Galaxy {
@@ -174,6 +189,8 @@ export interface Galaxy {
   /** The drawn variation law this population was built from (arms, pitch, bulge, bar, colour). */
   readonly shape: GalaxyShape;
   readonly stars: readonly GalaxyStar[];
+  /** True when a dense real-world bulk star catalog is merged (suppresses synthetic local filler stars). */
+  readonly hasBulkCatalog?: boolean;
 }
 
 /**

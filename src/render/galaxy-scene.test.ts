@@ -4,9 +4,24 @@ import {
   GALACTIC_PLANE_TILT_RAD,
   GALAXY_TIER_STARS,
   LOCAL_RADIUS_M,
+  LY_M,
+  V2_GALAXY_TIER_STARS,
   generateGalaxy,
+  type Galaxy,
+  type GalaxyStar,
 } from '../universe/galaxy';
-import { V2_HOME_GALAXY_ADDRESS, generateGalaxyV2 } from '../universe/v2';
+import {
+  V2_HOME_GALAXY_ADDRESS,
+  generateGalaxyV2,
+  mergeGalaxyExternalNodes,
+  v2NodeAddress,
+} from '../universe/v2';
+import {
+  ACTIVE_WORLD_CACHE,
+  decodeCatalogStarsBinary,
+  encodeCatalogStarsBinary,
+  resetWorldStoreForTest,
+} from '../universe/persistence';
 import { generateSystem } from '../universe/system';
 import { orbitTo } from '../input/orbit-controls';
 import { defaultSystemCamera, displayScaleM } from './system-scene';
@@ -516,7 +531,7 @@ describe('the frame-time watchdog', () => {
     const farCam = orbitTo(0.3, -1.0, 10 * v2Galaxy.radius);
     const out = new Float32Array(GALAXY_MAX_INSTANCES * GALAXY_INSTANCE_FLOATS);
     const frame = writeGalaxyFrame(out, v2Galaxy, 'rich', farCam, SCALE, HEIGHT, ASPECT);
-    const localCount = GALAXY_TIER_STARS.rich.local;
+    const localCount = V2_GALAXY_TIER_STARS.rich.local;
     for (let index = localCount; index < frame.count; index += 1) {
       const reveal = out[index * GALAXY_INSTANCE_FLOATS + 7]!;
       expect(reveal).toBeGreaterThan(0.99);
@@ -531,7 +546,7 @@ describe('the frame-time watchdog', () => {
     expect(frame.gain).toBeCloseTo(galaxyGain(1), 9);
 
     const focalPx = HEIGHT / (2 * Math.tan((50 * Math.PI) / 360));
-    const localCount = GALAXY_TIER_STARS.rich.local;
+    const localCount = V2_GALAXY_TIER_STARS.rich.local;
     for (const idx of [0, localCount, localCount + 500]) {
       const star = v2Galaxy.stars[idx + 1]!;
       const radius = out[idx * GALAXY_INSTANCE_FLOATS + 3]!;
@@ -543,6 +558,91 @@ describe('the frame-time watchdog', () => {
       const px = (radius / distUnits) * focalPx;
       expect(px).toBeGreaterThanOrEqual(0.7);
       expect(px).toBeLessThanOrEqual(2.4);
+    }
+  });
+
+  it('suppresses synthetic local stars when bulk catalog owns the Milky Way, fades bulk stars at galaxy scale, and resolves distant catalog stars on arrival', () => {
+    try {
+      const inputs = Array.from({ length: 1200 }, (_, i) => {
+        const isDistant = i === 1199;
+        const distLy = isDistant ? 15_000 : 20 + (i % 400);
+        const angle = (i / 1200) * Math.PI * 2;
+        return {
+          xM: isDistant ? 15_000 * LY_M : Math.cos(angle) * distLy * LY_M,
+          yM: 0,
+          zM: isDistant ? 0 : Math.sin(angle) * distLy * LY_M,
+          sector: 0,
+          nodeIndex: 110_000 + i,
+          brightness: isDistant ? 0.55 : i < 10 ? 0.95 : 0.45,
+          size: 1.0,
+          r: 0.95,
+          g: 0.92,
+          b: 0.88,
+          isLandmark: i < 10,
+          spectralClass: 'G' as const,
+        };
+      });
+      const encoded = encodeCatalogStarsBinary(inputs);
+      ACTIVE_WORLD_CACHE.setGalaxyCatalogStars(
+        'v2/0.0.0.0',
+        decodeCatalogStarsBinary('v2/0.0.0.0', encoded),
+      );
+
+      const base = generateGalaxyV2('ugb-0', V2_HOME_GALAXY_ADDRESS, 'low');
+      const merged = mergeGalaxyExternalNodes(base, V2_HOME_GALAXY_ADDRESS, 'ugb-0');
+      expect(merged.hasBulkCatalog).toBe(true);
+      const bulkStars = merged.stars.filter((s) => s.catalogBulk);
+      expect(bulkStars).toHaveLength(1200);
+
+      // Curated / non-bulk landmark stays non-bulk
+      const landmarkAddr = v2NodeAddress(V2_HOME_GALAXY_ADDRESS, 0, 100001);
+      const curatedStar: GalaxyStar = {
+        address: landmarkAddr,
+        x: 500 * LY_M,
+        y: 0,
+        z: 0,
+        brightness: 0.9,
+        color: [1, 0.8, 0.9],
+        size: 1.3,
+        home: false,
+        landmark: true,
+      };
+      const withCurated: Galaxy = { ...merged, stars: [...merged.stars, curatedStar] };
+
+      const out = new Float32Array((withCurated.stars.length + 32) * GALAXY_INSTANCE_FLOATS);
+
+      // 1. At Sol (ORRERY): synthetic local stars (5000) are skipped, nearby bulk stars are packed.
+      const atSol = writeGalaxyFrame(out, withCurated, 'low', ORRERY, SCALE, HEIGHT, ASPECT);
+      expect(atSol.count).toBe(V2_GALAXY_TIER_STARS.low.disc + 1200);
+
+      // 2. At Milky Way overview (2.6 R): bulk catalog stars fade & cull completely (no Sol snowball),
+      //    while all procedural disc stars + curated non-bulk landmark + v2 home star remain visible.
+      const macroCam = orbitTo(0.25, -0.7, 2.6 * withCurated.radius);
+      const atMacro = writeGalaxyFrame(out, withCurated, 'low', macroCam, SCALE, HEIGHT, ASPECT);
+      expect(atMacro.count).toBe(V2_GALAXY_TIER_STARS.low.disc + 2);
+
+      // 3. Flying right up to the distant bulk catalog star (15,000 ly from Sol, camera 20 ly away):
+      //    `localNearOverride` keeps nearby catalog stars resolved even far from Sol where `macroFade` is 0.
+      const nearDistantCam = {
+        x: 14_980 * LY_M,
+        y: 0,
+        z: 0,
+        yaw: -Math.PI / 2,
+        pitch: 0,
+        target: { x: 15_000 * LY_M, y: 0, z: 0 },
+      };
+      const atDistant = writeGalaxyFrame(
+        out,
+        withCurated,
+        'low',
+        nearDistantCam,
+        SCALE,
+        HEIGHT,
+        ASPECT,
+      );
+      expect(atDistant.count).toBe(V2_GALAXY_TIER_STARS.low.disc + 3);
+    } finally {
+      resetWorldStoreForTest();
     }
   });
 
