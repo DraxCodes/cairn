@@ -7,6 +7,7 @@ import noise3dLutSource from './noise3d-lut.wgsl?raw';
 import tierMaskSource from './tier-mask.wgsl?raw';
 import noiseSource from './noise.wgsl?raw';
 import skyDustSource from './sky-dust.wgsl?raw';
+import { getOrCreateAtmoLuts } from './atmosphere-lut';
 import {
   buildStarProminenceInstances,
   createProminenceRibbonMesh,
@@ -433,6 +434,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
 
   // ---- Shared 128³ 3D Noise LUT (sky Milky Way gas/dust + phenomena) --------
   const noiseLut = await getOrCreateNoise3dLut(device);
+  const atmoLuts = await getOrCreateAtmoLuts(device);
   const phenomenonLutLayout = device.createBindGroupLayout({
     label: 'phenomenon 3d lut layout',
     entries: [
@@ -593,7 +595,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     ],
   });
   const scenePipelineLayout = device.createPipelineLayout({
-    bindGroupLayouts: [sceneLayout, phenomenonLutLayout],
+    bindGroupLayouts: [sceneLayout, phenomenonLutLayout, atmoLuts.bindGroupLayout],
   });
   const sceneBindGroup = device.createBindGroup({
     label: 'scene params',
@@ -2332,6 +2334,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     if ((system || activeSceneUsesApproach) && lastScene) {
       pass.setBindGroup(0, sceneBindGroup);
       pass.setBindGroup(1, phenomenonLutBindGroup);
+      pass.setBindGroup(2, atmoLuts.bindGroup);
 
       const activeOrbitBuffer = activeSceneUsesApproach ? approachOrbitBuffer : orbitBuffer;
       const activeOrbitCount = activeSceneUsesApproach ? approachOrbitVertexCount : orbitVertexCount;
@@ -3693,8 +3696,8 @@ async function buildAtmospherePipeline(
           {
             format,
             blend: {
-              color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
-              alpha: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+              color: { srcFactor: 'one', dstFactor: 'src-alpha', operation: 'add' },
+              alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
             },
           },
         ],

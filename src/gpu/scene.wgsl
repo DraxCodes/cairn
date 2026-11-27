@@ -29,6 +29,78 @@ struct Scene {
 @group(1) @binding(0) var noise_lut: texture_3d<f32>;
 @group(1) @binding(1) var noise_sampler: sampler;
 
+struct AtmoArchetypeParams {
+  rayleigh: vec4f,
+  mie: vec4f,
+  absorption: vec4f,
+  extra: vec4f,
+};
+
+struct AtmoArchetypeTable {
+  entries: array<AtmoArchetypeParams, 8>,
+};
+
+@group(2) @binding(0) var atmo_trans_lut: texture_2d_array<f32>;
+@group(2) @binding(1) var atmo_ms_lut: texture_2d_array<f32>;
+@group(2) @binding(2) var atmo_lut_sampler: sampler;
+@group(2) @binding(3) var<uniform> atmo_table: AtmoArchetypeTable;
+
+const ATMO_R_BOTTOM_KM: f32 = 6360.0;
+const ATMO_R_TOP_KM: f32 = 6460.0;
+const ATMO_HEIGHT_KM: f32 = 100.0;
+const ATMO_PI: f32 = 3.14159265359;
+
+fn planck_blackbody_rgb(temp_k: f32) -> vec3f {
+  let t = clamp(temp_k, 1200.0, 50000.0);
+  let c = vec3f(23395.0, 26644.0, 31621.0);
+  let ref_val = exp(c / 6500.0) - vec3f(1.0);
+  let cur_val = exp(c / t) - vec3f(1.0);
+  let raw = ref_val / max(cur_val, vec3f(1e-5));
+  let peak = max(raw.r, max(raw.g, max(raw.b, 1e-6)));
+  return raw / peak;
+}
+
+fn profile_to_atmo_layer(profile: i32) -> i32 {
+  if (profile == 1) { return 1; }
+  if (profile == 3) { return 2; }
+  if (profile == 4 || profile == 5) { return 3; }
+  if (profile == 6) { return 4; }
+  if (profile == 7) { return 5; }
+  if (profile == 11) { return 6; }
+  if (profile == 9 || profile == 12) { return 7; }
+  return 0;
+}
+
+fn eval_atmo_density(h_km: f32, p: AtmoArchetypeParams) -> vec3f {
+  let h = max(h_km, 0.0);
+  return vec3f(
+    exp(-h / max(p.rayleigh.w, 0.1)),
+    exp(-h / max(p.mie.w, 0.1)),
+    max(0.0, 1.0 - abs(h - p.extra.x) / max(p.extra.y, 0.1)),
+  );
+}
+
+fn sample_atmo_trans(r_km: f32, mu_s: f32, layer: i32) -> vec3f {
+  let r_c = clamp(r_km, ATMO_R_BOTTOM_KM, ATMO_R_TOP_KM);
+  let h_max = sqrt(max(ATMO_R_TOP_KM * ATMO_R_TOP_KM - ATMO_R_BOTTOM_KM * ATMO_R_BOTTOM_KM, 0.0));
+  let rho = sqrt(max(r_c * r_c - ATMO_R_BOTTOM_KM * ATMO_R_BOTTOM_KM, 0.0));
+  let disc = max(0.0, r_c * r_c * (clamp(mu_s, -1.0, 1.0) * clamp(mu_s, -1.0, 1.0) - 1.0) + ATMO_R_TOP_KM * ATMO_R_TOP_KM);
+  let d = max(0.0, -r_c * clamp(mu_s, -1.0, 1.0) + sqrt(disc));
+  let d_min = ATMO_R_TOP_KM - r_c;
+  let d_max = rho + h_max;
+  let x_mu = clamp((d - d_min) / max(d_max - d_min, 1e-6), 0.0, 1.0);
+  let x_r = clamp(rho / max(h_max, 1e-6), 0.0, 1.0);
+  let uv = vec2f((0.5 + x_mu * 255.0) / 256.0, (0.5 + x_r * 63.0) / 64.0);
+  return textureSampleLevel(atmo_trans_lut, atmo_lut_sampler, uv, layer, 0.0).rgb;
+}
+
+fn sample_atmo_ms(r_km: f32, mu_s: f32, layer: i32) -> vec3f {
+  let u = clamp(mu_s * 0.5 + 0.5, 0.0, 1.0);
+  let v = clamp((r_km - ATMO_R_BOTTOM_KM) / ATMO_HEIGHT_KM, 0.0, 1.0);
+  let uv = vec2f((0.5 + u * 31.0) / 32.0, (0.5 + v * 31.0) / 32.0);
+  return textureSampleLevel(atmo_ms_lut, atmo_lut_sampler, uv, layer, 0.0).rgb;
+}
+
 fn sample_lut(p: vec3f) -> vec4f {
   return textureSampleLevel(noise_lut, noise_sampler, fract(p), 0.0);
 }
@@ -671,14 +743,35 @@ fn fs_planet(in: PlanetOut) -> @location(0) vec4f {
   let lin_emissive = pow(max(emissive, vec3f(0.0)), vec3f(1.5)) * 2.2;
   let ambient = select(0.0045, 0.014, profile >= 4 && profile <= 7) + 0.020 * small_world * small_world;
   let surface_shadow = mix(1.0, cloud_shadow, smoothstep(0.0, 0.4, ndl_geom));
-  var color = lin_albedo * (ambient + diffuse * 1.45 * surface_shadow) + lin_emissive;
+
+  let has_atmo = in.atmosphere > 0.02 && profile != 13 && profile != 14;
+  let atmo_w = clamp(in.atmosphere, 0.0, 1.0);
+  let is_gas_profile = profile == 1 || (profile >= 4 && profile <= 7);
+  let star_tint = select(
+    vec3f(1.0),
+    mix(vec3f(1.0), planck_blackbody_rgb(max(scene.star_info.x, 2200.0)), 0.45),
+    has_atmo,
+  );
+  var t_sun = vec3f(1.0);
+  var ms_sky = vec3f(0.0);
+  var atmo_layer = 0;
+  if (has_atmo) {
+    atmo_layer = profile_to_atmo_layer(profile);
+    t_sun = sample_atmo_trans(ATMO_R_BOTTOM_KM + 0.5, ndl_geom, atmo_layer);
+    ms_sky = sample_atmo_ms(ATMO_R_BOTTOM_KM + 0.5, ndl_geom, atmo_layer);
+  }
+  let direct_sun = mix(vec3f(1.0), t_sun, select(0.0, atmo_w * select(1.0, 0.42, is_gas_profile), has_atmo)) * star_tint;
+  var color = lin_albedo * (ambient + diffuse * 1.45 * surface_shadow * direct_sun) + lin_emissive;
+  if (has_atmo) {
+    color = color + lin_albedo * ms_sky * star_tint * atmo_w * 0.52;
+  }
 
   // Specular sun glint on Earth oceans (linear HDR micro-roughness highlight).
   if (specular_str > 0.01) {
     let half_v = normalize(light + view);
     let ndh = max(dot(normal, half_v), 0.0);
     let glint = pow(ndh, 52.0) * 1.9 + pow(ndh, 12.0) * 0.14;
-    color = color + vec3f(1.0, 0.95, 0.84) * glint * specular_str * smoothstep(-0.05, 0.25, ndl_geom);
+    color = color + vec3f(1.0, 0.95, 0.84) * mix(vec3f(1.0), t_sun, 0.65 * atmo_w) * star_tint * glint * specular_str * smoothstep(-0.05, 0.25, ndl_geom);
   }
 
   // Earth 2-layer clouds + night-side city lights + polar auroral ovals.
@@ -708,17 +801,23 @@ fn fs_planet(in: PlanetOut) -> @location(0) vec4f {
 
     let cloud_ndl = clamp((ndl_geom + 0.14) / 1.14, 0.0, 1.0);
     let cloud_relief = 0.92 + 0.14 * (sample_lut(dir * 2.1 + vec3f(anim_t * 0.002)).r - 0.5);
-    let cloud_lit = vec3f(0.84, 0.88, 0.96) * (ambient + pow(cloud_ndl, 0.85) * 1.08) * cloud_relief;
+    let cloud_lit = vec3f(0.84, 0.88, 0.96)
+      * (ambient + pow(cloud_ndl, 0.85) * 1.08 * mix(vec3f(1.0), t_sun, atmo_w * 0.72) * star_tint + ms_sky * 0.35)
+      * cloud_relief;
     color = mix(color, cloud_lit, cloud_cover * 0.84);
   }
 
-  // Subtle limb darkening on dense cloud/gas giants + soft twilight terminator scattering.
+  // Subtle limb darkening on dense cloud/gas giants + Hillaire grazing aerial perspective.
   let limb_p = pow(clamp(ndv, 0.0, 1.0), select(0.22, 0.42, profile >= 4 && profile <= 7));
   color = color * mix(0.76, 1.0, limb_p);
 
-  let twilight = smoothstep(0.26, 0.0, abs(ndl_geom - 0.04)) * in.atmosphere;
-  let twi_tint = select(vec3f(0.48, 0.18, 0.05), vec3f(0.65, 0.34, 0.10), profile == 11);
-  color = color + pow(twi_tint, vec3f(1.8)) * twilight * 0.14;
+  if (has_atmo) {
+    let p_surf = atmo_table.entries[atmo_layer];
+    let air_tint = normalize(max(p_surf.rayleigh.xyz + p_surf.mie.xyz * 0.45, vec3f(1e-4))) * 0.42;
+    let aerial_t = clamp((1.0 - ndv) * (1.0 - ndv) * atmo_w * select(0.32, 0.10, is_gas_profile), 0.0, 0.42);
+    let aerial_col = (ms_sky + t_sun * air_tint * max(ndl_geom, 0.0)) * star_tint;
+    color = mix(color, aerial_col, aerial_t);
+  }
 
   return vec4f(max(color, vec3f(0.0)), in.fade);
 }
@@ -812,115 +911,85 @@ fn fs_atmosphere(in: AtmoOut) -> @location(0) vec4f {
 
   let t_start = max(hit_outer.x, 0.0);
   var t_end = hit_outer.y;
-  let hit_inner = intersect_sphere(ro, rd, 0.999);
-  let hits_planet = hit_inner.x <= hit_inner.y && hit_inner.x > 0.0;
-  if (hits_planet) {
-    t_end = min(t_end, hit_inner.x);
-  }
   let ro_dot_rd = dot(ro, rd);
   let b_min = select(length(ro), length(ro - rd * ro_dot_rd), ro_dot_rd < 0.0);
+  let hit_inner = intersect_sphere(ro, rd, 0.997);
+  let hits_planet = hit_inner.x <= hit_inner.y && hit_inner.x > 0.0;
+  let rim_blend = smoothstep(0.997, 1.006, b_min);
+  if (hits_planet) {
+    t_end = min(t_end, hit_inner.x);
+  } else if (ro_dot_rd < 0.0) {
+    // Smooth C0 continuation across the inscribed-sphere tangent b_min = 0.997 (no chord jump, no planet interior marching).
+    let t_tangent = max(t_start, -ro_dot_rd);
+    t_end = mix(min(t_end, t_tangent), t_end, rim_blend);
+  }
 
   let seg_len = t_end - t_start;
   if (seg_len <= 1e-5) {
     discard;
   }
 
-  // Per-profile Rayleigh & Mie scattering coefficients
-  var beta_r = vec3f(0.26, 0.58, 1.0);
-  var beta_m = vec3f(0.95, 0.90, 0.82);
-  var mie_g = 0.72;
-  var strength = 0.78 * atmo_amt;
-
-  if (profile == 1) {
-    // Venus: dense cream-amber sulfuric scatter
-    beta_r = vec3f(0.95, 0.78, 0.45);
-    beta_m = vec3f(1.0, 0.90, 0.68);
-    strength = 0.36 * atmo_amt;
-  } else if (profile == 3) {
-    // Mars: fine suspended salmon-butterscotch dust
-    beta_r = vec3f(0.92, 0.52, 0.30);
-    beta_m = vec3f(1.0, 0.68, 0.44);
-    mie_g = 0.66;
-    strength = 1.25 * atmo_amt;
-  } else if (profile == 4 || profile == 5) {
-    // Jupiter / Saturn subtle golden-amber upper haze
-    beta_r = vec3f(0.88, 0.72, 0.48);
-    beta_m = vec3f(0.96, 0.88, 0.72);
-    strength = 0.20 * atmo_amt;
-  } else if (profile == 6 || profile == 7) {
-    // Uranus / Neptune cyan-azure Rayleigh scattering
-    beta_r = mix(vec3f(0.32, 0.78, 0.96), vec3f(0.22, 0.50, 1.0), select(0.0, 1.0, profile == 7));
-    beta_m = vec3f(0.65, 0.88, 1.0);
-    strength = 0.68 * atmo_amt;
-  } else if (profile == 11) {
-    // Titan: thick orange tholin lower haze + detached upper violet-blue limb
-    beta_r = vec3f(0.96, 0.58, 0.20);
-    beta_m = vec3f(0.45, 0.52, 0.95);
-    mie_g = 0.62;
-    strength = 1.05 * atmo_amt;
-  } else if (profile == 12 || profile == 9) {
-    // Pluto / Triton: tenuous cold nitrogen-blue haze
-    beta_r = vec3f(0.35, 0.62, 1.0);
-    beta_m = vec3f(0.65, 0.82, 1.0);
-    strength = 0.95 * atmo_amt;
-  } else if (profile != 2) {
-    beta_r = mix(vec3f(0.34, 0.58, 0.96), in.base_color * 1.4, 0.35);
-    strength = 0.65 * atmo_amt;
-  }
+  let layer = profile_to_atmo_layer(profile);
+  let p = atmo_table.entries[layer];
+  let shell_thickness = max(atmo_scale - 1.0, 1e-4);
+  let density_scale = pow(clamp(atmo_amt, 0.0, 1.0), 0.55);
 
   let mu = dot(rd, sun);
-  let phase_r = 0.75 * (1.0 + mu * mu);
-  let g2 = mie_g * mie_g;
-  let phase_m = 0.22 * (1.0 - g2) / pow(max(1.0 + g2 - 2.0 * mie_g * mu, 0.08), 1.5);
+  let phase_r = (3.0 / (16.0 * ATMO_PI)) * (1.0 + mu * mu);
+  let g = p.extra.z;
+  let g2 = g * g;
+  let phase_m = (1.0 - g2) / (4.0 * ATMO_PI * pow(max(1.0 + g2 - 2.0 * g * mu, 0.08), 1.5));
 
-  let steps = 6;
+  let steps = 8;
   let dt = seg_len / f32(steps);
-  let shell_thickness = max(atmo_scale - 1.0, 1e-4);
+  let dt_km_base = dt * (ATMO_HEIGHT_KM / shell_thickness) * density_scale;
+  const E_SUN: f32 = 8.5;
 
-  var accum_r = vec3f(0.0);
-  var accum_m = vec3f(0.0);
-  var opt_depth = 0.0;
+  var inscatter = vec3f(0.0);
+  var throughput = vec3f(1.0);
 
-  for (var i = 0; i < 6; i = i + 1) {
+  for (var i = 0; i < 8; i = i + 1) {
     let t = t_start + (f32(i) + 0.5) * dt;
     let pos = ro + rd * t;
     let r_pos = length(pos);
     let h = clamp((r_pos - 1.0) / shell_thickness, 0.0, 1.0);
-    let density = exp(-h * 3.8) * (1.0 - smoothstep(0.78, 1.0, h));
+    let h_km = h * ATMO_HEIGHT_KM;
+    let r_km = ATMO_R_BOTTOM_KM + h_km;
 
-    opt_depth = opt_depth + density * dt / shell_thickness;
+    let rho = eval_atmo_density(h_km, p) * (1.0 - smoothstep(0.84, 1.0, h));
+    let sigma_r = p.rayleigh.xyz * rho.x;
+    let sigma_m_scat = p.mie.xyz * rho.y;
+    let sigma_ext = sigma_r + sigma_m_scat * p.absorption.w + p.absorption.xyz * rho.z;
 
-    // Soft planet-shadow & sunset twilight along solar ray
-    let sun_proj = dot(pos, sun);
-    let perp_dist = length(pos - sun * sun_proj);
-    let sample_ndl = dot(pos / max(r_pos, 1e-4), sun);
-    let day_term = smoothstep(-0.08, 0.24, sample_ndl);
-    var sun_vis = day_term;
-    if (sun_proj < 0.0) {
-      sun_vis = smoothstep(0.96, 1.02, perp_dist) * day_term;
+    let mu_s = dot(pos / max(r_pos, 1e-4), sun);
+    let t_sun = sample_atmo_trans(r_km, mu_s, layer);
+    let ms = sample_atmo_ms(r_km, mu_s, layer);
+
+    let mu_h = -sqrt(max(0.0, 1.0 - (ATMO_R_BOTTOM_KM / r_km) * (ATMO_R_BOTTOM_KM / r_km)));
+    let sun_vis = smoothstep(mu_h - 0.035, mu_h + 0.025, mu_s);
+
+    var s_tot = (sigma_r * phase_r + sigma_m_scat * phase_m) * t_sun * sun_vis * E_SUN
+      + (sigma_r + sigma_m_scat) * ms * E_SUN;
+    // Titan's detached upper blue-violet nitrile haze shell integrated smoothly along the limb.
+    if (profile == 11) {
+      let upper_band = smoothstep(0.50, 0.72, h) * (1.0 - smoothstep(0.76, 0.96, h))
+        * smoothstep(0.990, 1.006, b_min);
+      s_tot = s_tot + vec3f(0.0011, 0.0020, 0.0062) * phase_r * t_sun * sun_vis * upper_band * E_SUN;
     }
-    let twi_band = exp(-pow((sample_ndl + 0.02) / 0.14, 2.0));
-    let sunset_shift = mix(vec3f(1.0), exp(-opt_depth * beta_r * 1.15), 0.72)
-      * mix(vec3f(1.0), vec3f(1.22, 0.62, 0.30), twi_band * 0.45);
-    let sample_col = sun_vis * sunset_shift * density * dt / shell_thickness;
-    accum_r = accum_r + sample_col;
-    accum_m = accum_m + sample_col * (1.0 - h * 0.45);
+    let step_t = exp(-sigma_ext * dt_km_base);
+    inscatter = inscatter + throughput * (s_tot - s_tot * step_t) / max(sigma_ext, vec3f(1e-5));
+    throughput = throughput * step_t;
   }
 
-  // Titan's detached upper blue-violet haze layer
-  var scattered = (accum_r * beta_r * phase_r + accum_m * beta_m * phase_m * 0.42) * strength;
-  if (profile == 11) {
-    let limb_h = clamp((length(ro + rd * (0.5 * (t_start + t_end))) - 1.0) / shell_thickness, 0.0, 1.0);
-    let upper_blue = smoothstep(0.45, 0.85, limb_h) * (1.0 - smoothstep(0.85, 1.0, limb_h));
-    scattered = scattered + vec3f(0.28, 0.42, 0.92) * upper_blue * atmo_amt * 0.35;
-  }
+  // Smooth continuous horizon attenuation across the icosphere limb + Planck stellar scatter tint.
+  let star_tint = mix(vec3f(1.0), planck_blackbody_rgb(max(scene.star_info.x, 2200.0)), 0.55);
+  let disc_atten = mix(0.34, 1.0, smoothstep(0.975, 1.012, b_min));
+  let out_rgb = inscatter * star_tint * p.extra.w * disc_atten * fade;
 
-  // Smooth continuous horizon blend across the icosphere limb (eliminates sawtooth rim jumps).
-  let limb_t = smoothstep(0.965, 1.018, b_min);
-  let disc_atten = mix(0.22, 1.0, limb_t);
-  let scaled = scattered * disc_atten * fade;
-  let out_rgb = pow(max(scaled, vec3f(0.0)), vec3f(1.45)) * 0.78;
-  return vec4f(out_rgb, 0.0);
+  let is_gas = profile == 1 || (profile >= 4 && profile <= 7);
+  let avg_trans = clamp(dot(throughput, vec3f(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
+  let eff_trans = mix(1.0, avg_trans, select(1.0, 0.28 + 0.72 * rim_blend, is_gas));
+  return vec4f(max(out_rgb, vec3f(0.0)), mix(1.0, eff_trans, fade));
 }
 
 // --- Planetary Rings (Saturn & outer giants) ---------------------------------------------
@@ -1023,16 +1092,6 @@ fn fs_ring(in: RingOut) -> @location(0) vec4f {
 }
 
 // --- Star Billboard, 3D Photosphere & Prominences -----------------------------------------
-
-fn planck_blackbody_rgb(temp_k: f32) -> vec3f {
-  let t = clamp(temp_k, 1200.0, 50000.0);
-  let c = vec3f(23395.0, 26644.0, 31621.0);
-  let ref_val = exp(c / 6500.0) - vec3f(1.0);
-  let cur_val = exp(c / t) - vec3f(1.0);
-  let raw = ref_val / max(cur_val, vec3f(1e-5));
-  let peak = max(raw.r, max(raw.g, max(raw.b, 1e-6)));
-  return raw / peak;
-}
 
 fn wavelength_limb_darkening(mu: f32, temp_k: f32) -> vec3f {
   let one_m = clamp(1.0 - mu, 0.0, 1.0);
