@@ -29,6 +29,7 @@ export interface StarCubemapManager {
     seed: number,
     tempK: number,
     activityTimeS: number,
+    fluidTimeS: number,
     starVisible: boolean,
     forceFullBake?: boolean,
   ): void;
@@ -318,6 +319,7 @@ export async function createStarCubemapManager(device: GPUDevice): Promise<StarC
 
   let initializedKey: string | null = null;
   let lastBakedTimeS = NaN;
+  let lastBakedFluidS = NaN;
   let rollingFace = 0;
   let queuedFaces: number[] = [];
   let snapshot: StarActivitySnapshot | null = null;
@@ -359,27 +361,34 @@ export async function createStarCubemapManager(device: GPUDevice): Promise<StarC
     activityBuffer,
     currentActivity: () => snapshot,
 
-    updateActivity(seed, tempK, activityTimeS, starVisible, forceFullBake = false): void {
+    updateActivity(seed, tempK, activityTimeS, fluidTimeS, starVisible, forceFullBake = false): void {
       if (disposed) return;
       const idKey = `${Math.round(seed * 1e6)}|${Math.round(tempK)}`;
-      const nextSnap = evaluateStarActivity(seed, tempK, activityTimeS);
+      const nextSnap = evaluateStarActivity(seed, tempK, activityTimeS, fluidTimeS);
       snapshot = nextSnap;
       packStarActivityUniform(activityStaging, nextSnap);
       device.queue.writeBuffer(activityBuffer, 0, activityStaging);
 
       const identityChanged = idKey !== initializedKey;
       const jumpedTime =
-        !Number.isFinite(lastBakedTimeS) || Math.abs(activityTimeS - lastBakedTimeS) > 2.5;
+        !Number.isFinite(lastBakedTimeS) || Math.abs(activityTimeS - lastBakedTimeS) > 250_000;
 
       if (identityChanged || forceFullBake || jumpedTime) {
         queuedFaces = [0, 1, 2, 3, 4, 5];
         initializedKey = idKey;
         lastBakedTimeS = activityTimeS;
+        lastBakedFluidS = fluidTimeS;
         rollingFace = 0;
-      } else if (starVisible && Math.abs(activityTimeS - lastBakedTimeS) > 0.08) {
+      } else if (
+        starVisible &&
+        (Math.abs(activityTimeS - lastBakedTimeS) > 120 ||
+          !Number.isFinite(lastBakedFluidS) ||
+          Math.abs(fluidTimeS - lastBakedFluidS) > 0.35)
+      ) {
         queuedFaces = [rollingFace];
         rollingFace = (rollingFace + 1) % 6;
         lastBakedTimeS = activityTimeS;
+        lastBakedFluidS = fluidTimeS;
       }
     },
 

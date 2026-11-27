@@ -78,25 +78,27 @@ fn eval_spot_pole(
   radius_rad: f32,
   flux: f32,
   seed_off: vec3f,
-) -> vec2f {
+) -> vec3f {
   let dot_p = clamp(dot(n, pole), -1.0, 1.0);
   if (dot_p < 0.85 || flux <= 0.02 || radius_rad <= 0.004) {
-    return vec2f(0.0);
+    return vec3f(0.0);
   }
   let ang_d = acos(dot_p);
   if (ang_d > radius_rad * 2.3) {
-    return vec2f(0.0);
+    return vec3f(0.0);
   }
 
-  // Jagged fragmented sunspot umbra + radial filamented penumbra
+  // Jagged fragmented sunspot umbra + radial filamented penumbra + smooth Wilson-depression bowl
   let local_off = n - pole * dot_p;
   let rel_dir = select(vec3f(1.0, 0.0, 0.0), normalize(local_off), dot(local_off, local_off) > 1e-8);
-  let warp = (star_fbm2(n * 44.0 + seed_off) - 0.5) * radius_rad * 0.62;
+  let macro_warp = (star_fbm2(n * 44.0 + seed_off) - 0.5) * radius_rad;
+  let warp = macro_warp * 0.62;
   let pen_spokes = star_vnoise3(rel_dir * 26.0 + n * 58.0 + seed_off);
 
   let r_eff = max(0.0, ang_d + warp);
   let umbra_r = radius_rad * 0.48;
   let pen_r = radius_rad * 1.18;
+  let flux_env = clamp(0.65 + 0.42 * flux, 0.0, 1.0);
 
   let umbra = smoothstep(umbra_r * 1.15, umbra_r * 0.52, r_eff)
     * clamp(0.65 + 0.45 * flux, 0.0, 1.0);
@@ -104,7 +106,14 @@ fn eval_spot_pole(
     * (1.0 - umbra)
     * (0.45 + 0.55 * pen_spokes)
     * clamp(0.65 + 0.40 * flux, 0.0, 1.0);
-  return vec2f(umbra, penumbra);
+
+  // Smooth concave Wilson-depression profile (0 = photosphere floor, 0..0.55 = penumbral wall, 0.55..1 = deep umbra)
+  let r_cav = max(0.0, ang_d + macro_warp * 0.24);
+  let pen_bowl = smoothstep(pen_r * 1.16, umbra_r * 0.72, r_cav) * 0.55;
+  let umbra_bowl = smoothstep(umbra_r * 1.16, umbra_r * 0.14, r_cav) * 0.45;
+  let cavity_depth = clamp((pen_bowl + umbra_bowl) * flux_env, 0.0, 1.0);
+
+  return vec3f(umbra, penumbra, cavity_depth);
 }
 
 @compute @workgroup_size(16, 16, 1)
@@ -122,18 +131,20 @@ fn cs_bake_star_surface(@builtin(global_invocation_id) gid: vec3u) {
 
   let seed = activity.meta0.w;
   let temp_k = max(activity.meta0.y, 1800.0);
-  let time_s = activity.meta0.z;
+  // Activity time arrives in physical simulation seconds; convert to solar days for quiet-sun drift.
+  let phys_days = (activity.meta0.z / 86400.0) % 1024.0;
   let seed_off = vec3f(seed * 13.7, seed * 29.3, seed * 47.1);
 
   // Supergranulation & crisp swirling ambient chromospheric magnetic field (solar wheat-field carpet).
   let eq_shear = cross(vec3f(0.0, 1.0, 0.0), n);
-  let super_curl_a = star_vnoise3(n * 14.5 + seed_off + vec3f(time_s * 0.0014, 0.0, 0.0)) - 0.5;
-  let super_curl_b = star_vnoise3(n * 29.5 - seed_off + vec3f(0.0, time_s * 0.0018, 0.0)) - 0.5;
+  let super_curl_a = star_vnoise3(n * 14.5 + seed_off + vec3f(phys_days * 0.025, 0.0, 0.0)) - 0.5;
+  let super_curl_b = star_vnoise3(n * 29.5 - seed_off + vec3f(0.0, phys_days * 0.032, 0.0)) - 0.5;
   let lat_vec = normalize(cross(eq_shear, n) + vec3f(1e-5));
   var b_vec = eq_shear * (0.08 + 0.42 * super_curl_a) + lat_vec * (0.40 * super_curl_b);
 
   var umbra_max = 0.0;
   var pen_max = 0.0;
+  var cavity_max = 0.0;
   var plage_acc = 0.0;
   var filament_acc = 0.0;
   var active_mag = 0.0;
@@ -167,12 +178,13 @@ fn cs_bake_star_surface(@builtin(global_invocation_id) gid: vec3u) {
     let b_helical = b_dip + cross(mid_dir, b_dip) * (twist * 0.28);
     b_vec = b_vec + b_helical;
 
-    // Spot umbra & penumbra (plus satellite magnetic pores along the bipole corridor)
+    // Spot umbra, penumbra & Wilson-depression cavity depth (plus satellite magnetic pores)
     let sp_a = eval_spot_pole(n, p_a, spot_r, flux * hot_spot_atten, seed_off + vec3f(f32(i) * 3.1));
     let sp_b = eval_spot_pole(n, p_b, spot_r * 0.85, flux * 0.90 * hot_spot_atten, seed_off + vec3f(f32(i) * 7.7));
     let sp_c = eval_spot_pole(n, normalize(mix(p_a, mid_dir, 0.38)), spot_r * 0.42, flux * 0.78 * hot_spot_atten, seed_off + vec3f(f32(i) * 11.9));
     umbra_max = max(umbra_max, max(sp_a.x, max(sp_b.x, sp_c.x)));
     pen_max = max(pen_max, max(sp_a.y, max(sp_b.y, sp_c.y)));
+    cavity_max = max(cavity_max, max(sp_a.z, max(sp_b.z, sp_c.z)));
 
     // Active-region plage & flaring ribbon around the bipole corridor (masked off umbra cores)
     let mid_d2 = dot(n - mid_dir, n - mid_dir);
@@ -195,27 +207,35 @@ fn cs_bake_star_surface(@builtin(global_invocation_id) gid: vec3u) {
       plage_acc = plage_acc + belt_env * plage_cells * (0.42 + 0.65 * flare) + flare_ribbon * 1.15;
       active_mag = active_mag + belt_env;
 
-      // Meandering neutral-line chromospheric absorption filament (dark H-alpha snake)
+      // Crisp meandering neutral-line chromospheric absorption filament + lateral barbs & filament channel
       if (fil_den > 0.08) {
-        let f_warp = (star_fbm2(n * 24.0 + seed_off + vec3f(f32(i) * 5.3)) - 0.5) * 0.062
-          + (star_vnoise3(n * 68.0 + seed_off) - 0.5) * 0.018;
+        let f_warp = (star_fbm2(n * 24.0 + seed_off + vec3f(f32(i) * 5.3)) - 0.5) * 0.056
+          + (star_vnoise3(n * 72.0 + seed_off) - 0.5) * 0.014;
         let u_fil = u_sep + f_warp;
-        let fil_core = exp(-(u_fil * u_fil) / 0.00058) * exp(-(v_tan * v_tan) / 0.068);
-        let fil_barbs = smoothstep(0.24, 0.72, star_vnoise3(n * 76.0 + seed_off * 0.7));
-        filament_acc = max(filament_acc, fil_core * (0.55 + 0.45 * fil_barbs) * clamp(fil_den, 0.0, 1.4));
+        let fil_spine = exp(-(u_fil * u_fil) / 0.00024) * exp(-(v_tan * v_tan) / 0.068);
+        let u_fil2 = u_fil + 0.010 * sin(v_tan * 28.0 + twist);
+        let fil_braid = exp(-(u_fil2 * u_fil2) / 0.00018) * exp(-(v_tan * v_tan) / 0.055) * 0.72;
+        let barb_side = select(-9.0, 9.0, u_fil >= 0.0);
+        let fil_barbs = smoothstep(0.30, 0.78, star_vnoise3(n * 64.0 + tan_dir * 16.0 + sep_dir * barb_side + seed_off * 0.7));
+        let fil_halo = exp(-(u_fil * u_fil) / 0.0014) * exp(-(v_tan * v_tan) / 0.072) * fil_barbs * 0.56;
+        let fil_val = max(max(fil_spine, fil_braid), fil_halo) * (0.58 + 0.42 * fil_barbs) * clamp(fil_den, 0.0, 1.4);
+        filament_acc = max(filament_acc, fil_val);
+        let fil_chan = smoothstep(0.08, 0.52, fil_val);
+        b_vec = b_vec + tan_dir * (fil_chan * 0.045 * select(-1.0, 1.0, v_tan >= 0.0));
       }
     }
   }
 
-  // Quiet-sun dark meandering filaments along global polarity inversion ridges
+  // Quiet-sun crisp dark meandering filaments along global polarity inversion ridges
   let lat_band = smoothstep(0.06, 0.20, abs(n.y)) * smoothstep(0.74, 0.44, abs(n.y));
   if (lat_band > 0.01) {
-    let q_drift = vec3f(time_s * 0.00045, 0.0, -time_s * 0.00035);
+    let q_drift = vec3f(phys_days * 0.012, 0.0, -phys_days * 0.009);
     let q_field = star_fbm2(n * 3.9 + seed_off * 0.37 + q_drift)
-      + (star_vnoise3(n * 28.0 + seed_off) - 0.5) * 0.06;
-    let q_ridge = exp(-pow((q_field - 0.50) / 0.015, 2.0));
+      + (star_vnoise3(n * 32.0 + seed_off) - 0.5) * 0.055;
+    let q_ridge = exp(-pow((q_field - 0.50) / 0.0105, 2.0));
+    let q_barbs = smoothstep(0.30, 0.76, star_vnoise3(n * 84.0 - seed_off * 0.4));
     let q_len = smoothstep(0.38, 0.70, star_vnoise3(n * 2.2 - seed_off * 0.5));
-    filament_acc = max(filament_acc, q_ridge * q_len * lat_band * 0.96);
+    filament_acc = max(filament_acc, q_ridge * q_len * (0.65 + 0.35 * q_barbs) * lat_band);
   }
 
   // Project magnetic vector onto tangent plane of unit sphere
@@ -267,15 +287,14 @@ fn cs_bake_star_surface(@builtin(global_invocation_id) gid: vec3u) {
     vec4f(clamp(surf_r, 0.0, 1.0), surf_g, surf_b, b_strength),
   );
 
-  // Downsampled 512^2 tangent flow + spot field for runtime advection & spicules
+  // Downsampled 512^2 tangent flow + Wilson-depression cavity depth for runtime parallax & spicules
   if ((gid.x & 1u) == 0u && (gid.y & 1u) == 0u) {
     let f_xy = vec2i(gid.xy >> vec2u(1u));
-    let spot_mask = clamp(umbra_max + pen_max * 0.5, 0.0, 1.0);
     textureStore(
       out_field,
       f_xy,
       i32(face),
-      vec4f(clamp(b_tan * 0.5 + vec3f(0.5), vec3f(0.0), vec3f(1.0)), spot_mask),
+      vec4f(clamp(b_tan * 0.5 + vec3f(0.5), vec3f(0.0), vec3f(1.0)), clamp(cavity_max, 0.0, 1.0)),
     );
   }
 }

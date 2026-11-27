@@ -19,9 +19,9 @@ struct Scene {
   frame_meta: vec4f,
   // x: shared crossfade `lod`, y: focal pixels, z: star minimum px, w: galaxy handoff lod.
   lod_meta: vec4f,
-  // x: starTemperatureK, y: wallSpinTime, z: starSeed, w: reserved.
+  // x: starTemperatureK, y: wrapped fluid plasma time, z: starSeed, w: exitVis.
   star_info: vec4f,
-  // xyz: camera forward unit vector, w: reserved.
+  // xyz: camera forward unit vector, w: star_rot_rad (f64-wrapped to [0, 2*pi)).
   camera_forward: vec4f,
 };
 
@@ -1158,20 +1158,43 @@ struct StarOut {
   @location(0) uv: vec2f,
 };
 
+fn star_to_local_dir(v: vec3f, spin: f32) -> vec3f {
+  let cs = cos(-spin);
+  let ss = sin(-spin);
+  return vec3f(cs * v.x + ss * v.z, v.y, -ss * v.x + cs * v.z);
+}
+
 fn star_glow(uv: vec2f, core_ratio: f32, distant_t: f32) -> f32 {
   let d = length(uv);
   let r_out = max(0.0, d - core_ratio) / max(1.0 - core_ratio, 0.1);
   let dir3 = normalize(scene.camera_right.xyz * uv.x + scene.camera_up.xyz * uv.y + vec3f(1e-5));
-  let t_flow = scene.star_info.y * 0.025;
-  // Smooth radial coronal decay up close so limb spicules & volumetric prominences pop against dark space;
-  // optical streamers and spikes ramp in smoothly as the star recedes toward interstellar distances.
-  let plume_a = sample_lut(dir3 * (0.45 + d * 1.45) - dir3 * t_flow);
-  let plume_b = sample_lut(dir3 * (0.95 + d * 2.20) - dir3 * (t_flow * 0.65) + vec3f(0.31, 0.17, 0.43));
-  let plume_raw = 0.65 + 0.42 * plume_a.b + 0.26 * plume_b.r;
-  let fine_plume = mix(1.0, plume_raw, smoothstep(0.15, 0.85, distant_t));
-  let edge_fade = pow(smoothstep(0.88, 0.18, r_out), 2.0);
-  let corona = exp(-r_out * mix(26.0, 14.5, distant_t)) * mix(0.055, 0.22, distant_t) * fine_plume * edge_fade;
-  let halo = exp(-r_out * 9.0) * mix(0.006, 0.028, distant_t) * pow(smoothstep(0.90, 0.12, r_out), 2.0);
+  let rot_spin = scene.camera_forward.w;
+  let t_flow = fract(scene.star_info.y * 0.018);
+
+  // Two 3D depth-layered coronal shells (foreground & background) rotated in star space
+  // so orbiting reveals real helmet-streamer & polar-plume parallax depth without quad edges.
+  let fg_dir = normalize(star_to_local_dir(normalize(dir3 + scene.camera_forward.xyz * 0.18), rot_spin));
+  let bg_dir = normalize(star_to_local_dir(normalize(dir3 - scene.camera_forward.xyz * 0.18), rot_spin));
+
+  let fg_ray = sample_lut(fg_dir * (0.65 + r_out * 1.35) - fg_dir * t_flow);
+  let bg_ray = sample_lut(bg_dir * (0.95 + r_out * 1.85) - bg_dir * (t_flow * 0.72) + vec3f(0.31, 0.17, 0.43));
+  let fine_stream = sample_lut(fg_dir * (1.8 + r_out * 2.4) - fg_dir * (t_flow * 1.3)).b;
+
+  // Equatorial/mid-latitude helmet streamers + delicate polar magnetic plumes
+  let eq_band = exp(-abs(fg_dir.y) * 2.1);
+  let polar_band = smoothstep(0.54, 0.92, abs(fg_dir.y));
+  let ray_sharp = pow(smoothstep(0.24, 0.84, fg_ray.r * 0.55 + fine_stream * 0.45), 1.35);
+  let helmet_streamer = eq_band * (0.28 + 1.25 * ray_sharp);
+  let polar_plume = polar_band * (0.22 + 0.95 * pow(fine_stream, 1.25));
+  let bg_veil = 0.42 + 0.68 * bg_ray.b;
+
+  let close_structure = 0.24 + 0.68 * helmet_streamer + 0.48 * polar_plume + 0.30 * bg_veil;
+  let distant_plume = 0.65 + 0.42 * fg_ray.b + 0.26 * bg_ray.r;
+  let plume_mod = mix(close_structure, distant_plume, smoothstep(0.25, 0.85, distant_t));
+
+  let edge_fade = pow(smoothstep(0.92, 0.14, r_out), 2.1);
+  let corona = exp(-r_out * mix(11.5, 14.5, distant_t)) * mix(0.082, 0.22, distant_t) * plume_mod * edge_fade;
+  let halo = exp(-r_out * 6.2) * mix(0.013, 0.028, distant_t) * bg_veil * pow(smoothstep(0.94, 0.10, r_out), 2.1);
   // Optical diffraction spikes reserved for distant pinpoint stars (zero spoke artifacts close-up).
   let spike = (
     exp(-abs(uv.x) * 72.0) * exp(-abs(uv.y) * 4.2) +
@@ -1228,8 +1251,11 @@ fn fs_star(in: StarOut) -> @location(0) vec4f {
   let star_lin = pow(max(scene.star_color.rgb, vec3f(0.0)), vec3f(1.85));
   let planck_col = planck_blackbody_rgb(max(scene.star_info.x * 0.94, 2000.0));
   let base_tint = mix(planck_col, star_lin, 0.25);
+  // Subtle radial K-corona -> F-corona spectral shift (warmer inner corona, pearlescent ivory-blue outer veil)
+  let outer_f = smoothstep(0.04, 0.42, r_norm_out) * (1.0 - distant_t);
+  let corona_tint = mix(base_tint * vec3f(1.06, 0.98, 0.88), mix(base_tint, vec3f(0.82, 0.90, 1.04), 0.38), outer_f);
   let identity = vec3f(0.70, 0.88, 1.0);
-  let tinted = mix(base_tint, identity * dot(base_tint, vec3f(0.3333)), 0.72 * galaxy_handoff);
+  let tinted = mix(corona_tint, identity * dot(base_tint, vec3f(0.3333)), 0.72 * galaxy_handoff);
   let exit_vis = clamp(scene.star_info.w, 0.0, 1.0);
   return vec4f(tinted * raw * 1.32 * mix(1.0, 2.8, galaxy_handoff) * exit_vis, 1.0);
 }

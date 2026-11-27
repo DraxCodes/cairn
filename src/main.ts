@@ -27,6 +27,7 @@ import {
   minimumFocusDistanceM,
   recommendedFocusDistanceM,
 } from './render/system-scene';
+import { computeStarRotationRateScale } from './gpu/star-activity';
 import { pickSystemBody } from './render/system-pick';
 import {
   GALAXY_EXTRA_STAR_HEADROOM,
@@ -180,6 +181,9 @@ let configuredCanvas: {
 } | null = null;
 let spinAccumS = 0;
 let lastSpinWallMs = performance.now();
+let starRotAccumS = 0;
+let starRotFrozenS: number | null = null;
+let lastStarRotWallMs = performance.now();
 let hudCollapsed = (() => {
   try {
     return localStorage.getItem('cairn:hud-collapsed') === '1';
@@ -313,6 +317,21 @@ function getVisualSpinTimeS(live: boolean): number {
   const effRate = timeScale <= 1 ? timeScale : Math.min(3.5, 1 + Math.log10(timeScale) * 0.65);
   spinAccumS = wrapSpinTimeS(spinAccumS + dt * effRate);
   return spinAccumS;
+}
+
+function getStarRotationTimeS(live: boolean): number {
+  const now = performance.now();
+  const dt = Math.min(0.25, Math.max(0, (now - lastStarRotWallMs) / 1000));
+  lastStarRotWallMs = now;
+  if (!live || timeScale <= 0 || activeFlight !== null) return starRotAccumS;
+  starRotAccumS += dt * computeStarRotationRateScale(timeScale);
+  return starRotAccumS;
+}
+
+function resumeStarRotationFrom(fallbackT: number): void {
+  starRotAccumS = starRotFrozenS ?? fallbackT;
+  starRotFrozenS = null;
+  lastStarRotWallMs = performance.now();
 }
 
 function getEffectiveClockSeconds(urlState: UrlState, extraSimS: number = 0): number {
@@ -532,6 +551,7 @@ window.__ugb = {
       lastNonZeroTimeScale = scale;
       timeScale = scale;
       if (state.t !== null) {
+        resumeStarRotationFrom(state.t);
         state.t = null;
         simClockInitialized = false;
         persist();
@@ -1814,6 +1834,7 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
           lastNonZeroTimeScale = scale;
           timeScale = scale;
           if (state.t !== null) {
+            resumeStarRotationFrom(state.t);
             state.t = null;
             simClockInitialized = false;
             persist();
@@ -2433,7 +2454,13 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
         ),
       getSpinTime: () => getVisualSpinTimeS(localState.t === null && !frozenRebaseSpin),
       getStarActivityTime: () =>
-        localState.t !== null ? localState.t : getVisualSpinTimeS(!frozenRebaseSpin),
+        localState.t !== null
+          ? (starRotFrozenS ?? localState.t)
+          : getStarRotationTimeS(!frozenRebaseSpin),
+      getStarFluidTime: () =>
+        localState.t !== null
+          ? wrapSpinTimeS(localState.t)
+          : getVisualSpinTimeS(!frozenRebaseSpin),
       galaxySpinEnabled: galaxySpinActive,
       galaxyStarFadeInS: starFadeInS,
       onReadyToPresent: () => {
@@ -2871,9 +2898,11 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
         }
       } else if (event.key.toLowerCase() === 'p') {
         if (state.t === null) {
+          starRotFrozenS = starRotAccumS;
           state.t = getEffectiveClockSeconds(state);
           simClockInitialized = false;
         } else {
+          resumeStarRotationFrom(state.t);
           state.t = null;
           if (timeScale === 0) timeScale = lastNonZeroTimeScale || 1;
           simClockInitialized = false;

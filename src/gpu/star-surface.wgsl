@@ -85,8 +85,20 @@ fn star_lut(p: vec3f) -> vec4f {
   return textureSampleLevel(noise_lut, noise_sampler, fract(p), 0.0);
 }
 
+// Returns vec3f(phaseA, phaseB, triangleBlendWeight) with wrapped f32-safe phases.
+fn dual_phase(t: f32) -> vec3f {
+  let pa = fract(t);
+  return vec3f(pa, fract(t + 0.5), abs(2.0 * pa - 1.0));
+}
+
+fn sample_granulation(p: vec3f, ph: vec3f) -> f32 {
+  let g0 = star_lut(p * 28.0 + vec3f(0.0, ph.x * 0.28, ph.x * 0.14)).g;
+  let g1 = star_lut(p * 28.0 + vec3f(0.0, ph.y * 0.28, ph.y * 0.14) + vec3f(0.37)).g;
+  return mix(g0, g1, ph.z);
+}
+
 // ============================================================================
-// 1. Living 3D Star Core (`1024^2 x 6` magnetic-LIC cubemap + dual-phase flow)
+// 1. Living 3D Star Core (`1024^2 x 6` magnetic-LIC cubemap + stratified 3D depth)
 // ============================================================================
 
 struct StarSurfaceOut {
@@ -112,7 +124,8 @@ fn vs_star_surface(
 
 @fragment
 fn fs_star_surface(in: StarSurfaceOut) -> @location(0) vec4f {
-  let spin = scene.star_info.y * 0.014 + scene.star_info.z * 6.2831;
+  // Physical differential rotation angle computed in f64 on CPU and wrapped to [0, 2*pi).
+  let spin = scene.camera_forward.w;
   let rot_n = normalize(star_to_local(normalize(in.local_pos), spin));
   // Compute derivatives strictly in uniform control flow prior to any conditional discard.
   let dpdx_n = dpdx(rot_n);
@@ -127,29 +140,146 @@ fn fs_star_surface(in: StarSurfaceOut) -> @location(0) vec4f {
   let world_n = normalize(in.world_normal);
   let to_eye = normalize(-in.world_pos);
   let mu = clamp(dot(world_n, to_eye), 0.0, 1.0);
+  let v_local = normalize(star_to_local(to_eye, spin));
+  let v_tan = v_local - rot_n * dot(v_local, rot_n);
+  let v_tan_len = length(v_tan);
+  let p_scale = 1.0 / max(mu, 0.24);
+  let v_step = select(
+    vec3f(0.0),
+    (v_tan / max(v_tan_len, 1e-6)) * min(v_tan_len * p_scale, 2.2),
+    v_tan_len > 1e-5,
+  );
 
-  let field_sample = textureSampleGrad(star_field_cube, star_cube_sampler, rot_n, dpdx_n, dpdy_n);
-  let b_tan = normalize(field_sample.rgb * 2.0 - vec3f(1.0) + vec3f(1e-5));
+  // Wrapped f32-safe native-FPS fluid plasma clock
+  let t_fluid = scene.star_info.y;
 
-  // Tight dual-phase plasma flow advection along live B-field lines without blurring fibrils
-  let t_flow = scene.star_info.y * 0.065;
-  let p_a = fract(t_flow);
-  let p_b = fract(t_flow + 0.5);
-  let flow_w = abs(2.0 * p_a - 1.0);
-  let q_a = normalize(rot_n + b_tan * ((p_a - 0.5) * 0.0020));
-  let q_b = normalize(rot_n + b_tan * ((p_b - 0.5) * 0.0020));
+  let field0 = textureSampleLevel(star_field_cube, star_cube_sampler, rot_n, 0.0);
+  let b_tan = normalize(field0.rgb * 2.0 - vec3f(1.0) + vec3f(1e-5));
 
-  let s_a = textureSampleGrad(star_surface_cube, star_cube_sampler, q_a, dpdx_n, dpdy_n);
-  let s_b = textureSampleGrad(star_surface_cube, star_cube_sampler, q_b, dpdx_n, dpdy_n);
-  let surf = mix(s_a, s_b, flow_w);
+  // --- Stratum 1: Wilson-Depression Sunspot Cavity (`z = -0.0095 R .. 0`) ---
+  var n_floor = rot_n;
+  var cav_d = field0.a;
+  var wall_shade = 1.0;
+  var evershed = 0.0;
 
-  // Subtle ultra-fine surface grain directly in fragment space for limb-skimming close-ups
-  let micro_grain = 0.86 + 0.28 * star_lut(rot_n * 38.0 + vec3f(0.0, t_flow * 0.2, 0.0)).g;
+  if (cav_d > 0.015) {
+    let max_cav = 0.0125;
+    var lo_h = 0.0;
+    var hi_h = 1.0;
+    var prev_h = 0.0;
+    var prev_d = cav_d;
+    var hit = false;
+    for (var s = 1; s <= 8; s = s + 1) {
+      let ray_h = f32(s) * 0.125;
+      let q_cav = normalize(rot_n - v_step * (ray_h * max_cav));
+      let d_here = textureSampleLevel(star_field_cube, star_cube_sampler, q_cav, 0.0).a;
+      if (d_here <= ray_h) {
+        lo_h = prev_h;
+        hi_h = ray_h;
+        hit = true;
+        break;
+      }
+      prev_h = ray_h;
+      prev_d = d_here;
+    }
+    var hit_h = prev_h;
+    if (hit) {
+      // 2-step binary refinement removes all step-contour banding on small oblique pores
+      for (var b = 0; b < 2; b = b + 1) {
+        let mid_h = 0.5 * (lo_h + hi_h);
+        let q_mid = normalize(rot_n - v_step * (mid_h * max_cav));
+        let d_mid = textureSampleLevel(star_field_cube, star_cube_sampler, q_mid, 0.0).a;
+        if (d_mid <= mid_h) {
+          hi_h = mid_h;
+        } else {
+          lo_h = mid_h;
+        }
+      }
+      hit_h = 0.5 * (lo_h + hi_h);
+    } else {
+      hit_h = prev_d;
+    }
+    n_floor = normalize(rot_n - v_step * (hit_h * max_cav));
+    cav_d = textureSampleLevel(star_field_cube, star_cube_sampler, n_floor, 0.0).a;
 
-  let fibril = surf.r * mix(1.0, micro_grain, smoothstep(0.06, 0.45, surf.r));
-  let plage = surf.g;
-  let filament = surf.b;
-  let b_mag = surf.a;
+    // Symmetric central-difference gradient of cavity depth for unbiased inward radial & wall normal
+    let up_ref = select(vec3f(1.0, 0.0, 0.0), vec3f(0.0, 1.0, 0.0), abs(n_floor.y) < 0.9);
+    let t1 = normalize(cross(up_ref, n_floor));
+    let t2 = cross(n_floor, t1);
+    let eps = 0.0050;
+    let d1p = textureSampleLevel(star_field_cube, star_cube_sampler, normalize(n_floor + t1 * eps), 0.0).a;
+    let d1m = textureSampleLevel(star_field_cube, star_cube_sampler, normalize(n_floor - t1 * eps), 0.0).a;
+    let d2p = textureSampleLevel(star_field_cube, star_cube_sampler, normalize(n_floor + t2 * eps), 0.0).a;
+    let d2m = textureSampleLevel(star_field_cube, star_cube_sampler, normalize(n_floor - t2 * eps), 0.0).a;
+    let grad_tan = t1 * ((d1p - d1m) / (2.0 * eps)) + t2 * ((d2p - d2m) / (2.0 * eps));
+
+    let wall_n = normalize(n_floor + grad_tan * 0.042);
+    let wall_mu = clamp(dot(wall_n, v_local), 0.08, 1.0);
+    wall_shade = clamp(pow(wall_mu / max(mu, 0.16), 0.72), 0.54, 1.50);
+
+    // Native-FPS radial penumbral Evershed outflow streaming outward from the umbra
+    let grad_len = length(grad_tan);
+    let rad_in = select(b_tan, grad_tan / max(grad_len, 1e-5), grad_len > 1e-4);
+    let ev = dual_phase(t_fluid * 0.24);
+    let q_ev0 = normalize(n_floor + rad_in * ((ev.x - 0.5) * 0.018));
+    let q_ev1 = normalize(n_floor + rad_in * ((ev.y - 0.5) * 0.018));
+    let ev_s0 = star_lut(rad_in * 3.6 + q_ev0 * 14.0).a;
+    let ev_s1 = star_lut(rad_in * 3.6 + q_ev1 * 14.0 + vec3f(0.41)).a;
+    evershed = mix(ev_s0, ev_s1, ev.z);
+  }
+
+  // --- Stratum 2: Boiling Photospheric Granulation Floor (`z = 0`, at `n_floor`) ---
+  let ph_boil = dual_phase(t_fluid * 0.16);
+  let cell_dome = sample_granulation(n_floor, ph_boil);
+
+  let turb0 = star_lut(n_floor * 64.0 - vec3f(ph_boil.x * 0.34, 0.0, ph_boil.x * 0.18)).a;
+  let turb1 = star_lut(n_floor * 64.0 - vec3f(ph_boil.y * 0.34, 0.0, ph_boil.y * 0.18) + vec3f(0.53)).a;
+  let cell_fine = mix(turb0, turb1, ph_boil.z);
+
+  let n_gshift = normalize(n_floor + v_step * 0.0022);
+  let gran_s = sample_granulation(n_gshift, ph_boil);
+  let gran_relief = clamp(1.0 + (cell_dome - gran_s) * 2.1 * (1.0 - mu * 0.55), 0.72, 1.32);
+  let gran_cell = smoothstep(0.24, 0.82, clamp(cell_dome * 0.72 + cell_fine * 0.28, 0.0, 1.0));
+
+  // --- Stratum 3: Elevated Translucent Chromospheric Fibril Canopy (`+0.0045 R` & `+0.0095 R`) ---
+  let ph_fib = dual_phase(t_fluid * 0.18);
+  let wave_p = fract(t_fluid * 0.22) * 6.2831853;
+  let b_perp_sway = cross(rot_n, b_tan);
+  let sway = b_perp_sway * (sin(wave_p + star_lut(rot_n * 18.0).r * 6.2831853) * 0.0018);
+
+  let n_mid = normalize(rot_n + v_step * 0.0045 + b_tan * 0.0015 + sway * 0.5);
+  let q_mid_a = normalize(n_mid + b_tan * ((ph_fib.x - 0.5) * 0.0075));
+  let q_mid_b = normalize(n_mid + b_tan * ((ph_fib.y - 0.5) * 0.0075));
+  let surf_mid = mix(
+    textureSampleGrad(star_surface_cube, star_cube_sampler, q_mid_a, dpdx_n, dpdy_n),
+    textureSampleGrad(star_surface_cube, star_cube_sampler, q_mid_b, dpdx_n, dpdy_n),
+    ph_fib.z,
+  );
+
+  let n_top = normalize(rot_n + v_step * 0.0095 + b_tan * 0.0030 + sway);
+  let q_top_a = normalize(n_top + b_tan * ((ph_fib.x - 0.5) * 0.0105));
+  let q_top_b = normalize(n_top + b_tan * ((ph_fib.y - 0.5) * 0.0105));
+  let surf_top = mix(
+    textureSampleGrad(star_surface_cube, star_cube_sampler, q_top_a, dpdx_n, dpdy_n),
+    textureSampleGrad(star_surface_cube, star_cube_sampler, q_top_b, dpdx_n, dpdy_n),
+    ph_fib.z,
+  );
+
+  // --- Stratum 4: Elevated Floating H-alpha Solar Filaments (`+0.0135 R`) + Radial Base Shadow ---
+  let n_fil_top = normalize(rot_n + v_step * 0.0135 + sway * 1.3);
+  let fil_top = textureSampleGrad(star_surface_cube, star_cube_sampler, n_fil_top, dpdx_n, dpdy_n).b;
+  let fil_shadow = textureSampleGrad(
+    star_surface_cube,
+    star_cube_sampler,
+    n_floor,
+    dpdx_n,
+    dpdy_n,
+  ).b;
+
+  let micro_grain = 0.86 + 0.28 * star_lut(rot_n * 38.0 + vec3f(0.0, ph_fib.x * 0.35, 0.0)).g;
+  let fib_mid = surf_mid.r * mix(1.0, micro_grain, smoothstep(0.06, 0.45, surf_mid.r));
+  let fib_top = surf_top.r * mix(1.0, micro_grain, smoothstep(0.06, 0.45, surf_top.r));
+  let b_mag = max(surf_mid.a, surf_top.a);
 
   let temp_k = max(scene.star_info.x, 1800.0);
   let base_chromo = chromosphere_palette(temp_k);
@@ -159,11 +289,33 @@ fn fs_star_surface(in: StarSurfaceOut) -> @location(0) vec4f {
   let bright_crest = mix(base_chromo * vec3f(1.42, 1.18, 0.85), base_chromo * 1.28, hot_t);
   let flare_hot = mix(vec3f(2.4, 1.45, 0.42), vec3f(1.6, 1.9, 2.5), hot_t);
 
+  // Photosphere granulation + Wilson-depression penumbral wall + cool umbral bowl
+  let gran_dark = mix(base_chromo * vec3f(0.34, 0.14, 0.03), base_chromo * 0.28, hot_t);
+  let gran_bright = mix(base_chromo * vec3f(1.38, 1.12, 0.74), base_chromo * 1.24, hot_t);
+  var floor_col = mix(gran_dark, gran_bright, gran_cell) * gran_relief;
+
+  let pen_zone = smoothstep(0.03, 0.18, cav_d) * (1.0 - smoothstep(0.56, 0.80, cav_d));
+  let umbra_zone = smoothstep(0.52, 0.82, cav_d);
+  let ev_fil = smoothstep(0.24, 0.78, evershed);
+  let pen_col = mix(base_chromo * vec3f(0.22, 0.09, 0.02), gran_bright * 0.90, ev_fil) * wall_shade;
+  floor_col = mix(floor_col, pen_col, pen_zone);
+
+  let umbra_dot = smoothstep(0.68, 0.94, cell_fine) * 0.038;
+  let umbra_col = base_chromo * (0.008 + umbra_dot);
+  floor_col = mix(floor_col, umbra_col, umbra_zone);
+
+  // Elevated chromospheric fibril canopy with self-shadowing over boiling photosphere floor
+  let chromo_fib = clamp(fib_mid * 0.46 + fib_top * 0.54, 0.0, 1.0);
+  let shadow_cast = clamp(1.0 - max(0.0, fib_top - fib_mid) * 0.58, 0.54, 1.0);
+  let canopy_col = mix(dark_trough, bright_crest, chromo_fib) * (0.28 + 0.94 * chromo_fib) * shadow_cast;
+  let spot_clear = 1.0 - smoothstep(0.18, 0.58, cav_d);
+  let canopy_alpha = clamp(0.46 + 0.46 * chromo_fib, 0.0, 0.92) * spot_clear;
+  let stratified = mix(floor_col, canopy_col, canopy_alpha);
+
+  let plage = max(surf_mid.g, surf_top.g * 0.88) * (1.0 - umbra_zone * 0.92);
   let limb = star_limb_darkening(mu, temp_k);
-  let spot_mask = smoothstep(0.02, 0.14, surf.r);
-  let quiet_shade = mix(dark_trough, bright_crest, clamp(fibril, 0.0, 1.0)) * (0.24 + 0.96 * fibril);
-  let spot_crisp = mix(vec3f(0.006), quiet_shade, spot_mask);
-  let absorbed = spot_crisp * (1.0 - 0.88 * filament);
+  let shaded = stratified * (1.0 - 0.34 * fil_shadow);
+  let absorbed = shaded * (1.0 - 0.88 * fil_top);
   let lit_core = absorbed + flare_hot * (plage * (1.15 + 0.75 * activity.meta1.z));
 
   // Crisp bright chromospheric horizon ring where the spicule carpet emerges
@@ -213,7 +365,7 @@ fn fs_star_spicules(in: SpiculeOut) -> @location(0) vec4f {
   }
 
   let core_r = max(scene.star_color.w, 1e-6);
-  let spin = scene.star_info.y * 0.014 + scene.star_info.z * 6.2831;
+  let spin = scene.camera_forward.w;
   let ro = star_to_local(-scene.star_center.xyz / core_r, spin);
   let rd = normalize(star_to_local(normalize(in.world_pos), spin));
 
@@ -240,7 +392,8 @@ fn fs_star_spicules(in: SpiculeOut) -> @location(0) vec4f {
 
   let steps = 12;
   let dt = (t_end - t_start) / f32(steps);
-  let t_anim = scene.star_info.y * 0.18;
+  let t_fluid = scene.star_info.y;
+  let t_anim = fract(t_fluid * 0.065);
   let temp_k = max(scene.star_info.x, 1800.0);
   let base_chromo = chromosphere_palette(temp_k);
 
@@ -257,11 +410,13 @@ fn fs_star_spicules(in: SpiculeOut) -> @location(0) vec4f {
     let b_tan = normalize(field_s.rgb * 2.0 - vec3f(1.0) + vec3f(1e-5));
     let n_tilted = normalize(n_dir + b_tan * (h_norm * 0.032 * (0.45 + surf_s.a)));
 
-    // Crisp individually resolved glowing spicule grass tufts along the chromospheric rim
-    let grass_a = star_lut(n_tilted * 16.0 - n_dir * (h_norm * 0.35 + t_anim * 0.035)).a;
-    let grass_b = star_lut(n_tilted * 34.0 + vec3f(0.19, 0.37, 0.53) - n_dir * (t_anim * 0.05)).b;
-    let needle = pow(smoothstep(0.28, 0.78, grass_a * 0.55 + grass_b * 0.45), 1.35);
-    let active_tall = 0.72 + 0.48 * surf_s.a;
+    // Crisp individually resolved glowing spicule grass tufts surging & retracting along the limb
+    let cell_phase = star_lut(n_tilted * 11.0).r;
+    let surge = 0.72 + 0.32 * sin(fract(t_fluid * 0.24 + cell_phase) * 6.2831853);
+    let grass_a = star_lut(n_tilted * 18.0 - n_dir * (h_norm * 0.38 + t_anim)).a;
+    let grass_b = star_lut(n_tilted * 38.0 + vec3f(0.19, 0.37, 0.53) - n_dir * fract(t_anim * 1.45)).b;
+    let needle = pow(smoothstep(0.28, 0.76, grass_a * 0.55 + grass_b * 0.45), 1.42);
+    let active_tall = (0.72 + 0.48 * surf_s.a) * surge;
     let height_cutoff = clamp((needle * active_tall - h_norm * 0.85) * 3.8, 0.0, 1.0);
     let base_rim = exp(-h_norm * 8.5);
     emit_acc = emit_acc + (height_cutoff * 1.85 + base_rim * 0.65) * dt;
@@ -311,7 +466,7 @@ fn vs_star_rain(
 
   let count = max(1u, min(u32(round(activity.meta0.x)), 12u));
   let reg_idx = instance_index % count;
-  let tube_idx = (instance_index / count) % 6u;
+  let tube_idx = (instance_index / count) % 8u;
   let reg = activity.regions[reg_idx];
   let flux = reg.pole_a.w;
 
@@ -325,8 +480,8 @@ fn vs_star_rain(
     return hidden;
   }
 
-  // Group into 6 coherent magnetic flux tubes per active region rather than random scatter
-  let tube_seed = f32(reg_idx * 6u + tube_idx);
+  // Group into 8 coherent nested magnetic flux tubes per active region
+  let tube_seed = f32(reg_idx * 8u + tube_idx);
   let th0 = fract(sin(tube_seed * 19.31 + 0.71) * 43758.5453);
   let th1 = fract(sin(tube_seed * 73.17 + 3.19) * 28461.231);
 
@@ -334,12 +489,12 @@ fn vs_star_rain(
   let h0 = fract(sin(fid * 12.9898 + 1.23) * 43758.5453);
   let h2 = fract(sin(fid * 37.719 + 9.12) * 19372.814);
 
-  let anim_speed = 0.035 + 0.032 * th1 + reg.arch_params.z * 0.035;
-  let u_raw = fract(h0 + scene.star_info.y * anim_speed * select(-1.0, 1.0, tube_idx < 3u));
-  let u = mix(0.06, 0.94, u_raw);
-  let lat_off = (th0 - 0.5) * 0.028 + (h2 - 0.5) * 0.006;
-  let h_scale = 0.36 + 0.34 * th1;
-  let arch_h = max(0.03, reg.arch_params.x * h_scale);
+  let anim_speed = 0.08 + 0.06 * th1 + reg.arch_params.z * 0.06;
+  let u_raw = fract(h0 + scene.star_info.y * anim_speed * select(-1.0, 1.0, tube_idx < 4u));
+  let u = mix(0.08, 0.92, u_raw);
+  let lat_off = (th0 - 0.5) * 0.042 + (h2 - 0.5) * 0.008;
+  let h_scale = 0.48 + 0.45 * th1;
+  let arch_h = max(0.035, reg.arch_params.x * h_scale);
 
   let p_loc = eval_dipole_arch_local(
     reg.pole_a.xyz, reg.pole_b.xyz, reg.sheet_axis.xyz,
@@ -350,7 +505,7 @@ fn vs_star_rain(
     min(0.99, u + 0.018), arch_h, reg.arch_params.y, lat_off, reg.arch_params.z,
   );
 
-  let spin = scene.star_info.y * 0.014 + scene.star_info.z * 6.2831;
+  let spin = scene.camera_forward.w;
   let core_r = scene.star_color.w;
   let w_pos = scene.star_center.xyz + star_to_world(p_loc, spin) * core_r;
   let w_dir = normalize(star_to_world(p_next - p_loc, spin) + vec3f(1e-5));
@@ -358,18 +513,18 @@ fn vs_star_rain(
   let side_raw = cross(w_dir, view_dir);
   let side = normalize(select(scene.camera_right.xyz, side_raw, dot(side_raw, side_raw) > 1e-6));
 
-  let streak_len = (0.005 + 0.008 * h0) * core_r;
-  let streak_w = 0.0010 * core_r;
+  let streak_len = (0.007 + 0.011 * h0) * core_r;
+  let streak_w = 0.00085 * core_r;
   let world_v = w_pos + w_dir * (c.x * streak_len) + side * (c.y * streak_w);
 
   let temp_k = max(scene.star_info.x, 1800.0);
-  let rain_col = mix(chromosphere_palette(temp_k), vec3f(1.0, 0.78, 0.36), 0.30 + 0.30 * th1);
-  let arc_vis = pow(sin(3.14159265 * u_raw), 1.4);
+  let rain_col = mix(chromosphere_palette(temp_k), vec3f(1.0, 0.84, 0.42), 0.35 + 0.35 * th1);
+  let arc_vis = pow(sin(3.14159265 * u_raw), 2.15);
 
   var out: RainOut;
   out.position = scene.view_proj * vec4f(world_v, 1.0);
   out.uv = c;
-  out.tint_alpha = vec4f(rain_col * (0.20 + 0.35 * reg.arch_params.w), fade * arc_vis * 0.65);
+  out.tint_alpha = vec4f(rain_col * (0.28 + 0.45 * reg.arch_params.w), fade * arc_vis * 0.72);
   return out;
 }
 

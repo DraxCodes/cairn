@@ -16,6 +16,12 @@ export const STAR_ACTIVITY_FLOATS =
   STAR_ACTIVITY_HEADER_FLOATS + MAX_STAR_ACTIVE_REGIONS * STAR_ACTIVITY_REGION_FLOATS;
 export const STAR_ACTIVITY_BYTES = STAR_ACTIVITY_FLOATS * 4;
 
+/** Solar sidereal equatorial rotation period (~25.05 days in seconds). */
+export const SOLAR_SIDEREAL_PERIOD_S = 25.05 * 86_400;
+/** Physical solar equatorial angular rotation rate (~2.90307e-6 rad/s). */
+export const SOLAR_OMEGA_EQ_RAD_PER_S = (Math.PI * 2) / SOLAR_SIDEREAL_PERIOD_S;
+const TAU = Math.PI * 2;
+
 export interface StarActiveRegion {
   readonly id: number;
   /** Unit normal of positive magnetic polarity pole on star sphere. */
@@ -75,26 +81,41 @@ function unitFromLatLon(latRad: number, lonRad: number): readonly [number, numbe
 }
 
 /**
- * Normalizes finite simulation time inputs for deterministic `evaluateStarActivity` snapshots.
- * Live interactive wall-clock rate compression lives in `main.ts` (`getVisualSpinTimeS`).
+ * Physical star rotation rate multiplier from simulation `timeScale`:
+ * exact up to 1d/s (86,400x -> ~25 s per full solar rotation), then smoothly
+ * logarithmically compressed at 1wk/s..1yr/s so high orbital warps never strobe.
  */
-export function computeStarActivityTimeS(simSeconds: number): number {
-  if (!Number.isFinite(simSeconds)) return 0;
-  return simSeconds;
+export function computeStarRotationRateScale(timeScale: number): number {
+  if (!Number.isFinite(timeScale) || timeScale <= 0) return 0;
+  if (timeScale <= 86_400) return timeScale;
+  return 86_400 * (1 + Math.log10(timeScale / 86_400) * 0.72);
+}
+
+/**
+ * Computes rigid equatorial rotation angle wrapped cleanly into `[0, 2*pi)` in f64
+ * to prevent f32 precision jitter at large epoch timestamps.
+ */
+export function computeStarRotationAngleRad(rotTimeS: number, seed: number): number {
+  const safeTime = Number.isFinite(rotTimeS) ? rotTimeS : 0;
+  const safeSeed = Number.isFinite(seed) ? seed : 0;
+  const raw = safeTime * SOLAR_OMEGA_EQ_RAD_PER_S + safeSeed * TAU;
+  return ((raw % TAU) + TAU) % TAU;
 }
 
 /**
  * Evaluate deterministic bipolar magnetic regions, differential rotation shear, mergers, and
- * active eruptions at `activityTimeS`.
+ * active eruptions at simulation rotation time `activityTimeS` and fluid plasma time `fluidTimeS`.
  */
 export function evaluateStarActivity(
   seed: number,
   tempK: number,
   activityTimeS: number,
+  fluidTimeS: number = activityTimeS,
 ): StarActivitySnapshot {
   const safeSeed = Number.isFinite(seed) ? seed : 0;
   const safeTemp = Number.isFinite(tempK) ? Math.max(1800, Math.min(50000, tempK)) : 5778;
   const safeTime = Number.isFinite(activityTimeS) ? activityTimeS : 0;
+  const safeFluidTime = Number.isFinite(fluidTimeS) ? fluidTimeS : safeTime;
   const seedKey = Math.round(safeSeed * 1e6);
 
   // Cooler K/M stars exhibit stronger magnetic dynamo/flaring; hotter A/B/O stars have
@@ -112,7 +133,9 @@ export function evaluateStarActivity(
 
   for (let i = 0; i < MAX_STAR_ACTIVE_REGIONS; i += 1) {
     const slotRng = createRng(fnv1a32(`star-slot|${seedKey}|${i}`));
-    const lifeS = slotRng.range(95, 165);
+    // Realistic 16-30 solar day active-region lifetimes (anchored over minutes at 1x,
+    // visibly emerging/merging/decaying over ~16-30 s at 1d/s).
+    const lifeS = slotRng.range(16 * 86_400, 30 * 86_400);
     const phaseOffset =
       i === 0
         ? lifeS * 0.48
@@ -152,9 +175,10 @@ export function evaluateStarActivity(
 
     const baseLatRad = (baseLatDeg * hemisphere * Math.PI) / 180;
     const sinLat = Math.sin(baseLatRad);
-    // Solar differential rotation: omega(lat) = omega0 * (1 - 0.34 * sin^2(lat))
-    const omega = 0.0095 * (1 - 0.34 * sinLat * sinLat);
-    const driftLon = baseLonRad + (age - 0.5) * lifeS * omega;
+    // Relative solar differential shear against equatorial rigid rotation:
+    // relOmega(lat) = -Omega_eq * 0.30 * sin^2(lat).
+    const relOmega = -SOLAR_OMEGA_EQ_RAD_PER_S * 0.30 * sinLat * sinLat;
+    const driftLon = baseLonRad + (age - 0.5) * lifeS * relOmega;
 
     // Lifecycle envelope: smooth emergence and decay so generations never pop.
     const lifecycle = smoothstep(0.0, 0.14, age) * smoothstep(1.0, 0.84, age);
@@ -183,9 +207,9 @@ export function evaluateStarActivity(
     const rawTanZ = mid[0] * diffY - mid[1] * diffX;
     const sheetAxis = normalize3(rawTanX, rawTanY, rawTanZ);
 
-    // Dynamic eruption pulse & flare curve mid-lifecycle (especially on hero regions).
+    // Dynamic eruption pulse & flare breathing driven by fluid plasma clock while spots stay anchored.
     const eruptWindow = smoothstep(0.26, 0.46, age) * smoothstep(0.92, 0.62, age);
-    const stormRipple = 0.5 + 0.5 * Math.sin(safeTime * (isHero ? 0.055 : 0.032) + i * 2.1);
+    const stormRipple = 0.5 + 0.5 * Math.sin(safeFluidTime * (isHero ? 0.14 : 0.085) + i * 2.1);
     const eruptionPhase = clamp01(
       (isHero ? 0.38 + 0.62 * eruptWindow : eruptWindow * 0.82) *
         (0.68 + 0.32 * stormRipple) *

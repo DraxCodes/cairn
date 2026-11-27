@@ -124,7 +124,7 @@ fn fs_star_prom_vol(in: PromVolOut) -> @location(0) vec4f {
 
   let core_r = max(scene.star_color.w, 1e-6);
   let rd_world = normalize(in.world_pos);
-  let spin = scene.star_info.y * 0.014 + scene.star_info.z * 6.2831;
+  let spin = scene.camera_forward.w;
   let ro = star_to_local(-scene.star_center.xyz / core_r, spin);
   let rd = normalize(star_to_local(rd_world, spin));
 
@@ -196,8 +196,11 @@ fn fs_star_prom_vol(in: PromVolOut) -> @location(0) vec4f {
   let temp_k = max(scene.star_info.x, 1800.0);
   let base_col = prom_palette(temp_k);
   let hot_t = clamp((temp_k - 6800.0) / 7000.0, 0.0, 1.0);
-  let thread_hot = mix(vec3f(1.55, 0.88, 0.16), vec3f(1.15, 1.45, 2.0), hot_t);
-  let t_flow = activity.meta0.z * 0.055 + scene.star_info.y * 0.042;
+  let cool_skirt = mix(base_col * vec3f(0.95, 0.22, 0.03), base_col * 0.65, hot_t);
+  let mid_amber = mix(base_col * vec3f(1.45, 0.56, 0.08), base_col * 1.10, hot_t);
+  let thread_hot = mix(vec3f(2.15, 1.05, 0.24), vec3f(1.35, 1.65, 2.2), hot_t);
+  // Wrapped f32-safe native-FPS fluid plasma flow along loops & tornadic columns
+  let t_flow = fract(scene.star_info.y * 0.048);
 
   var accum_emit = vec3f(0.0);
   var transmit = 1.0;
@@ -260,24 +263,39 @@ fn fs_star_prom_vol(in: PromVolOut) -> @location(0) vec4f {
       let warp_q = vec3f(u_sep * 2.4, h * 1.6 - t_flow * 0.35, v_tan * 2.4) + vec3f(f32(i) * 0.17);
       let w_vec = sample_lut(warp_q).rgb - vec3f(0.5);
 
-      let u_local = u_sep + w_vec.x * (0.045 + 0.065 * h_norm) - sin(h_norm * twist * 2.2) * 0.018 - wind_sweep * 0.45;
-      let v_local = v_tan + w_vec.z * (0.055 + 0.085 * h_norm) - wind_sweep;
-      let h_warped = h + w_vec.y * (0.045 + 0.060 * eruption);
+      let u_local = u_sep + w_vec.x * (0.042 + 0.060 * h_norm) - sin(h_norm * twist * 2.2) * 0.018 - wind_sweep * 0.45;
+      let v_local = v_tan + w_vec.z * (0.050 + 0.075 * h_norm) - wind_sweep;
+      let h_warped = h + w_vec.y * (0.042 + 0.055 * eruption);
 
-      // 1. Anchored undulating magnetic hedgerow / neutral-line filament sheet
+      // 1. Anchored undulating magnetic hedgerow / crisp disc H-alpha absorption filament sheet
       let arch_span = 0.20;
       let v_n = v_local / arch_span;
-      let arch_top = arch_h * 0.60 * sqrt(max(0.0, 1.0 - v_n * v_n));
-      let sheet_w = 0.014 + h_norm * 0.012;
+      let arch_top = arch_h * 0.58 * sqrt(max(0.0, 1.0 - v_n * v_n));
+      let sheet_w = mix(0.0115, 0.0075, over_disc) + h_norm * mix(0.009, 0.006, over_disc);
       let arcade_env = exp(-(u_local * u_local) / (sheet_w * sheet_w))
-        * smoothstep(arch_top + 0.025, arch_top * 0.22, h_warped)
+        * smoothstep(arch_top + 0.020, arch_top * 0.22, h_warped)
         * smoothstep(-0.008, 0.012, h);
 
-      // 2. Jagged braided tornadic column with swept feathered plume (zero flat mushroom cap)
+      // 2. Multi-strand bipolar magnetic coronal loop arcade spanning pole_a <-> pole_b
+      let sep_half = max(0.045, length(sep_perp) * 0.5);
+      let arc_u = clamp((u_sep / sep_half) * 0.5 + 0.5, 0.0, 1.0);
+      let arc_sin = max(0.0, sin(3.14159265 * arc_u));
+      let h_loop_outer = arch_h * (0.82 + 0.16 * eruption) * pow(arc_sin, 0.70);
+      let h_loop_mid = arch_h * (0.58 + 0.10 * eruption) * pow(arc_sin, 0.74);
+      let h_loop_inner = arch_h * (0.36 + 0.06 * eruption) * pow(arc_sin, 0.78);
+      let d_arch = min(abs(h_warped - h_loop_outer), min(abs(h_warped - h_loop_mid), abs(h_warped - h_loop_inner)));
+      let loop_ribbon = exp(-(d_arch * d_arch) / 0.00014)
+        * exp(-(v_local * v_local) / (0.00036 + 0.00035 * h_norm))
+        * smoothstep(0.02, 0.16, arc_sin)
+        * smoothstep(-0.004, 0.010, h)
+        * (0.85 + 0.75 * flare)
+        * (1.0 - over_disc);
+
+      // 3. Jagged braided tornadic column with swept feathered plume (zero cotton-cloud haze)
       let foot_sep = mix(0.052, 0.012, smoothstep(0.0, 0.65, h_norm));
       let braidy = sin(h_norm * 7.8 + f32(i) * 1.7) * 0.016;
       let plume_skew = max(0.0, h_norm - 0.35) * 0.085 * sweep_sign;
-      let leg_w = 0.018 + 0.030 * pow(h_norm, 1.15);
+      let leg_w = 0.012 + 0.019 * pow(h_norm, 1.10);
       let leg_a = exp(-(pow(u_local - foot_sep - braidy, 2.0) + pow(v_local - plume_skew + braidy * 0.6, 2.0)) / (leg_w * leg_w));
       let leg_b = exp(-(pow(u_local + foot_sep + braidy, 2.0) + pow(v_local - plume_skew * 0.7 - braidy * 0.6, 2.0)) / (leg_w * leg_w));
 
@@ -285,26 +303,26 @@ fn fs_star_prom_vol(in: PromVolOut) -> @location(0) vec4f {
       let stream_u = u_local - 0.04 * sweep_sign * h_norm;
       let stream_v = v_local - 0.16 * sweep_sign * pow(h_norm, 0.9);
       let stream_h = abs(h_warped - arch_h * 0.56 - (v_tan * sweep_sign) * 0.65);
-      let streamer_env = exp(-(stream_h * stream_h) / 0.0045)
-        * exp(-(stream_u * stream_u) / 0.0075)
+      let streamer_env = exp(-(stream_h * stream_h) / 0.0032)
+        * exp(-(stream_u * stream_u) / 0.0055)
         * smoothstep(0.28, 0.05, abs(stream_v))
         * smoothstep(0.20, 0.78, eruption)
         * 0.85;
 
-      let limb_only_plume = max(max(leg_a, leg_b) * (0.25 + 0.75 * eruption), streamer_env)
+      let limb_only_plume = max(max(leg_a, leg_b) * (0.18 + 0.82 * eruption), streamer_env)
         * smoothstep(arch_h * 1.18, arch_h * 0.18, h_warped)
         * smoothstep(-0.005, 0.012, h)
-        * (1.0 - 0.72 * over_disc);
+        * (1.0 - over_disc);
 
-      let shape_env = max(arcade_env, limb_only_plume) * ang_fade * shell_fade;
+      let shape_env = max(max(arcade_env, limb_only_plume), loop_ribbon) * ang_fade * shell_fade;
       if (shape_env < 0.012) {
         continue;
       }
 
-      // High-frequency tornadic shredded fibers (`noise_lut.B` ridged tendrils stretched along flow)
+      // High-frequency tornadic shredded fibers + longitudinal coronal-loop striations stretched along flow
       let q_fib = vec3f(
         u_local * 4.2 + sin(h_norm * 6.0 + f32(i)) * 0.14,
-        h * 1.15 - t_flow * 0.45,
+        h * 1.15 - t_flow * 0.85,
         v_local * 3.8,
       ) + vec3f(f32(i) * 0.193);
       let lut_a = sample_lut(q_fib * 1.15);
@@ -312,23 +330,36 @@ fn fs_star_prom_vol(in: PromVolOut) -> @location(0) vec4f {
       let lut_b = sample_lut(q_warp);
       let lut_c = sample_lut(q_fib * 3.8 + (lut_b.rgb - vec3f(0.5)) * 0.30);
 
-      // Single crisp sculpted tendril carve (preserves bright incandescent plasma strands & torn silhouettes)
-      let fiber_signal = lut_b.b * 0.48 + lut_c.b * 0.34 + lut_a.b * 0.18;
-      let carve = smoothstep(0.24, 0.72, fiber_signal + (shape_env - 0.35) * 0.42);
-      let streak_core = pow(smoothstep(0.28, 0.84, fiber_signal), 1.35);
-      let density = shape_env * carve * (0.45 + 1.15 * streak_core) * (0.85 + 0.85 * fil_den);
+      let q_loop = vec3f(arc_u * 2.2 - t_flow * 1.35, d_arch * 24.0, v_local * 20.0) + vec3f(f32(i) * 0.27);
+      let loop_strand = sample_lut(q_loop).b;
 
-      let dark_knot = smoothstep(0.45, 0.92, lut_a.g) * (1.0 - 0.45 * flare);
-      let ridge_heat = smoothstep(0.45, 0.0, h_norm) * 0.45 + smoothstep(0.36, 0.86, fiber_signal) * (0.60 + 0.65 * flare);
+      // Crisp sculpted tendril carve (zero cotton clouds; preserves fiery magnetic loop strands)
+      let raw_fib = lut_b.b * 0.48 + lut_c.b * 0.34 + lut_a.b * 0.18;
+      let loop_mix = clamp(loop_ribbon / max(shape_env, 1e-4), 0.0, 1.0);
+      let fiber_signal = mix(raw_fib, loop_strand * 0.78 + raw_fib * 0.22, loop_mix * 0.75);
+      let carve = pow(smoothstep(0.36, 0.76, fiber_signal + (shape_env - 0.46) * 0.34), 1.30);
+      let streak_core = pow(smoothstep(0.30, 0.84, fiber_signal), 1.42);
+      let density = shape_env * carve * (0.42 + 1.30 * streak_core) * (0.85 + 0.85 * fil_den);
 
-      let disc_emit_atten = 1.0 - 0.88 * over_disc;
-      sigma_abs_total = sigma_abs_total + density * (12.5 + 8.0 * dark_knot);
-      sigma_emit_total = sigma_emit_total + density * (11.5 + 14.0 * ridge_heat + 6.5 * flare) * disc_emit_atten;
-      heat_weight = max(heat_weight, clamp(ridge_heat * 0.92 + flare * 0.48 - dark_knot * 0.22, 0.0, 1.0));
+      let dark_knot = smoothstep(0.42, 0.92, lut_a.g) * (1.0 - 0.45 * flare);
+      let ridge_heat = smoothstep(0.45, 0.0, h_norm) * 0.40
+        + smoothstep(0.36, 0.86, fiber_signal) * (0.64 + 0.68 * flare)
+        + loop_mix * 0.32;
+
+      // Over the bright disc, prominences/filaments stay pure crisp dark H-alpha absorption (no yellow smear)
+      let disc_emit_atten = 1.0 - over_disc;
+      let disc_abs_boost = mix(1.0, 1.45, over_disc);
+      sigma_abs_total = sigma_abs_total + density * (12.5 + 8.5 * dark_knot) * disc_abs_boost;
+      sigma_emit_total = sigma_emit_total + density * (12.0 + 15.5 * ridge_heat + 6.5 * flare) * disc_emit_atten;
+      heat_weight = max(heat_weight, clamp(ridge_heat * 0.92 + flare * 0.48 - dark_knot * 0.24, 0.0, 1.0));
     }
 
     if (sigma_emit_total > 0.005 || sigma_abs_total > 0.005) {
-      let step_col = mix(base_col * 0.85, thread_hot * 1.55, heat_weight);
+      let step_col = mix(
+        mix(cool_skirt, mid_amber, smoothstep(0.15, 0.55, heat_weight)),
+        thread_hot,
+        smoothstep(0.55, 0.98, heat_weight),
+      );
       let step_emit = 1.0 - exp(-sigma_emit_total * dt);
       let step_trans = exp(-(sigma_abs_total + sigma_emit_total * 0.24) * dt);
 

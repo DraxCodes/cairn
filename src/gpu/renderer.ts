@@ -10,7 +10,7 @@ import skyDustSource from './sky-dust.wgsl?raw';
 import starSurfaceSource from './star-surface.wgsl?raw';
 import starPromVolSource from './star-prominence-vol.wgsl?raw';
 import { getOrCreateAtmoLuts } from './atmosphere-lut';
-import { computeStarActivityTimeS } from './star-activity';
+import { computeStarRotationAngleRad } from './star-activity';
 import { createStarCubemapManager } from './star-cubemap';
 import { computeHalfResSize, createVolumetricPassManager } from './volumetric-pass';
 import {
@@ -204,8 +204,10 @@ export interface RendererOptions {
   getTime(): number;
   /** Wall-clock spin time (seconds) driving differential galactic rotation & phenomenon animation. */
   getSpinTime?(): number;
-  /** Deterministic simulation/activity time (seconds) driving Living Star active regions & eruptions. */
+  /** Deterministic simulation rotation/activity time (seconds) driving Living Star rotation & sunspot evolution. */
   getStarActivityTime?(): number;
+  /** Continuous native-FPS fluid plasma clock (seconds) driving photospheric boiling, fibrils, spicules & loops. */
+  getStarFluidTime?(): number;
   /** When false (interior system / phenomenon scenes), lock stars to the co-moving frame instead of rotating them around the galactic centre. */
   galaxySpinEnabled?: boolean;
   /** Optional fade-in duration (seconds) for the 60k discrete star impostors on cross-galaxy arrival rebase. */
@@ -1912,25 +1914,31 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     const firstPlanet = activeSystem.planets[0];
     const starIdentityKey = `${options.seed}|${activeSystem.star.class}|${Math.round(activeSystem.star.temperatureK)}|${activeSystem.star.radiusM.toExponential(4)}|${activeSystem.planets.length}|${firstPlanet?.name ?? 'solo'}|${firstPlanet ? firstPlanet.semiMajorAxisM.toExponential(4) : '0'}`;
     const starSeed = seedUnit(starIdentityKey);
-    const starAnimTime = options.getStarActivityTime
-      ? options.getStarActivityTime()
-      : frameSpinTime !== 0
-        ? frameSpinTime
-        : time;
+    const rawStarRotTimeS = options.getStarActivityTime ? options.getStarActivityTime() : time;
+    const starRotTimeS = Number.isFinite(rawStarRotTimeS) ? rawStarRotTimeS : 0;
+    const starFluidTimeS = wrapSpinTimeS(
+      options.getStarFluidTime
+        ? options.getStarFluidTime()
+        : frameSpinTime !== 0
+          ? frameSpinTime
+          : time,
+    );
+    const starRotRad = computeStarRotationAngleRad(starRotTimeS, starSeed);
 
     sceneParams[40] = scene.starTemperatureK;
-    sceneParams[41] = starAnimTime;
+    sceneParams[41] = starFluidTimeS;
     sceneParams[42] = starSeed;
     sceneParams[43] = homeExitVis;
     sceneParams[44] = basis.forward.x;
     sceneParams[45] = basis.forward.y;
     sceneParams[46] = basis.forward.z;
-    sceneParams[47] = 0;
+    sceneParams[47] = starRotRad;
     device.queue.writeBuffer(sceneUniform, 0, sceneParams);
     starCubemaps.updateActivity(
       starSeed,
       scene.starTemperatureK,
-      computeStarActivityTimeS(starAnimTime),
+      starRotTimeS,
+      starFluidTimeS,
       scene.lod < 0.76,
     );
 
