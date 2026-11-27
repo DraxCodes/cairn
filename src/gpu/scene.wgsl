@@ -1022,11 +1022,55 @@ fn fs_ring(in: RingOut) -> @location(0) vec4f {
   return vec4f(lit, alpha);
 }
 
-// --- Star Billboard & Convective Photosphere ---------------------------------------------
+// --- Star Billboard, 3D Photosphere & Prominences -----------------------------------------
+
+fn planck_blackbody_rgb(temp_k: f32) -> vec3f {
+  let t = clamp(temp_k, 1200.0, 50000.0);
+  let c = vec3f(23395.0, 26644.0, 31621.0);
+  let ref_val = exp(c / 6500.0) - vec3f(1.0);
+  let cur_val = exp(c / t) - vec3f(1.0);
+  let raw = ref_val / max(cur_val, vec3f(1e-5));
+  let peak = max(raw.r, max(raw.g, max(raw.b, 1e-6)));
+  return raw / peak;
+}
+
+fn wavelength_limb_darkening(mu: f32, temp_k: f32) -> vec3f {
+  let one_m = clamp(1.0 - mu, 0.0, 1.0);
+  let hot_t = clamp((temp_k - 6200.0) / 6000.0, 0.0, 1.0);
+  let u1 = mix(vec3f(0.36, 0.48, 0.64), vec3f(0.22, 0.28, 0.36), hot_t);
+  let u2 = mix(vec3f(0.20, 0.22, 0.20), vec3f(0.14, 0.16, 0.16), hot_t);
+  return max(vec3f(0.08), vec3f(1.0) - u1 * one_m - u2 * (one_m * one_m));
+}
+
+fn star_curl_advect(p: vec3f, seed: f32) -> vec3f {
+  let s = vec3f(seed * 0.31, seed * 0.67, seed * 0.43);
+  let field = sample_lut(p * 0.72 + s).rgb - vec3f(0.5);
+  return cross(p, field);
+}
+
+fn sample_granulation(q: vec3f) -> f32 {
+  return sample_lut(q * 2.75).g * 0.56
+    + sample_lut(q * 5.6 + vec3f(0.19, 0.43, 0.11)).a * 0.24
+    + sample_lut(q * 1.10).r * 0.20;
+}
 
 struct StarOut {
   @builtin(position) position: vec4f,
   @location(0) uv: vec2f,
+};
+
+struct StarCoreOut {
+  @builtin(position) position: vec4f,
+  @location(0) local_pos: vec3f,
+  @location(1) world_normal: vec3f,
+  @location(2) world_pos: vec3f,
+};
+
+struct ProminenceOut {
+  @builtin(position) position: vec4f,
+  @location(0) uv: vec2f,
+  // x: isStreamer (0 = arch, 1 = streamer), y: phaseSeed, z: intensity, w: fade
+  @location(1) prom_meta: vec4f,
 };
 
 fn star_glow(uv: vec2f, core_ratio: f32) -> f32 {
@@ -1038,14 +1082,14 @@ fn star_glow(uv: vec2f, core_ratio: f32) -> f32 {
   let plume_a = sample_lut(dir3 * (0.45 + d * 1.45) - dir3 * t_flow);
   let plume_b = sample_lut(dir3 * (0.95 + d * 2.20) - dir3 * (t_flow * 0.65) + vec3f(0.31, 0.17, 0.43));
   let fine_plume = 0.65 + 0.42 * plume_a.b + 0.26 * plume_b.r;
-  let edge_fade = smoothstep(0.92, 0.24, r_out);
-  let corona = exp(-r_out * 6.8) * 0.72 * fine_plume * edge_fade;
-  let halo = exp(-r_out * 3.4) * 0.09 * smoothstep(0.96, 0.15, r_out);
+  let edge_fade = pow(smoothstep(0.90, 0.18, r_out), 2.0);
+  let corona = exp(-r_out * 8.2) * 0.68 * fine_plume * edge_fade;
+  let halo = exp(-r_out * 5.2) * 0.07 * pow(smoothstep(0.92, 0.12, r_out), 2.0);
   // Delicate 4-point optical diffraction spikes
   let spike = (
-    exp(-abs(uv.x) * 72.0) * exp(-abs(uv.y) * 3.2) +
-    exp(-abs(uv.y) * 72.0) * exp(-abs(uv.x) * 3.2)
-  ) * smoothstep(0.95, 0.20, d) * 0.18;
+    exp(-abs(uv.x) * 72.0) * exp(-abs(uv.y) * 3.8) +
+    exp(-abs(uv.y) * 72.0) * exp(-abs(uv.x) * 3.8)
+  ) * smoothstep(0.92, 0.18, d) * 0.16;
   return corona + halo + spike;
 }
 
@@ -1076,96 +1120,236 @@ fn vs_star(@builtin(vertex_index) index: u32) -> StarOut {
 }
 
 @vertex
-fn vs_star_core(@builtin(vertex_index) index: u32) -> StarOut {
-  var corners = array<vec2f, 6>(
-    vec2f(-1.0, -1.0), vec2f(1.0, -1.0), vec2f(-1.0, 1.0),
-    vec2f(-1.0, 1.0), vec2f(1.0, -1.0), vec2f(1.0, 1.0),
-  );
-  let corner = corners[index];
-  var out: StarOut;
-  out.position = star_quad(corner, scene.star_color.w);
-  out.uv = corner;
+fn vs_star_core(
+  @location(0) local: vec3f,
+  @location(1) local_normal: vec3f,
+) -> StarCoreOut {
+  let world = scene.star_center.xyz + local * scene.star_color.w;
+  var out: StarCoreOut;
+  out.position = scene.view_proj * vec4f(world, 1.0);
+  out.local_pos = local;
+  out.world_normal = normalize(local_normal);
+  out.world_pos = world;
   return out;
 }
 
 @fragment
-fn fs_star_core(in: StarOut) -> @location(0) vec4f {
-  let r = length(in.uv);
-  let fade = 1.0 - smoothstep(0.45, 0.75, scene.lod_meta.x);
-  if (r > 1.0 || fade <= 0.01) {
+fn fs_star_core(in: StarCoreOut) -> @location(0) vec4f {
+  let exit_vis = clamp(scene.star_info.w, 0.0, 1.0);
+  let fade = (1.0 - smoothstep(0.45, 0.75, scene.lod_meta.x)) * exit_vis;
+  if (fade <= 0.01) {
     discard;
   }
 
-  // True 3D sphere normal locked in world space so solar features stay anchored as camera orbits.
-  let mu = sqrt(max(0.0, 1.0 - r * r));
-  let sphere_n = normalize(
-    scene.camera_right.xyz * in.uv.x
-    + scene.camera_up.xyz * in.uv.y
-    - scene.camera_forward.xyz * mu
-  );
+  let world_n = normalize(in.world_normal);
+  let to_eye = normalize(-in.world_pos);
+  let mu = clamp(dot(world_n, to_eye), 0.0, 1.0);
+
   let spin = scene.star_info.y * 0.014 + scene.star_info.z * 6.2831;
-  let rot_n = apply_body_transform(sphere_n, spin, 0.0);
+  // Invert world-to-object spin so photosphere features rotate in lockstep with vs_star_prominence.
+  let rot_n = to_local(normalize(in.local_pos), spin, 0.0);
 
-  let boil = vec3f(0.0, scene.star_info.y * 0.014, scene.star_info.y * 0.009);
-  let gran_cell = sample_lut(rot_n * 2.6 + boil).g;
-  let super_gran = sample_lut(rot_n * 1.05 - boil * 0.5).r;
-  let micro_boil = sample_lut(rot_n * 5.2 + boil * 1.4).a;
-  let granules = clamp(gran_cell * 0.56 + micro_boil * 0.24 + super_gran * 0.20, 0.0, 1.0);
+  // Dual-phase curl-advected Voronoi granulation on the true 3D photosphere.
+  let swirl = star_curl_advect(rot_n, scene.star_info.z);
+  let t_boil = scene.star_info.y * 0.032;
+  let p_a = fract(t_boil);
+  let p_b = fract(t_boil + 0.5);
+  let flow_w = abs(2.0 * p_a - 1.0);
+  let q_a = rot_n + swirl * ((p_a - 0.5) * 0.14);
+  let q_b = rot_n + swirl * ((p_b - 0.5) * 0.14);
+  let gran_a = sample_granulation(q_a);
+  let gran_b = sample_granulation(q_b);
+  let granules = clamp(mix(gran_a, gran_b, flow_w), 0.0, 1.0);
 
-  // Magnetic sunspots & bright faculae concentrated in active mid-latitude belts.
-  let active_belt = exp(-pow((abs(rot_n.y) - 0.26) / 0.18, 2.0));
-  let spot_n = sample_lut(rot_n * 0.68 + vec3f(scene.star_info.z * 0.37)).r;
-  let temp_k = max(scene.star_info.x, 2600.0);
+  // Compact active-region magnetic sunspot pores/groups & bright faculae in mid-latitude belts.
+  let active_belt = exp(-pow((abs(rot_n.y) - 0.24) / 0.18, 2.0));
+  let spot_region = smoothstep(0.46, 0.68, sample_lut(rot_n * 1.45 + vec3f(scene.star_info.z * 0.37)).r);
+  let pore_cell = 1.0 - sample_lut(rot_n * 3.6 + vec3f(scene.star_info.z * 0.61)).g;
+  let spot_sub = sample_lut(rot_n * 6.8 + swirl * 0.05).a;
+  let pen_tex = sample_lut(rot_n * 5.2 + swirl * 0.08).b;
+  let temp_k = max(scene.star_info.x, 1800.0);
   let temp_norm = clamp((temp_k - 3200.0) / 5300.0, 0.0, 1.0);
-  let spot_thresh = mix(0.68, 0.78, temp_norm);
-  let spot_field = spot_n * (0.48 + 0.52 * active_belt);
-  let umbra = smoothstep(spot_thresh, spot_thresh + 0.045, spot_field);
-  let penumbra = smoothstep(spot_thresh - 0.045, spot_thresh + 0.01, spot_field) * (1.0 - umbra);
-  let faculae = smoothstep(spot_thresh - 0.11, spot_thresh - 0.045, spot_field) * (1.0 - penumbra) * (1.0 - umbra);
+  let spot_field = spot_region * pore_cell * (0.68 + 0.32 * spot_sub) * (0.25 + 0.75 * active_belt);
+  let spot_thresh = mix(0.46, 0.62, temp_norm);
+  let umbra = smoothstep(spot_thresh, spot_thresh + 0.075, spot_field);
+  let penumbra = smoothstep(spot_thresh - 0.095, spot_thresh + 0.015, spot_field)
+    * (1.0 - umbra) * (0.55 + 0.45 * pen_tex);
+  let fac_cell = sample_lut(rot_n * 3.4 + vec3f(scene.star_info.z * 0.53)).a;
+  let faculae = smoothstep(spot_thresh - 0.17, spot_thresh - 0.05, spot_field)
+    * (1.0 - penumbra) * (1.0 - umbra)
+    * (0.50 + 0.50 * fac_cell)
+    * (0.35 + 0.65 * pow(1.0 - mu, 0.75));
 
-  // Eddington solar limb darkening (hot incandescent cream-white core -> warm gold -> fiery amber limb).
-  let one_minus_mu = 1.0 - mu;
-  let limb_dark = 1.0 - 0.40 * one_minus_mu - 0.16 * one_minus_mu * one_minus_mu;
-
-  // Keep granulation & sunspots richly resolved in close-ups while still glowing bright at overview.
-  let gran_contrast = smoothstep(0.28, 0.84, granules);
-  var intensity = limb_dark * (0.76 + 0.52 * gran_contrast);
-  intensity = intensity * (1.0 - 0.82 * umbra - 0.44 * penumbra) + 0.26 * faculae * (1.0 - mu * 0.45);
-
-  // Spectral color temperature gradient from incandescent core to deep amber/blue limb (linear HDR).
-  let cool_norm = clamp((temp_k - 6400.0) / 3600.0, 0.0, 1.0);
+  // Local temperature shifts -> D65-normalized Planck blackbody + wavelength limb darkening.
+  let gran_contrast = smoothstep(0.18, 0.82, granules);
+  let t_local = temp_k * (0.85 + 0.30 * gran_contrast) * (1.0 - 0.44 * umbra - 0.20 * penumbra)
+    + temp_k * 0.16 * faculae;
+  let planck_col = planck_blackbody_rgb(t_local);
   let star_lin = pow(max(scene.star_color.rgb, vec3f(0.0)), vec3f(1.85));
-  let core_white = mix(vec3f(1.0, 0.94, 0.78), vec3f(0.86, 0.94, 1.0), cool_norm);
-  let hot_core = mix(star_lin * vec3f(1.08, 0.96, 0.80), core_white, 0.56 * mu);
-  let limb_shift = mix(vec3f(1.12, 0.36, 0.06), vec3f(0.58, 0.78, 1.15), cool_norm);
-  let cool_limb = star_lin * limb_shift;
-  var col = mix(cool_limb, hot_core, smoothstep(0.04, 0.72, mu)) * intensity * 2.45;
-  col = mix(col, cool_limb * 0.14, umbra * 0.90);
+  let base_col = mix(planck_col, star_lin, 0.16);
+  let limb = wavelength_limb_darkening(mu, temp_k);
 
-  let edge_aa = smoothstep(1.0, 0.985, r);
-  return vec4f(max(col, vec3f(0.0)), fade * edge_aa);
+  let intensity = (0.66 + 0.66 * gran_contrast) * (1.0 - 0.84 * umbra - 0.46 * penumbra) + 0.30 * faculae;
+  let chromo_hue = mix(vec3f(1.0, 0.28, 0.07), vec3f(0.55, 0.78, 1.0), clamp((temp_k - 6200.0) / 6000.0, 0.0, 1.0));
+  let rim_glow = pow(1.0 - mu, 3.8) * 0.85 * (0.65 + 0.35 * granules);
+  let col = base_col * limb * intensity * 3.55 + chromo_hue * rim_glow;
+
+  return vec4f(max(col, vec3f(0.0)), fade);
+}
+
+fn eval_arch_point(
+  u: f32,
+  anchor: vec3f,
+  tangent: vec3f,
+  binormal: vec3f,
+  span: f32,
+  height: f32,
+  lean: f32,
+) -> vec3f {
+  let angle = (u - 0.5) * span;
+  let s_arc = sin(3.14159265 * u);
+  let radial_dir = normalize(anchor * cos(angle) + tangent * sin(angle) + binormal * (lean * s_arc));
+  let r = 0.985 + height * pow(max(s_arc, 0.0), 0.80);
+  return radial_dir * r;
+}
+
+@vertex
+fn vs_star_prominence(
+  @location(0) ribbon_uv: vec4f,
+  @location(1) prom_a: vec4f,
+  @location(2) prom_b: vec4f,
+  @location(3) prom_c: vec4f,
+) -> ProminenceOut {
+  let exit_vis = clamp(scene.star_info.w, 0.0, 1.0);
+  let fade = (1.0 - smoothstep(0.22, 0.55, scene.lod_meta.x)) * exit_vis;
+
+  let spin = scene.star_info.y * 0.014 + scene.star_info.z * 6.2831;
+  let anchor = normalize(apply_body_transform(prom_a.xyz, spin, 0.0));
+  let raw_tan = apply_body_transform(prom_b.xyz, spin, 0.0);
+  let tangent = normalize(raw_tan - anchor * dot(raw_tan, anchor));
+  let binormal = normalize(cross(anchor, tangent));
+
+  let core_r = scene.star_color.w;
+  let u = ribbon_uv.x;
+  let v = ribbon_uv.y;
+  let is_streamer = prom_a.w < 0.0;
+
+  var p_local = anchor;
+  var t_dir = anchor;
+  var half_w = prom_c.x;
+
+  if (is_streamer) {
+    let len = prom_b.w;
+    let spread = prom_c.y;
+    let u_prev = max(0.0, u - 0.02);
+    let u_next = min(1.0, u + 0.02);
+    p_local = anchor * (0.99 + len * u) + tangent * (spread * u * u * len);
+    let p_prev = anchor * (0.99 + len * u_prev) + tangent * (spread * u_prev * u_prev * len);
+    let p_next = anchor * (0.99 + len * u_next) + tangent * (spread * u_next * u_next * len);
+    t_dir = normalize(p_next - p_prev);
+    half_w = prom_c.x * (1.0 - 0.52 * u) * (0.55 + 0.45 * smoothstep(0.0, 0.18, u));
+  } else {
+    let span = prom_a.w;
+    let height = prom_b.w;
+    let lean = prom_c.y;
+    let u_prev = max(0.0, u - 0.02);
+    let u_next = min(1.0, u + 0.02);
+    p_local = eval_arch_point(u, anchor, tangent, binormal, span, height, lean);
+    let p_prev = eval_arch_point(u_prev, anchor, tangent, binormal, span, height, lean);
+    let p_next = eval_arch_point(u_next, anchor, tangent, binormal, span, height, lean);
+    t_dir = normalize(p_next - p_prev);
+    half_w = prom_c.x * (0.38 + 0.62 * sin(3.14159265 * u));
+  }
+
+  let world_center = scene.star_center.xyz + p_local * core_r;
+  let cam_ref = normalize(-scene.star_center.xyz);
+  let n_out_raw = binormal - t_dir * dot(binormal, t_dir);
+  let n_out = normalize(select(vec3f(0.0, 1.0, 0.0), n_out_raw, dot(n_out_raw, n_out_raw) > 1e-6));
+  let n_in = normalize(cross(n_out, t_dir));
+  let w_broad = clamp(dot(binormal, cam_ref), -1.0, 1.0);
+  let w_edge = sqrt(max(1.0 - w_broad * w_broad, 1e-4));
+  let side = normalize(n_in * w_broad + n_out * w_edge);
+  let world = world_center + side * (v * half_w * core_r);
+  let view_dir = normalize(-world_center);
+  let flat_len = length(cross(t_dir, view_dir));
+  let fold_atten = select(0.32 + 0.68 * smoothstep(0.08, 0.50, flat_len), 1.0, is_streamer);
+
+  var out: ProminenceOut;
+  out.position = scene.view_proj * vec4f(world, 1.0);
+  out.uv = vec2f(u, v);
+  out.prom_meta = vec4f(select(0.0, 1.0, is_streamer), prom_c.z, prom_c.w, fade * fold_atten);
+  return out;
+}
+
+@fragment
+fn fs_star_prominence(in: ProminenceOut) -> @location(0) vec4f {
+  let fade = in.prom_meta.w;
+  if (fade <= 0.01) {
+    discard;
+  }
+
+  let u = in.uv.x;
+  let v = in.uv.y;
+  let is_streamer = in.prom_meta.x > 0.5;
+  let phase_seed = in.prom_meta.y;
+  let intensity = in.prom_meta.z;
+  let temp_k = max(scene.star_info.x, 1800.0);
+  let flow = scene.star_info.y * 0.065 + phase_seed * 6.0;
+  let v_edge = smoothstep(1.0, 0.65, abs(v));
+
+  var col = vec3f(0.0);
+  if (is_streamer) {
+    let n = sample_lut(vec3f(u * 1.4 - flow * 0.6, v * 0.75 + phase_seed, phase_seed * 3.1)).r;
+    let radial_env = exp(-u * 2.3) * smoothstep(0.0, 0.16, u) * smoothstep(1.0, 0.22, u);
+    let cross_env = exp(-v * v * 4.6) * v_edge;
+    let streamer_col = planck_blackbody_rgb(temp_k * 1.04);
+    col = streamer_col * radial_env * cross_env * (0.58 + 0.55 * n) * intensity * 0.85;
+  } else {
+    let fil_a = sample_lut(vec3f(u * 2.4 - flow, v * 0.85 + phase_seed, phase_seed * 2.7)).g;
+    let fil_b = sample_lut(vec3f(u * 4.8 + flow * 0.5, v * 1.35, phase_seed * 5.3)).a;
+    let fil = 0.52 + 0.48 * (fil_a * 0.65 + fil_b * 0.35);
+    let foot_env = smoothstep(0.0, 0.16, u) * smoothstep(1.0, 0.84, u);
+    let core_line = exp(-v * v * 7.5) * 0.72;
+    let sheath = exp(-v * v * 3.4) * 0.42;
+    let hot_t = clamp((temp_k - 6200.0) / 6000.0, 0.0, 1.0);
+    let chromo_col = mix(vec3f(1.0, 0.24, 0.06), vec3f(0.55, 0.82, 1.0), hot_t);
+    let plasma_col = mix(planck_blackbody_rgb(temp_k * 1.08), chromo_col, 0.68);
+    col = plasma_col * (core_line + sheath) * v_edge * foot_env * fil * intensity * 1.40;
+  }
+
+  return vec4f(max(col * fade, vec3f(0.0)), 0.0);
 }
 
 @fragment
 fn fs_star(in: StarOut) -> @location(0) vec4f {
   let d = length(in.uv);
-  let core_ratio = scene.star_color.w / scene.star_center.w;
-  if (d < core_ratio * 0.990 || d >= 1.0) {
+  let dist_c = max(length(scene.star_center.xyz), scene.star_color.w * 1.02);
+  let sin_r = min(scene.star_color.w / dist_c, 0.96);
+  let persp_r = scene.star_color.w / sqrt(max(1.0 - sin_r * sin_r, 0.08));
+  let core_ratio = min(0.92, persp_r / max(scene.star_center.w, 1e-6));
+  if (d >= 1.0) {
     discard;
   }
+
+  let distant_t = smoothstep(0.45, 0.75, scene.lod_meta.x);
+  let core_mask = mix(smoothstep(core_ratio * 0.94, core_ratio * 1.03, d), 1.0, distant_t);
   let galaxy_handoff = smoothstep(0.45, 0.85, scene.lod_meta.w);
   let prom_fade = smoothstep(0.45, 0.85, scene.lod_meta.x);
-  let quad_fade = smoothstep(1.0, 0.80, d);
-  let limb_smooth = smoothstep(core_ratio * 0.990, core_ratio * 1.015, d);
-  var raw = star_glow(in.uv, core_ratio) * limb_smooth;
+  let r_norm_out = max(0.0, d - core_ratio) / max(1.0 - core_ratio, 0.1);
+  let quad_fade = pow(smoothstep(0.95, 0.35, d), 2.2);
+  var raw = star_glow(in.uv, core_ratio) * core_mask;
 
-  // Gentle corona transition outside the AA rim with zero bright bezel ring.
-  let inner_corona = limb_smooth * exp(-max(0.0, d - core_ratio) / max(core_ratio * 0.55, 0.02)) * 0.06 * (1.0 - prom_fade);
-  raw = (raw + inner_corona) * quad_fade;
+  // Fill the central pinpoint cleanly once the 3D photosphere fades out at interstellar distances.
+  let pinpoint = exp(-pow(d / max(core_ratio, 0.06), 2.0) * 1.8) * distant_t * 1.25;
+  let inner_env = pow(smoothstep(0.75, 0.0, r_norm_out), 2.0);
+  let inner_corona = core_mask * exp(-max(0.0, d - core_ratio) / max(core_ratio * 0.45, 0.02)) * inner_env * 0.12 * (1.0 - prom_fade);
+  raw = (raw + inner_corona + pinpoint) * quad_fade;
 
   let star_lin = pow(max(scene.star_color.rgb, vec3f(0.0)), vec3f(1.85));
+  let planck_col = planck_blackbody_rgb(max(scene.star_info.x, 2200.0));
+  let base_tint = mix(planck_col, star_lin, 0.25);
   let identity = vec3f(0.70, 0.88, 1.0);
-  let tinted = mix(star_lin, identity * dot(star_lin, vec3f(0.3333)), 0.72 * galaxy_handoff);
+  let tinted = mix(base_tint, identity * dot(base_tint, vec3f(0.3333)), 0.72 * galaxy_handoff);
   let exit_vis = clamp(scene.star_info.w, 0.0, 1.0);
   return vec4f(tinted * raw * 1.55 * mix(1.0, 2.8, galaxy_handoff) * exit_vis, 1.0);
 }
