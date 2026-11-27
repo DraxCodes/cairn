@@ -153,11 +153,11 @@ export function buildStarProminenceInstances(seed: number, tempK: number): Float
     );
 
     const spanRad = rng.range(0.18, 0.46);
-    const apexHeight = rng.range(0.08, 0.23) * activity;
-    const halfWidth = rng.range(0.028, 0.062);
+    const apexHeight = rng.range(0.06, 0.19) * activity;
+    const halfWidth = rng.range(0.044, 0.088);
     const leanBias = rng.range(-0.18, 0.18);
     const phaseSeed = rng.next();
-    const intensity = rng.range(0.75, 1.38) * (0.85 + 0.15 * activity);
+    const intensity = rng.range(0.70, 1.25) * (0.85 + 0.15 * activity);
 
     const base = write * STAR_PROMINENCE_INSTANCE_FLOATS;
     out[base + 0] = anchor[0];
@@ -184,11 +184,11 @@ export function buildStarProminenceInstances(seed: number, tempK: number): Float
       rng.range(0, Math.PI * 2),
     );
 
-    const streamerLength = rng.range(0.85, 1.60);
-    const halfWidth = rng.range(0.16, 0.30);
+    const streamerLength = rng.range(0.75, 1.40);
+    const halfWidth = rng.range(0.24, 0.44);
     const tiltSpread = rng.range(-0.18, 0.18);
     const phaseSeed = rng.next();
-    const intensity = rng.range(0.32, 0.62);
+    const intensity = rng.range(0.20, 0.42);
 
     const base = write * STAR_PROMINENCE_INSTANCE_FLOATS;
     out[base + 0] = anchor[0];

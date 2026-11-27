@@ -89,7 +89,7 @@ export const ATMO_ARCHETYPES: readonly AtmoArchetypeSpec[] = Object.freeze([
     absorptionPeakKm: 30,
     absorptionWidthKm: 25,
     mieG: 0.62,
-    visualGain: 0.42,
+    visualGain: 0.28,
   },
   {
     id: 'uranus',

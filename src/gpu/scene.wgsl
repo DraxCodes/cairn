@@ -566,14 +566,15 @@ fn fs_planet(in: PlanetOut) -> @location(0) vec4f {
   } else if (profile == 4) {
     // Jupiter: crisp multi-band belts & zones, Kelvin-Helmholtz eddies, festoons & Great Red Spot
     let drift = fract(anim_t * 0.0008);
-    let warp = (sample_lut(dir * 0.28 + vec3f(drift, 0.0, seed)).r - 0.5) * 0.14;
-    let eddy = (sample_lut(dir * vec3f(0.65, 1.55, 0.65) + vec3f(drift * 1.4, 0.0, seed)).b - 0.5) * 0.36;
-    let festoon = (sample_lut(dir * vec3f(1.45, 3.2, 1.45) - vec3f(drift * 1.8, 0.0, seed)).r - 0.5) * 0.22;
-    let lat = dir.y + warp + eddy * 0.075 + festoon * 0.025;
+    let warp = (sample_lut(dir * 0.28 + vec3f(drift, 0.0, seed)).r - 0.5) * 0.08;
+    let eddy = (sample_lut(dir * vec3f(0.65, 1.55, 0.65) + vec3f(drift * 1.4, 0.0, seed)).b - 0.5) * 0.28;
+    let festoon = (sample_lut(dir * vec3f(1.45, 3.2, 1.45) - vec3f(drift * 1.8, 0.0, seed)).r - 0.5) * 0.20;
+    let fine_fest = (sample_lut(dir * vec3f(2.6, 5.4, 2.6) + vec3f(drift * 2.2, 0.0, seed)).g - 0.5) * 0.10;
+    let lat = dir.y + warp + eddy * 0.055 + festoon * 0.022 + fine_fest * 0.012;
     let b1 = sin(lat * 26.0);
     let b2 = cos(lat * 52.0 + eddy * 4.2) * 0.36;
-    let b3 = sin(lat * 92.0 + festoon * 5.0) * 0.14;
-    let zone_val = clamp(0.5 + 0.34 * b1 + 0.24 * b2 + 0.12 * b3 + (lut_hi.r - 0.5) * 0.24, 0.0, 1.0);
+    let b3 = sin(lat * 92.0 + festoon * 5.0) * 0.16;
+    let zone_val = clamp(0.5 + 0.34 * b1 + 0.24 * b2 + 0.14 * b3 + (lut_hi.r - 0.5) * 0.22, 0.0, 1.0);
     let belt_rust = vec3f(0.46, 0.25, 0.13);
     let belt_ochre = vec3f(0.72, 0.50, 0.31);
     let zone_cream = vec3f(0.95, 0.89, 0.78);
@@ -599,10 +600,11 @@ fn fs_planet(in: PlanetOut) -> @location(0) vec4f {
   } else if (profile == 5) {
     // Saturn: silky butterscotch/gold/cream bands with subtle zonal shear + north polar hexagon
     let drift = fract(anim_t * 0.0006);
-    let shear = (sample_lut(dir * 0.30 + vec3f(drift, 0.0, seed)).r - 0.5) * 0.08;
-    let jet = (sample_lut(dir * vec3f(0.85, 2.2, 0.85) + vec3f(drift * 1.3, 0.0, seed)).b - 0.5) * 0.04;
-    let lat = dir.y + shear + jet;
-    let bands = 0.5 + 0.34 * sin(lat * 22.0) + 0.18 * cos(lat * 48.0 + shear * 6.0) + 0.08 * sin(lat * 84.0);
+    let shear = (sample_lut(dir * 0.30 + vec3f(drift, 0.0, seed)).r - 0.5) * 0.032;
+    let jet = (sample_lut(dir * vec3f(0.85, 2.2, 0.85) + vec3f(drift * 1.3, 0.0, seed)).b - 0.5) * 0.025;
+    let micro = (sample_lut(dir * vec3f(1.6, 5.2, 1.6) + vec3f(drift * 1.8, 0.0, seed)).g - 0.5) * 0.018;
+    let lat = dir.y + shear + jet + micro;
+    let bands = 0.5 + 0.34 * sin(lat * 22.0) + 0.18 * cos(lat * 48.0 + shear * 6.0) + 0.10 * sin(lat * 84.0) + 0.08 * sin(lat * 110.0 + micro * 18.0);
     let fine = sample_lut(dir * vec3f(0.45, 1.9, 0.45) + vec3f(drift)).r;
     let t_band = clamp(bands * 0.72 + fine * 0.28, 0.0, 1.0);
     var color = mix(vec3f(0.62, 0.48, 0.28), vec3f(0.90, 0.80, 0.58), smoothstep(0.2, 0.82, t_band));
@@ -894,9 +896,15 @@ fn vs_atmosphere(
   @location(6) visual_in: vec4f,
 ) -> AtmoOut {
   let oblateness = max(visual_in.y, 0.5);
-  let is_titan = i32(visual_in.x + 0.5) == 11;
+  let profile_i = i32(visual_in.x + 0.5);
+  let is_titan = profile_i == 11;
+  let is_gas = profile_i >= 4 && profile_i <= 7;
   let atmo_scale = 1.0 + select(
-    0.028 + 0.040 * clamp(color_atmosphere.w, 0.0, 1.0),
+    select(
+      0.028 + 0.040 * clamp(color_atmosphere.w, 0.0, 1.0),
+      0.016 + 0.020 * clamp(color_atmosphere.w, 0.0, 1.0),
+      is_gas,
+    ),
     0.050 + 0.055 * clamp(color_atmosphere.w, 0.0, 1.0),
     is_titan,
   );
@@ -1016,10 +1024,11 @@ fn fs_atmosphere(in: AtmoOut) -> @location(0) vec4f {
     let ms = sample_atmo_ms(r_km, mu_s, layer);
 
     let mu_h = -sqrt(max(0.0, 1.0 - (ATMO_R_BOTTOM_KM / r_km) * (ATMO_R_BOTTOM_KM / r_km)));
-    let sun_vis = smoothstep(mu_h - 0.035, mu_h + 0.025, mu_s);
+    let sun_vis = smoothstep(mu_h - 0.016, mu_h + 0.028, mu_s);
+    let ms_night_gate = smoothstep(-0.30, 0.06, mu_s);
 
     var s_tot = (sigma_r * phase_r + sigma_m_scat * phase_m) * t_sun * sun_vis * E_SUN
-      + (sigma_r + sigma_m_scat) * ms * E_SUN;
+      + (sigma_r + sigma_m_scat) * ms * ms_night_gate * E_SUN;
     // Titan's detached upper blue-violet nitrile haze shell integrated smoothly along the limb.
     if (profile == 11) {
       let upper_band = smoothstep(0.50, 0.72, h) * (1.0 - smoothstep(0.76, 0.96, h))
@@ -1054,6 +1063,7 @@ struct RingOut {
   @location(4) world_pos: vec3f,
   @location(5) planet_center: vec3f,
   @location(6) fade: f32,
+  @location(7) ring_normal: vec3f,
 };
 
 @vertex
@@ -1088,6 +1098,7 @@ fn vs_ring(
   out.world_pos = world;
   out.planet_center = center_outer.xyz;
   out.fade = 1.0 - smoothstep(0.15, 0.65, scene.lod_meta.x);
+  out.ring_normal = vec3f(0.0, ct, st);
   return out;
 }
 
@@ -1130,11 +1141,10 @@ fn fs_ring(in: RingOut) -> @location(0) vec4f {
 
   // Opposition surge (Seeliger backscatter) + backlit Mie forward scatter + grazing optical depth boost.
   let to_eye = normalize(-in.world_pos);
-  let ring_n = normalize(vec3f(0.0, cos(0.0), 1.0));
-  let _unused = ring_n;
+  let ring_n = normalize(in.ring_normal);
   let opposition = pow(max(0.0, dot(to_sun, to_eye)), 10.0) * 0.45;
   let forward_mie = pow(max(0.0, dot(-to_sun, to_eye)), 5.0) * (1.0 - density * 0.55) * 0.65;
-  let grazing_boost = mix(1.0, 1.28, smoothstep(0.45, 0.08, abs(to_eye.y)));
+  let grazing_boost = mix(1.0, 1.28, smoothstep(0.45, 0.08, abs(dot(to_eye, ring_n))));
   let scatter = (0.86 + opposition + forward_mie + 0.14 * (clump - 0.5)) * grazing_boost;
   let lin_col = pow(max(in.color * band_tint, vec3f(0.0)), vec3f(2.0));
   let lit = (0.012 + 0.988 * sun_shadow * scatter) * lin_col;
@@ -1146,9 +1156,9 @@ fn fs_ring(in: RingOut) -> @location(0) vec4f {
 fn wavelength_limb_darkening(mu: f32, temp_k: f32) -> vec3f {
   let one_m = clamp(1.0 - mu, 0.0, 1.0);
   let hot_t = clamp((temp_k - 6200.0) / 6000.0, 0.0, 1.0);
-  let u1 = mix(vec3f(0.36, 0.48, 0.64), vec3f(0.22, 0.28, 0.36), hot_t);
-  let u2 = mix(vec3f(0.20, 0.22, 0.20), vec3f(0.14, 0.16, 0.16), hot_t);
-  return max(vec3f(0.08), vec3f(1.0) - u1 * one_m - u2 * (one_m * one_m));
+  let u1 = mix(vec3f(0.46, 0.58, 0.74), vec3f(0.28, 0.36, 0.46), hot_t);
+  let u2 = mix(vec3f(0.24, 0.24, 0.22), vec3f(0.18, 0.18, 0.18), hot_t);
+  return max(vec3f(0.07), vec3f(1.0) - u1 * one_m - u2 * (one_m * one_m));
 }
 
 fn star_curl_advect(p: vec3f, seed: f32) -> vec3f {
@@ -1158,9 +1168,11 @@ fn star_curl_advect(p: vec3f, seed: f32) -> vec3f {
 }
 
 fn sample_granulation(q: vec3f) -> f32 {
-  return sample_lut(q * 2.75).g * 0.56
-    + sample_lut(q * 5.6 + vec3f(0.19, 0.43, 0.11)).a * 0.24
-    + sample_lut(q * 1.10).r * 0.20;
+  let cell_a = sample_lut(q * 3.10).g;
+  let cell_b = sample_lut(q * 6.40 + vec3f(0.19, 0.43, 0.11)).a;
+  let super_g = sample_lut(q * 1.25).r;
+  let raw = cell_a * 0.52 + cell_b * 0.30 + super_g * 0.18;
+  return smoothstep(0.16, 0.84, raw);
 }
 
 struct StarOut {
@@ -1192,8 +1204,8 @@ fn star_glow(uv: vec2f, core_ratio: f32) -> f32 {
   let plume_b = sample_lut(dir3 * (0.95 + d * 2.20) - dir3 * (t_flow * 0.65) + vec3f(0.31, 0.17, 0.43));
   let fine_plume = 0.65 + 0.42 * plume_a.b + 0.26 * plume_b.r;
   let edge_fade = pow(smoothstep(0.90, 0.18, r_out), 2.0);
-  let corona = exp(-r_out * 8.2) * 0.68 * fine_plume * edge_fade;
-  let halo = exp(-r_out * 5.2) * 0.07 * pow(smoothstep(0.92, 0.12, r_out), 2.0);
+  let corona = exp(-r_out * 9.5) * 0.52 * fine_plume * edge_fade;
+  let halo = exp(-r_out * 5.6) * 0.042 * pow(smoothstep(0.92, 0.12, r_out), 2.0);
   // Delicate 4-point optical diffraction spikes
   let spike = (
     exp(-abs(uv.x) * 72.0) * exp(-abs(uv.y) * 3.8) +
@@ -1290,18 +1302,18 @@ fn fs_star_core(in: StarCoreOut) -> @location(0) vec4f {
     * (0.35 + 0.65 * pow(1.0 - mu, 0.75));
 
   // Local temperature shifts -> D65-normalized Planck blackbody + wavelength limb darkening.
-  let gran_contrast = smoothstep(0.18, 0.82, granules);
-  let t_local = temp_k * (0.85 + 0.30 * gran_contrast) * (1.0 - 0.44 * umbra - 0.20 * penumbra)
-    + temp_k * 0.16 * faculae;
+  let gran_contrast = pow(clamp(granules, 0.0, 1.0), 1.15);
+  let t_local = temp_k * (0.78 + 0.42 * gran_contrast) * (1.0 - 0.50 * umbra - 0.24 * penumbra)
+    + temp_k * 0.18 * faculae;
   let planck_col = planck_blackbody_rgb(t_local);
   let star_lin = pow(max(scene.star_color.rgb, vec3f(0.0)), vec3f(1.85));
-  let base_col = mix(planck_col, star_lin, 0.16);
+  let base_col = mix(planck_col, star_lin, 0.18);
   let limb = wavelength_limb_darkening(mu, temp_k);
 
-  let intensity = (0.66 + 0.66 * gran_contrast) * (1.0 - 0.84 * umbra - 0.46 * penumbra) + 0.30 * faculae;
-  let chromo_hue = mix(vec3f(1.0, 0.28, 0.07), vec3f(0.55, 0.78, 1.0), clamp((temp_k - 6200.0) / 6000.0, 0.0, 1.0));
-  let rim_glow = pow(1.0 - mu, 3.8) * 0.85 * (0.65 + 0.35 * granules);
-  let col = base_col * limb * intensity * 3.55 + chromo_hue * rim_glow;
+  let intensity = (0.52 + 0.88 * gran_contrast) * (1.0 - 0.88 * umbra - 0.50 * penumbra) + 0.36 * faculae;
+  let chromo_hue = mix(vec3f(1.0, 0.22, 0.04), vec3f(0.42, 0.72, 1.0), clamp((temp_k - 6200.0) / 6000.0, 0.0, 1.0));
+  let rim_glow = pow(1.0 - mu, 4.4) * 0.52 * (0.55 + 0.45 * granules);
+  let col = base_col * limb * intensity * 2.05 + chromo_hue * rim_glow;
 
   return vec4f(max(col, vec3f(0.0)), fade);
 }
@@ -1408,22 +1420,25 @@ fn fs_star_prominence(in: ProminenceOut) -> @location(0) vec4f {
 
   var col = vec3f(0.0);
   if (is_streamer) {
-    let n = sample_lut(vec3f(u * 1.4 - flow * 0.6, v * 0.75 + phase_seed, phase_seed * 3.1)).r;
-    let radial_env = exp(-u * 2.3) * smoothstep(0.0, 0.16, u) * smoothstep(1.0, 0.22, u);
-    let cross_env = exp(-v * v * 4.6) * v_edge;
-    let streamer_col = planck_blackbody_rgb(temp_k * 1.04);
-    col = streamer_col * radial_env * cross_env * (0.58 + 0.55 * n) * intensity * 0.85;
+    let n_a = sample_lut(vec3f(u * 1.6 - flow * 0.55, v * 0.65 + phase_seed, phase_seed * 3.1)).r;
+    let n_b = sample_lut(vec3f(u * 3.2 - flow * 0.85, v * 1.25 - phase_seed, phase_seed * 5.7)).b;
+    let radial_env = exp(-u * 2.8) * smoothstep(0.0, 0.20, u) * smoothstep(1.0, 0.18, u);
+    let cross_env = exp(-v * v * 2.2) * pow(v_edge, 1.4);
+    let streamer_col = planck_blackbody_rgb(temp_k * 0.96);
+    col = streamer_col * radial_env * cross_env * (0.45 + 0.45 * n_a + 0.30 * n_b) * intensity * 0.52;
   } else {
-    let fil_a = sample_lut(vec3f(u * 2.4 - flow, v * 0.85 + phase_seed, phase_seed * 2.7)).g;
-    let fil_b = sample_lut(vec3f(u * 4.8 + flow * 0.5, v * 1.35, phase_seed * 5.3)).a;
-    let fil = 0.52 + 0.48 * (fil_a * 0.65 + fil_b * 0.35);
-    let foot_env = smoothstep(0.0, 0.16, u) * smoothstep(1.0, 0.84, u);
-    let core_line = exp(-v * v * 7.5) * 0.72;
-    let sheath = exp(-v * v * 3.4) * 0.42;
+    let warp = (sample_lut(vec3f(u * 2.2 - flow * 0.8, phase_seed * 4.1, v * 0.6)).r - 0.5) * 0.55;
+    let vw = v + warp * sin(3.14159265 * u);
+    let fil_a = sample_lut(vec3f(u * 2.8 - flow, vw * 1.15 + phase_seed, phase_seed * 2.7)).g;
+    let fil_b = sample_lut(vec3f(u * 5.6 + flow * 0.5, vw * 2.1, phase_seed * 5.3)).a;
+    let strands = smoothstep(0.26, 0.86, fil_a * 0.60 + fil_b * 0.40);
+    let foot_env = smoothstep(0.0, 0.22, u) * smoothstep(1.0, 0.78, u);
+    let core_line = exp(-vw * vw * 3.8) * (0.35 + 0.65 * strands);
+    let sheath = exp(-v * v * 1.6) * 0.28 * (0.4 + 0.6 * fil_a);
     let hot_t = clamp((temp_k - 6200.0) / 6000.0, 0.0, 1.0);
-    let chromo_col = mix(vec3f(1.0, 0.24, 0.06), vec3f(0.55, 0.82, 1.0), hot_t);
-    let plasma_col = mix(planck_blackbody_rgb(temp_k * 1.08), chromo_col, 0.68);
-    col = plasma_col * (core_line + sheath) * v_edge * foot_env * fil * intensity * 1.40;
+    let chromo_col = mix(vec3f(1.0, 0.18, 0.03), vec3f(0.45, 0.75, 1.0), hot_t);
+    let plasma_col = mix(planck_blackbody_rgb(temp_k * 0.92), chromo_col, 0.76);
+    col = plasma_col * (core_line * 0.68 + sheath) * pow(v_edge, 1.3) * foot_env * intensity * 0.92;
   }
 
   return vec4f(max(col * fade, vec3f(0.0)), 0.0);
@@ -1455,12 +1470,12 @@ fn fs_star(in: StarOut) -> @location(0) vec4f {
   raw = (raw + inner_corona + pinpoint) * quad_fade;
 
   let star_lin = pow(max(scene.star_color.rgb, vec3f(0.0)), vec3f(1.85));
-  let planck_col = planck_blackbody_rgb(max(scene.star_info.x, 2200.0));
+  let planck_col = planck_blackbody_rgb(max(scene.star_info.x * 0.94, 2000.0));
   let base_tint = mix(planck_col, star_lin, 0.25);
   let identity = vec3f(0.70, 0.88, 1.0);
   let tinted = mix(base_tint, identity * dot(base_tint, vec3f(0.3333)), 0.72 * galaxy_handoff);
   let exit_vis = clamp(scene.star_info.w, 0.0, 1.0);
-  return vec4f(tinted * raw * 1.55 * mix(1.0, 2.8, galaxy_handoff) * exit_vis, 1.0);
+  return vec4f(tinted * raw * 1.32 * mix(1.0, 2.8, galaxy_handoff) * exit_vis, 1.0);
 }
 
 // --- 3D Keplerian Orbit Lines & Moon Orbits ----------------------------------------------
@@ -1764,9 +1779,10 @@ fn fs_comet(in: CometOut) -> @location(0) vec4f {
   let lin_ion = pow(max(in.tail_tint, vec3f(0.0)), vec3f(1.85));
   let lin_dust = pow(max(in.dust_tint, vec3f(0.0)), vec3f(1.85));
 
-  let steps = 16;
+  let steps = 24;
   let dt = span / f32(steps);
-  let jitter = 0.5 + (comet_ign(in.position.xy) - 0.5) * 0.24;
+  let ch = fract(sin(dot(in.position.xy, vec2f(12.9898, 78.233))) * 43758.5453);
+  let jitter = 0.5 + (ch - 0.5) * 0.18;
   let inv_coma = 1.0 / coma_r;
   let inv_tail = 1.0 / tail_len;
   let bound_c = t_axis * bound_offset;
@@ -1775,7 +1791,7 @@ fn fs_comet(in: CometOut) -> @location(0) vec4f {
   var accum_col = vec3f(0.0);
   var accum_alpha = 0.0;
 
-  for (var i = 0; i < 16; i = i + 1) {
+  for (var i = 0; i < 24; i = i + 1) {
     let t = t_start + (f32(i) + jitter) * dt;
     let p = ro + rd * t;
     let bound_env = pow(smoothstep(bound_r * 0.96, bound_r * 0.42, length(p - bound_c)), 1.6);
@@ -1808,22 +1824,24 @@ fn fs_comet(in: CometOut) -> @location(0) vec4f {
     if (along > -coma_r * 0.25 && along < tail_len * 1.05) {
       let u = clamp(along * inv_tail, 0.0, 1.0);
       let tail_gate = smoothstep(-coma_r * 0.25, coma_r * 0.85, along) * (1.0 - smoothstep(0.55, 1.02, u));
-      let w_ion = coma_r * (0.24 + 0.54 * u);
+      let w_ion_raw = coma_r * (0.24 + 0.54 * u);
+      let w_ion = max(w_ion_raw, dt * 0.62);
       let r_ion = sqrt(perp2 / (w_ion * w_ion));
       if (r_ion < 3.4) {
         let rays_n = sample_lut(vec3f(u * 2.2 - anim, px / max(w_ion, 1e-5) * 0.3, py / max(w_ion, 1e-5) * 0.3 + seed));
         let rays = 0.45 + 0.80 * rays_n.b + 0.25 * rays_n.r;
         let ion_win = pow(smoothstep(3.4, 0.4, r_ion), 1.5);
-        ion_d = exp(-r_ion * 1.65) * pow(max(0.0, 1.0 - u), 1.35) * tail_gate * ion_win * rays * 0.90;
+        ion_d = exp(-r_ion * 1.65) * pow(max(0.0, 1.0 - u), 1.35) * tail_gate * ion_win * rays * 0.90 * (w_ion_raw / w_ion);
       }
 
       let px_dust = px - 0.16 * tail_len * u * u;
-      let w_dust = coma_r * (0.50 + 1.85 * u);
+      let w_dust_raw = coma_r * (0.50 + 1.85 * u);
+      let w_dust = max(w_dust_raw, dt * 0.62);
       let r_dust = sqrt((px_dust * px_dust) / (w_dust * w_dust) + (py * py) / (w_dust * w_dust * 0.55));
       if (r_dust < 3.2) {
         let wisp = 0.55 + 0.65 * sample_lut(vec3f(u * 1.5 - anim * 0.45, px_dust / max(w_dust, 1e-5) * 0.22, seed + 0.41)).r;
         let dust_win = pow(smoothstep(3.2, 0.3, r_dust), 1.6);
-        dust_d = exp(-r_dust * 1.85) * pow(max(0.0, 1.0 - u), 1.35) * tail_gate * dust_win * wisp * 0.58;
+        dust_d = exp(-r_dust * 1.85) * pow(max(0.0, 1.0 - u), 1.35) * tail_gate * dust_win * wisp * 0.58 * (w_dust_raw / w_dust);
       }
     }
 
