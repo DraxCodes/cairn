@@ -4,7 +4,9 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { formatAddress, parseAddressOrThrow } from '../../frame/address';
 import { DEFAULT_SEED } from '../../state/url-state';
+import { displayScaleM } from '../../render/system-scene';
 import { resolveV2Phenomenon } from '../../render/v2-phenomenon-scene';
+import { AU_M, describeSystem } from '../system';
 import { resolveSystem } from '../authored';
 import {
   DEFAULT_CATALOG_REGISTRY,
@@ -130,5 +132,38 @@ describe('public/catalog real-world astronomical datasets & Layer 1 resolution',
     expect(merged.stars.some((s) => s.landmark && formatAddress(s.address) === orion.addressStr)).toBe(
       true,
     );
+  });
+
+  it('gives every Milky Way catalog star-system valid planets and AU scale even when JSON omits planets', () => {
+    loadCatalogFromDisk();
+    const mwNodes = DEFAULT_CATALOG_REGISTRY.nodesInGalaxy(V2_HOME_GALAXY_ADDRESS);
+    const starNodes = mwNodes.filter((n) => n.entry.kind === 'star-system');
+    expect(starNodes.length).toBeGreaterThanOrEqual(15);
+
+    for (const node of starNodes) {
+      const sys = resolveSystem(DEFAULT_SEED, node.address);
+      expect(sys.planets.length, `${node.entry.id} planets`).toBeGreaterThanOrEqual(1);
+      for (let i = 1; i < sys.planets.length; i += 1) {
+        expect(sys.planets[i]!.semiMajorAxisM).toBeGreaterThanOrEqual(
+          sys.planets[i - 1]!.semiMajorAxisM,
+        );
+      }
+      expect(displayScaleM(sys)).toBeGreaterThanOrEqual(0.01 * AU_M);
+      const desc = describeSystem(sys);
+      expect(desc).not.toContain('Infinity');
+      expect(desc).not.toContain('NaN');
+    }
+
+    const alphaCen = starNodes.find((n) => n.entry.id === 'alpha-centauri')!;
+    const alphaSys = resolveSystem(DEFAULT_SEED, alphaCen.address);
+    expect(alphaSys.star.class).toBe('G');
+    expect(alphaSys.planets.length).toBeGreaterThanOrEqual(3);
+
+    const proxima = starNodes.find((n) => n.entry.id === 'proxima-centauri')!;
+    const proximaSys = resolveSystem(DEFAULT_SEED, proxima.address);
+    expect(proximaSys.planets.map((p) => p.name)).toEqual(['Proxima d', 'Proxima b', 'Proxima c']);
+
+    const trappist = starNodes.find((n) => n.entry.id === 'trappist-1')!;
+    expect(resolveSystem(DEFAULT_SEED, trappist.address).planets.length).toBe(7);
   });
 });

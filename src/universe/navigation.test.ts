@@ -4,9 +4,11 @@ import { GALACTIC_PLANE_NORMAL, galaxyAddressOf, galaxyFrame } from '../universe
 import { orbitTo } from '../input/orbit-controls';
 import { cameraBasis } from '../render/camera';
 import { GALAXY_RADIUS_M, galaxyFramingDistanceM } from '../render/scale';
+import { galaxyDiscBasis } from './v2/galaxy-motion';
 import type { Camera } from '../state/url-state';
 import {
   bearingOf,
+  crossGalaxyCameFromOffset,
   galaxyFraming,
   nearestAnchors,
   planZoomOut,
@@ -240,6 +242,15 @@ describe('galaxyFraming', () => {
     expect(rebuild.y).toBeCloseTo(camera.y, 3);
     expect(rebuild.z).toBeCloseTo(camera.z, 3);
   });
+
+  it('aligns forward along -discNormal when given a custom galaxy disc normal', () => {
+    const normal = galaxyDiscBasis({ tiltRad: 0.72, yawRad: 1.4, rollRad: -0.35 }).normal;
+    const framing = galaxyFraming({ x: 0, y: 0, z: 0 }, RADIUS, normal);
+    const basis = cameraBasis(framing.yaw, framing.pitch);
+    expect(basis.forward.x).toBeCloseTo(-normal.x, 6);
+    expect(basis.forward.y).toBeCloseTo(-normal.y, 6);
+    expect(basis.forward.z).toBeCloseTo(-normal.z, 6);
+  });
 });
 
 describe('a sector opens on the same frame it zooms out to', () => {
@@ -265,5 +276,27 @@ describe('a sector opens on the same frame it zooms out to', () => {
       expect(fromSector.pitch, sectorText).toBeCloseTo(fromGalaxy.pitch, 12);
       expect(fromSector.distanceM, sectorText).toBeCloseTo(fromGalaxy.distanceM, 6);
     }
+  });
+
+  it('computes cross-galaxy came-from offset and bearing relative to arrival galaxy & node', () => {
+    const milkyWayRoot = { x: 0, y: 0, z: 0 };
+    const andromedaRoot = { x: 0, y: 0, z: -2.4e22 };
+    const res = crossGalaxyCameFromOffset(milkyWayRoot, andromedaRoot);
+    expect(res).not.toBeNull();
+    expect(res!.distanceM).toBeCloseTo(2.4e22, -16);
+    // From Andromeda looking toward +z (Milky Way) with camera at yaw=pi (looking toward +z), bearing is 0
+    const camLookingBack: Camera = {
+      x: 0,
+      y: 0,
+      z: 0,
+      yaw: Math.PI,
+      pitch: 0,
+      target: { x: 0, y: 0, z: 0 },
+    };
+    expect(bearingOf(camLookingBack, res!.offset).bearingRad).toBeCloseTo(0, 6);
+
+    // Accounts for occupied node offset inside arrival galaxy
+    const nodeRes = crossGalaxyCameFromOffset(milkyWayRoot, andromedaRoot, { x: 1e20, y: 0, z: 0 });
+    expect(nodeRes!.offset.x).toBeCloseTo(-1e20, -14);
   });
 });

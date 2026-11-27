@@ -55,6 +55,8 @@ import {
   galaxyRecipe,
   isV2Address,
   objectPositionV2,
+  resolveNebulaPoi,
+  v2KindOf,
   v2ObjectOf,
 } from './v2';
 
@@ -108,32 +110,48 @@ export function rootPosition(seed: string, address: Address): { x: number; y: nu
     if (!base) return null;
     if (address.levels.length <= V2_OBJECT_DEPTH) return base;
     const nodeAddr = ancestorAddress(address, V2_NODE_DEPTH);
-    if (formatAddress(nodeAddr) === V2_SOL_ADDRESS_STR) return base;
-
-    const recipe = galaxyRecipe(seed, obj);
-    const authoredNode = ACTIVE_WORLD_CACHE.nodeByAddr(nodeAddr);
-    if (authoredNode) {
-      const offset = resolveEntityNodeOffsetM(authoredNode, recipe.orientation);
-      return { x: base.x + offset.x, y: base.y + offset.y, z: base.z + offset.z };
+    let nodePos: { x: number; y: number; z: number } | null = null;
+    if (formatAddress(nodeAddr) === V2_SOL_ADDRESS_STR) {
+      nodePos = base;
+    } else {
+      const recipe = galaxyRecipe(seed, obj);
+      const authoredNode = ACTIVE_WORLD_CACHE.nodeByAddr(nodeAddr);
+      if (authoredNode) {
+        const offset = resolveEntityNodeOffsetM(authoredNode, recipe.orientation);
+        nodePos = { x: base.x + offset.x, y: base.y + offset.y, z: base.z + offset.z };
+      } else {
+        const catalogNode = DEFAULT_CATALOG_REGISTRY.nodeByAddress(nodeAddr);
+        if (catalogNode) {
+          nodePos = {
+            x: base.x + catalogNode.offsetM.x,
+            y: base.y + catalogNode.offsetM.y,
+            z: base.z + catalogNode.offsetM.z,
+          };
+        } else {
+          const rng = createRng(fnv1a32(`${seed}|${formatAddress(nodeAddr)}|node-pos|v2`));
+          const r = recipe.radiusM * (0.05 + 0.8 * Math.sqrt(rng.next()));
+          const theta = rng.range(0, Math.PI * 2);
+          const z = rng.range(-0.06, 0.06) * recipe.radiusM;
+          nodePos = {
+            x: base.x + r * Math.cos(theta),
+            y: base.y + z,
+            z: base.z + r * Math.sin(theta),
+          };
+        }
+      }
     }
-    const catalogNode = DEFAULT_CATALOG_REGISTRY.nodeByAddress(nodeAddr);
-    if (catalogNode) {
-      return {
-        x: base.x + catalogNode.offsetM.x,
-        y: base.y + catalogNode.offsetM.y,
-        z: base.z + catalogNode.offsetM.z,
-      };
-    }
 
-    const rng = createRng(fnv1a32(`${seed}|${formatAddress(nodeAddr)}|node-pos|v2`));
-    const r = recipe.radiusM * (0.05 + 0.8 * Math.sqrt(rng.next()));
-    const theta = rng.range(0, Math.PI * 2);
-    const z = rng.range(-0.06, 0.06) * recipe.radiusM;
-    return {
-      x: base.x + r * Math.cos(theta),
-      y: base.y + z,
-      z: base.z + r * Math.sin(theta),
-    };
+    if (v2KindOf(address) === 'body') {
+      const poi = resolveNebulaPoi(seed, address);
+      if (poi) {
+        return {
+          x: nodePos.x + poi.offsetM.x,
+          y: nodePos.y + poi.offsetM.y,
+          z: nodePos.z + poi.offsetM.z,
+        };
+      }
+    }
+    return nodePos;
   }
   const galaxy = galaxyPosition(seed, galaxyAddressOf(address));
   if (!galaxy) return null;

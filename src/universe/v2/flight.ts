@@ -116,7 +116,7 @@ export function computeApproachStepAdvanceM(
   const brakeZoneM = endDistM * 25;
   const outerZoneM = Math.max(brakeZoneM, outerApproachM);
   if (prevRemToOrbitM <= brakeZoneM) {
-    return Math.max(endDistM * 0.25 * dt, prevRemToOrbitM * Math.min(0.65, 2.0 * dt));
+    return Math.max(endDistM * 1.2 * dt, prevRemToOrbitM * Math.min(0.65, 4.5 * dt));
   }
   if (prevRemToOrbitM <= outerZoneM) {
     return prevRemToOrbitM * Math.min(0.55, 3.0 * dt);
@@ -192,27 +192,35 @@ export function stepFlight(
   const scale = Math.max(0, simTimeScale);
   const speed = flight.drive.speedMPerS ?? flight.totalDistanceM;
   const deltaM = speed * dtRealS * scale;
-  const nextTraveled = Math.min(flight.totalDistanceM, flight.traveledM + deltaM);
-  const progress = nextTraveled / flight.totalDistanceM;
-  const arrived = nextTraveled >= flight.totalDistanceM;
+  const nextRemaining = Math.max(0, flight.remainingM - deltaM);
+  const nextTraveled = Math.max(0, flight.totalDistanceM - nextRemaining);
+  const progress = flight.totalDistanceM > 0 ? nextTraveled / flight.totalDistanceM : 1;
+  const arrived = nextRemaining <= 0;
 
   const dx = flight.targetRootPos.x - flight.startRootPos.x;
   const dy = flight.targetRootPos.y - flight.startRootPos.y;
   const dz = flight.targetRootPos.z - flight.startRootPos.z;
+  const remainingFraction = flight.totalDistanceM > 0 ? nextRemaining / flight.totalDistanceM : 0;
 
   const currentRootPos: RootPosition = arrived
     ? { ...flight.targetRootPos }
-    : {
-        x: flight.startRootPos.x + dx * progress,
-        y: flight.startRootPos.y + dy * progress,
-        z: flight.startRootPos.z + dz * progress,
-      };
+    : nextRemaining < flight.totalDistanceM * 0.5
+      ? {
+          x: flight.targetRootPos.x - dx * remainingFraction,
+          y: flight.targetRootPos.y - dy * remainingFraction,
+          z: flight.targetRootPos.z - dz * remainingFraction,
+        }
+      : {
+          x: flight.startRootPos.x + dx * progress,
+          y: flight.startRootPos.y + dy * progress,
+          z: flight.startRootPos.z + dz * progress,
+        };
 
   return {
     ...flight,
     currentRootPos,
     traveledM: nextTraveled,
-    remainingM: Math.max(0, flight.totalDistanceM - nextTraveled),
+    remainingM: nextRemaining,
     progress,
     elapsedSimS: flight.elapsedSimS + dtRealS * scale,
     arrived,

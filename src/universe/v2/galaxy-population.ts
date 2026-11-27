@@ -262,7 +262,7 @@ function sampleMorphologyPoint(
   if (recipe.morphology === 'lenticular' || recipe.armCount < 2 || rng.chance(0.24)) {
     // Smooth inter-arm exponential disc population (recedes softly inward instead of piling at r = 1.0)
     const rawInter = -0.25 * Math.log(1 - rng.next() * 0.985);
-    const rNorm = Math.max(0.04, rawInter > 0.96 ? 0.12 + 0.80 * rng.next() : rawInter);
+    const rNorm = rawInter > 0.92 ? 0.12 + 0.80 * rng.next() : 0.03 + rawInter;
     const r = rNorm * R;
     const az = rng.range(0, Math.PI * 2);
     return {
@@ -293,7 +293,7 @@ function sampleMorphologyPoint(
   }
   const maxArmR = isMinorArm ? 1.18 : 1.38;
   const rawArm = -0.33 * Math.log(1 - rng.next() * 0.988);
-  const rNorm = Math.max(0.04, rawArm > maxArmR ? 0.18 + 0.82 * maxArmR * rng.next() : rawArm);
+  const rNorm = rawArm > maxArmR - 0.04 ? 0.18 + (maxArmR - 0.22) * rng.next() : 0.04 + rawArm;
   const r = rNorm * R;
   const armOffset = (armIdx * Math.PI * 2) / recipe.armCount;
   const wave = 0.12 * Math.sin(rNorm * 10.5 + armIdx * 2.1);

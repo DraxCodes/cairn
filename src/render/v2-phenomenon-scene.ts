@@ -8,6 +8,7 @@ import { orbitTo } from '../input/orbit-controls';
 import { fnv1a32 } from '../lib/hash';
 import type { Camera } from '../state/url-state';
 import { resolveSystem } from '../universe/authored';
+import { LY_M } from '../universe/disc';
 import {
   V2_OBJECT_DEPTH,
   blackHoleRecipe,
@@ -518,14 +519,91 @@ export function isPhenomenonInFrustum(
   return true;
 }
 
+const COMPACT_NEBULA_SUBKINDS = new Set<number>([
+  NEBULA_MORPHOLOGY_CODE.planetary,
+  NEBULA_MORPHOLOGY_CODE['cats-eye'],
+  NEBULA_MORPHOLOGY_CODE.bipolar,
+  NEBULA_MORPHOLOGY_CODE.crab,
+]);
+
+/**
+ * Maximum world distance at which a phenomenon is resolved as a volumetric 3D pass.
+ * Compact planetary/SN remnants remain sub-resolution beyond ~480 ly; diffuse/filamentary
+ * nebulae resolve within local arm range (<= 2200 ly).
+ */
+export function phenomenonMaxVisibleDistM(
+  desc: Pick<V2PhenomenonDescriptor, 'kind' | 'subkindCode' | 'radiusM'>,
+): number {
+  if (
+    desc.kind === 'supernova' ||
+    (desc.kind === 'nebula' && COMPACT_NEBULA_SUBKINDS.has(desc.subkindCode))
+  ) {
+    return Math.min(desc.radiusM * 85, 480 * LY_M);
+  }
+  if (desc.kind === 'nebula') {
+    return Math.min(desc.radiusM * 110, 2_200 * LY_M);
+  }
+  return Math.min(desc.radiusM * 500, 3_500 * LY_M);
+}
+
+/**
+ * Estimate fraction of the viewport covered by a phenomenon's bounding sphere.
+ */
+export function phenomenonScreenAreaFrac(
+  dist: number,
+  boundRadiusM: number,
+  tanHalfFovY: number,
+  aspect: number,
+): number {
+  if (dist <= boundRadiusM) return 1;
+  const halfAng = boundRadiusM / Math.max(dist * tanHalfFovY, boundRadiusM);
+  return Math.min(1, (halfAng * halfAng) / Math.max(1, aspect));
+}
+
+/**
+ * Bound cumulative overlapping screen-space raymarch area for non-immersed phenomena so dense
+ * galactic views keep fragment overdraw flat. Items must be sorted closest-first.
+ */
+export function applyPhenomenonAreaBudget<
+  T extends { readonly dist: number; opacity: number; readonly alwaysVisible?: boolean; readonly areaFrac?: number },
+>(sortedVisible: T[], maxScreenArea: number): T[] {
+  if (maxScreenArea <= 0) return sortedVisible;
+  let accumArea = 0;
+  let cutIndex = sortedVisible.length;
+  for (let i = 0; i < sortedVisible.length; i += 1) {
+    const entry = sortedVisible[i]!;
+    const area = Math.max(0, entry.areaFrac ?? 0);
+    if (entry.alwaysVisible) {
+      accumArea += area;
+      continue;
+    }
+    if (accumArea + area > maxScreenArea && accumArea > 0) {
+      const remaining = Math.max(0, maxScreenArea - accumArea);
+      const frac = Math.min(1, remaining / Math.max(area, 1e-4));
+      if (frac > 0.08) {
+        entry.opacity *= frac;
+        cutIndex = i + 1;
+      } else {
+        cutIndex = i;
+      }
+      break;
+    }
+    accumArea += area;
+  }
+  if (cutIndex < sortedVisible.length) {
+    sortedVisible.length = cutIndex;
+  }
+  return sortedVisible;
+}
+
 /**
  * Select the closest `maxSlots` phenomena (preserving `alwaysVisible` flight targets first) and
  * apply a smooth horizon fade approaching the distance of the first excluded phenomenon so scrolling
  * across the slot budget never pops objects into existence at full brightness.
  */
 export function selectBudgetedPhenomena<
-  T extends { readonly dist: number; opacity: number; readonly alwaysVisible?: boolean },
->(visible: T[], maxSlots: number, fadeRatio: number = 0.65): T[] {
+  T extends { readonly dist: number; opacity: number; readonly alwaysVisible?: boolean; readonly areaFrac?: number },
+>(visible: T[], maxSlots: number, fadeRatio: number = 0.65, maxScreenArea?: number): T[] {
   if (maxSlots <= 0) {
     visible.length = 0;
     return visible;
@@ -536,18 +614,21 @@ export function selectBudgetedPhenomena<
     }
     return a.dist - b.dist;
   });
-  if (visible.length <= maxSlots) return visible;
-
-  const budgetCutoffDist = visible[maxSlots]!.dist;
-  const fadeStart = budgetCutoffDist * fadeRatio;
-  const denom = Math.max(1, budgetCutoffDist - fadeStart);
-  for (let i = 0; i < maxSlots; i += 1) {
-    const entry = visible[i]!;
-    if (!entry.alwaysVisible && entry.dist > fadeStart) {
-      const u = Math.max(0, Math.min(1, (budgetCutoffDist - entry.dist) / denom));
-      entry.opacity *= u * u * (3 - 2 * u);
+  if (visible.length > maxSlots) {
+    const budgetCutoffDist = visible[maxSlots]!.dist;
+    const fadeStart = budgetCutoffDist * fadeRatio;
+    const denom = Math.max(1, budgetCutoffDist - fadeStart);
+    for (let i = 0; i < maxSlots; i += 1) {
+      const entry = visible[i]!;
+      if (!entry.alwaysVisible && entry.dist > fadeStart) {
+        const u = Math.max(0, Math.min(1, (budgetCutoffDist - entry.dist) / denom));
+        entry.opacity *= u * u * (3 - 2 * u);
+      }
     }
+    visible.length = maxSlots;
   }
-  visible.length = maxSlots;
+  if (maxScreenArea !== undefined) {
+    applyPhenomenonAreaBudget(visible, maxScreenArea);
+  }
   return visible;
 }

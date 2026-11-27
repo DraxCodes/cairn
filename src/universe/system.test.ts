@@ -83,6 +83,25 @@ describe('system generation', () => {
       expect(planet.semiMajorAxisM).toBeLessThanOrEqual(outermost.semiMajorAxisM);
     }
   });
+
+  it('gives v2 procedural systems unique readable body names while staying deterministic', () => {
+    const v2Addr = parseAddressOrThrow('v2/1.-3.2.0.3.45508');
+    const a = generateSystem('ugb-0', v2Addr);
+    const b = generateSystem('ugb-0', v2Addr);
+    expect(a).toEqual(b);
+
+    const names = [
+      ...a.planets.map((p) => p.name),
+      ...(a.dwarfPlanets ?? []).map((d) => d.name),
+      ...a.planets.flatMap((p) => p.moons.map((m) => m.name)),
+      ...(a.comets ?? []).map((c) => c.name),
+    ];
+    expect(new Set(names).size).toBe(names.length);
+    for (const p of a.planets) expect(p.name.length).toBeGreaterThan(1);
+    for (const d of a.dwarfPlanets ?? []) expect(d.name).not.toContain('-dwarf');
+    for (const m of a.planets.flatMap((p) => p.moons)) expect(m.name).not.toMatch(/^[a-z]-\d+$/);
+    for (const c of a.comets ?? []) expect(c.name).not.toBe('C/1');
+  });
 });
 
 describe('orbits', () => {

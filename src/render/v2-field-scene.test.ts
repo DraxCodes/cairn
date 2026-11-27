@@ -16,8 +16,10 @@ import { cameraBasis } from './camera';
 import {
   BODY_INSTANCE_FLOATS,
   V2_BODY_MAX_INSTANCES,
+  pickV2FieldHit,
   selectV2SkyObjects,
   writeV2BodyFrame,
+  type V2FieldHit,
 } from './v2-field-scene';
 
 /** Scan well away from the origin until an intergalactic object of `kind` is found. */
@@ -319,5 +321,126 @@ describe('v2-field-scene', () => {
     expect(outB.subarray(0, frameB.count * BODY_INSTANCE_FLOATS)).toEqual(
       outA.subarray(0, frameA.count * BODY_INSTANCE_FLOATS),
     );
+  });
+
+  it('matches salt between distant sky instance and arrived home body, encodes is_home sign, and ramps brightness to 1.05 at 2.6 R', () => {
+    const targetAddr = findIntergalacticAddressOfKind('ugb-0', 'galaxy');
+    const recipe = galaxyRecipe('ugb-0', targetAddr);
+    const targetPos = objectPositionV2('ugb-0', targetAddr)!;
+    const dist = 2.6 * recipe.radiusM;
+
+    // 1. Approached as a distant sky instance from another origin
+    const skyObj: SpatialObject = {
+      address: targetAddr,
+      kind: 'galaxy',
+      position: { x: 0, y: 0, z: -dist },
+      radiusM: recipe.radiusM,
+      isSuperCellHero: false,
+    };
+    const outSky = new Float32Array(V2_BODY_MAX_INSTANCES * BODY_INSTANCE_FLOATS);
+    const skyFrame = writeV2BodyFrame(
+      outSky,
+      'ugb-0',
+      V2_HOME_GALAXY_ADDRESS,
+      null,
+      null,
+      0,
+      { local: [skyObj], deep: [] },
+      orbitTo(0, 0, 0),
+      { x: 0, y: 0, z: 0 },
+      1,
+      1920,
+      1080,
+    );
+    expect(skyFrame.count).toBe(1);
+    const skySalt = outSky[19]!;
+    const skyBrightness = outSky[18]!;
+    const skyRadiusSigned = outSky[27]!;
+    expect(skyRadiusSigned).toBeGreaterThan(0);
+    expect(skyBrightness).toBeCloseTo(1.05, 2);
+
+    // 2. Arrived as Instance 0 (`is_home` negative radiusUnits, identical salt)
+    const outHome = new Float32Array(V2_BODY_MAX_INSTANCES * BODY_INSTANCE_FLOATS);
+    const centre = galaxyCentreOffsetV2(recipe);
+    const homeFrame = writeV2BodyFrame(
+      outHome,
+      'ugb-0',
+      targetAddr,
+      recipe,
+      centre,
+      1.05,
+      { local: [], deep: [] },
+      orbitTo(0, 0, dist, centre),
+      targetPos,
+      1,
+      1920,
+      1080,
+    );
+    expect(homeFrame.count).toBe(1);
+    expect(outHome[19]).toBeCloseTo(skySalt, 5);
+    expect(outHome[27]!).toBeLessThan(0);
+
+    // 3. Deep-field galaxy lifts above sterile dim floor (>= 0.30)
+    const deepObj: SpatialObject = {
+      address: targetAddr,
+      kind: 'galaxy',
+      position: { x: 0, y: 0, z: -80 * MPC_M },
+      radiusM: recipe.radiusM,
+      isSuperCellHero: true,
+    };
+    const outDeep = new Float32Array(V2_BODY_MAX_INSTANCES * BODY_INSTANCE_FLOATS);
+    writeV2BodyFrame(
+      outDeep,
+      'ugb-0',
+      V2_HOME_GALAXY_ADDRESS,
+      null,
+      null,
+      0,
+      { local: [], deep: [deepObj] },
+      orbitTo(0, 0, 0),
+      { x: 0, y: 0, z: 0 },
+      1,
+      1920,
+      1080,
+    );
+    expect(outDeep[18]!).toBeGreaterThanOrEqual(0.3);
+  });
+
+  it('uses an oriented 2D ellipse for hit testing so tilted blank sky is rejected', () => {
+    const tiltedHit: V2FieldHit = {
+      address: V2_HOME_GALAXY_ADDRESS,
+      kind: 'galaxy',
+      name: 'Milky Way',
+      subtitle: 'barred-spiral galaxy · 50 kpc',
+      distanceM: 1e21,
+      screenX: 960,
+      screenY: 540,
+      radiusPx: 200,
+      majorAxisPx: 200,
+      minorAxisPx: 50,
+      axisCos: 1,
+      axisSin: 0,
+    };
+    const compactSatellite: V2FieldHit = {
+      address: v2ObjectAddress(0, 0, 0, 1005),
+      kind: 'galaxy',
+      name: 'M32',
+      subtitle: 'elliptical galaxy · 0.8 Mpc',
+      distanceM: 2e22,
+      screenX: 1040,
+      screenY: 540,
+      radiusPx: 18,
+      majorAxisPx: 18,
+      minorAxisPx: 18,
+      axisCos: 1,
+      axisSin: 0,
+    };
+
+    // Inside visible major axis hits Milky Way
+    expect(pickV2FieldHit([tiltedHit], 960 + 150, 540)?.name).toBe('Milky Way');
+    // Blank sky above the minor axis (y - 100 is inside circle radius 200, outside minorAxis 50) rejects
+    expect(pickV2FieldHit([tiltedHit], 960, 540 - 100)).toBeNull();
+    // Compact satellite inside overlapping halo wins
+    expect(pickV2FieldHit([tiltedHit, compactSatellite], 1040, 540)?.name).toBe('M32');
   });
 });

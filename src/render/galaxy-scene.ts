@@ -37,6 +37,7 @@ import {
   type Galaxy,
   type GalaxyTier,
 } from '../universe/galaxy';
+import { LY_M } from '../universe/disc';
 
 /**
  * The furthest the wheel may retreat for a galaxy of radius `radius`, metres.
@@ -180,8 +181,8 @@ export function galaxyGain(resolve: number): number {
  * handoff (issue 04 D4), so it fades out as it converges and the orrery's star is the point that
  * survives. The window is in pixels, not distance, so it tracks the frame rather than the camera.
  */
-export const LOCAL_CONVERGENCE_MIN_PX = 1.5;
-export const LOCAL_CONVERGENCE_FULL_PX = 8;
+export const LOCAL_CONVERGENCE_MIN_PX = 36;
+export const LOCAL_CONVERGENCE_FULL_PX = 180;
 
 /**
  * A clear gap in the disc population around the home star, in pixels at 1080p, measured *out
@@ -386,6 +387,7 @@ export function galaxyLegibility(
   galaxy: Galaxy,
   camera: Camera,
   viewportHeightPx: number,
+  discNormal: Vec3 = GALACTIC_PLANE_NORMAL,
 ): GalaxyLegibility {
   const basis = cameraBasis(camera.yaw, camera.pitch);
   const focalPx = viewportHeightPx / (2 * Math.tan(FOV_Y_RAD / 2));
@@ -394,9 +396,9 @@ export function galaxyLegibility(
   // against the disc's own axis: after the galactic plane is inclined, world `+y` is no longer
   // the disc's normal and `forward.y` would score an identical view differently.
   const facing = Math.abs(
-    basis.forward.x * GALACTIC_PLANE_NORMAL.x +
-      basis.forward.y * GALACTIC_PLANE_NORMAL.y +
-      basis.forward.z * GALACTIC_PLANE_NORMAL.z,
+    basis.forward.x * discNormal.x +
+      basis.forward.y * discNormal.y +
+      basis.forward.z * discNormal.z,
   );
   const inclination = smoothstep(0.1, 0.3, facing);
 
@@ -648,6 +650,33 @@ export function writeGalaxyFrame(
   const extraStart = 1 + layout.local + layout.disc;
   packRange(extraStart, starLen, 1, discBootLift * v2MacroDamp, true);
 
+  // Smoothly hand off the v2 home star from `fs_star` (which fades out over 22..50 ly)
+  // to the galaxy impostor pass across 20..45 ly so zooming past 50 ly never pops it out.
+  const homeStar = stars[0];
+  if (isV2 && homeStar?.home && cameraToHomeM >= 20 * LY_M && write < maxInstances) {
+    const hx = (homeStar.x - camX) * invScaleM;
+    const hy = (homeStar.y - camY) * invScaleM;
+    const hz = (homeStar.z - camZ) * invScaleM;
+    const hDist = Math.sqrt(hx * hx + hy * hy + hz * hz);
+    let hSize = (homeStar.size - 0.55) / 1.1;
+    if (hSize < 0) hSize = 0;
+    else if (hSize > 1) hSize = 1;
+    const hFootprintPx = (minPx + spanPx * hSize) * heightScale * v2SizeScale;
+    const hRadius = Math.max(1e-12, hFootprintPx * hDist * invFocalPx);
+    const homeReveal = smoothstep(20 * LY_M, 45 * LY_M, cameraToHomeM);
+    const amp = Math.min(1, Math.max(0, homeStar.brightness)) * discBootLift * v2MacroDamp;
+    const base = write * GALAXY_INSTANCE_FLOATS;
+    out[base + 0] = hx;
+    out[base + 1] = hy;
+    out[base + 2] = hz;
+    out[base + 3] = hRadius;
+    out[base + 4] = homeStar.color[0] * amp;
+    out[base + 5] = homeStar.color[1] * amp;
+    out[base + 6] = homeStar.color[2] * amp;
+    out[base + 7] = homeReveal;
+    write += 1;
+  }
+
   return {
     instances: out,
     count: write,
@@ -879,6 +908,19 @@ export function f32Ulp(value: number): number {
   const magnitude = Math.abs(value);
   if (!(magnitude > 0) || !Number.isFinite(magnitude)) return 0;
   return 2 ** (Math.floor(Math.log2(magnitude)) - 23);
+}
+
+export function galaxyTransitionWeights(
+  distNorm: number,
+  axialNorm: number,
+  isElliptical: boolean,
+): { readonly homeBodyOpacity: number; readonly bandIntensity: number } {
+  const radialIn = 1 - smoothstep(0.82, 1.48, distNorm);
+  const heightIn = 1 - smoothstep(0.14, 0.42, axialNorm);
+  const interior = radialIn * heightIn;
+  const homeBodyOpacity = 1.05 * (1 - smoothstep(0.28, 0.94, interior));
+  const bandIntensity = smoothstep(0.0, 0.62, interior) * (isElliptical ? 0.4 : 1);
+  return { homeBodyOpacity, bandIntensity };
 }
 
 function smoothstep(edge0: number, edge1: number, value: number): number {

@@ -446,9 +446,23 @@ export function nebulaRecipe(seed: string, address: Address): NebulaRecipe {
   const rng = createRng(fnv1a32(`${seed}|${formatAddress(address)}|nebula-recipe|v2`));
   const morphology = rng.pick(NEBULA_MORPHOLOGIES);
   const [innerColor, midColor, outerColor] = rng.pick(NEBULA_PALETTES);
+  // Astrophysical scale hierarchy: compact planetary/SN shells stay small (~0.6-3.5 ly)
+  // so they stay sub-resolution at galaxy scale, while diffuse/filament clouds span 12-42 ly.
+  const radiusLy =
+    morphology === 'planetary' ||
+    morphology === 'cats-eye' ||
+    morphology === 'bipolar' ||
+    morphology === 'crab'
+      ? rng.range(0.6, 3.5)
+      : morphology === 'pillars' ||
+          morphology === 'horsehead' ||
+          morphology === 'hand-of-god' ||
+          morphology === 'rosette'
+        ? rng.range(4, 18)
+        : rng.range(12, 42);
   const base: NebulaRecipe = {
     morphology,
-    radiusM: rng.range(2, 45) * LY_M,
+    radiusM: radiusLy * LY_M,
     cavityRadius: rng.range(0.12, 0.45),
     noiseScale: rng.range(1.6, 3.4),
     warpStrength: rng.range(0.4, 1.15),
@@ -531,7 +545,7 @@ export function supernovaRecipe(seed: string, address: Address): SupernovaRecipe
   const rng = createRng(fnv1a32(`${seed}|${formatAddress(address)}|sn-recipe|v2`));
   const base: SupernovaRecipe = {
     phase: rng.range(0.1, 0.92),
-    radiusM: rng.range(0.8, 14) * LY_M,
+    radiusM: rng.range(0.6, 6.0) * LY_M,
     coreColor: SUPERNOVA_CORE_COLOR,
     shellColor: rng.pick(SUPERNOVA_SHELL_PALETTES),
   };

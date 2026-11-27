@@ -235,13 +235,33 @@ export interface GalaxyFraming {
  * The position is left to `orbitTo(framing.yaw, framing.pitch, framing.distanceM)`, so the eye
  * stays on the ray its angles describe and the next drag does not snap (the orbit invariant).
  */
-export function galaxyFraming(centre: Vec3, radiusM: number): GalaxyFraming {
+export function crossGalaxyCameFromOffset(
+  fromRoot: Vec3,
+  currentObjectRoot: Vec3,
+  nodeOffset: Vec3 = { x: 0, y: 0, z: 0 },
+): { readonly offset: Vec3; readonly distanceM: number } | null {
+  const offset = {
+    x: fromRoot.x - (currentObjectRoot.x + nodeOffset.x),
+    y: fromRoot.y - (currentObjectRoot.y + nodeOffset.y),
+    z: fromRoot.z - (currentObjectRoot.z + nodeOffset.z),
+  };
+  const distanceM = Math.hypot(offset.x, offset.y, offset.z);
+  if (!Number.isFinite(distanceM) || distanceM <= 0) return null;
+  return { offset, distanceM };
+}
+
+export function galaxyFraming(
+  centre: Vec3,
+  radiusM: number,
+  discNormal: Vec3 = GALACTIC_PLANE_NORMAL,
+): GalaxyFraming {
   // Forward is the direction the camera looks: from the eye, on the +normal side, back at the
   // origin. `cameraBasis` inverts to yaw = atan2(−forward.x, −forward.z), pitch = asin(forward.y).
+  const len = Math.hypot(discNormal.x, discNormal.y, discNormal.z) || 1;
   const forward = {
-    x: -GALACTIC_PLANE_NORMAL.x,
-    y: -GALACTIC_PLANE_NORMAL.y,
-    z: -GALACTIC_PLANE_NORMAL.z,
+    x: -discNormal.x / len,
+    y: -discNormal.y / len,
+    z: -discNormal.z / len,
   };
   return {
     yaw: Math.atan2(-forward.x, -forward.z),

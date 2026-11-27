@@ -33,7 +33,7 @@ import {
   GALAXY_MAX_DISTANCE_M,
   galaxyMaxDistanceM,
 } from './render/galaxy-scene';
-import { notchFactor, SYSTEM_EXTENT_M } from './render/scale';
+import { galaxyFramingDistanceM, notchFactor, SYSTEM_EXTENT_M } from './render/scale';
 import { maskMethodFor, type MaskMethod } from './render/tier-mask';
 import { AU_M, describeSystem, type OrbitScaleMode, type StarSystem } from './universe/system';
 import { resolveSystem } from './universe/authored';
@@ -100,11 +100,18 @@ import { MPC_M, type RootPosition } from './universe/layout';
 import {
   deduplicateStaticNebulae,
   defaultPhenomenonCamera,
+  phenomenonMaxVisibleDistM,
   resolveV2Phenomenon,
   type V2PhenomenonDescriptor,
 } from './render/v2-phenomenon-scene';
 import { placement } from './universe/placement';
-import { galaxyFraming, nearestAnchors, planZoomOut } from './universe/navigation';
+import { pickV2FieldHit } from './render/v2-field-scene';
+import {
+  crossGalaxyCameFromOffset,
+  galaxyFraming,
+  nearestAnchors,
+  planZoomOut,
+} from './universe/navigation';
 import { planTravel, rootPosition, type TravelPlan } from './universe/travel';
 import {
   DEFAULT_CAMERA,
@@ -139,6 +146,8 @@ let bootGeneration = 0;
 let currentEntryAddress = '';
 /** The HUD's notice sink, set by `init`, so module-level travel can report without the HUD. */
 let notice: (text: string) => void = () => {};
+/** Clears any active flight progress banner when cancelling flight from module scope. */
+let clearFlightHud: () => void = () => {};
 /** The compass rows this boot is showing, so the debug surface can report them. */
 let currentCompass: readonly CompassEntry[] = [];
 /** Staged tier mask handoff from `commitTravel()` into the next `init()` rebuild. */
@@ -192,12 +201,15 @@ let lastNonZeroTimeScale = 1;
 let syncTimeScaleHud: (() => void) | null = null;
 let orbitScaleMode: OrbitScaleMode = 'orrery';
 let focusBodyHook: ((bodyId: string | null) => void) | null = null;
+let clearSystemFocusHook: (() => void) | null = null;
 let setOrbitScaleModeHook: ((mode: OrbitScaleMode) => void) | null = null;
 let simClockAccumS = 0;
 let lastSimClockWallMs = performance.now();
 let simClockInitialized = false;
 let preserveSimClockOnStart = false;
 let frozenRebaseSpin = false;
+let rebasingFlight = false;
+let pendingStarFadeInS = 0;
 
 function formatTimeScaleLabel(scale: number): string {
   const found = TIME_SCALE_OPTIONS.find((opt) => opt.scale === scale);
@@ -296,9 +308,9 @@ function getVisualSpinTimeS(live: boolean): number {
   const now = performance.now();
   const dt = Math.min(0.25, Math.max(0, (now - lastSpinWallMs) / 1000));
   lastSpinWallMs = now;
-  if (!live || timeScale <= 0) return spinAccumS;
+  if (!live || timeScale <= 0 || activeFlight !== null) return spinAccumS;
   // Logarithmically damp cosmetic galactic visual spin when time-warping solar orbits.
-  const effRate = timeScale <= 1 ? timeScale : 1 + Math.log10(timeScale) * 1.25;
+  const effRate = timeScale <= 1 ? timeScale : Math.min(3.5, 1 + Math.log10(timeScale) * 0.65);
   spinAccumS = wrapSpinTimeS(spinAccumS + dt * effRate);
   return spinAccumS;
 }
@@ -328,6 +340,7 @@ function cancelActiveFlightLoop(keepFx: boolean = false, keepApproachSystem: boo
     cancelAnimationFrame(activeFlight.rafId);
     activeFlight = null;
   }
+  clearFlightHud();
   if (!keepApproachSystem) {
     renderer?.setApproachSystem?.(null);
   }
@@ -600,6 +613,7 @@ function commitTravel(
       elapsedS: null,
     };
   }
+  clearSystemFocusHook?.();
 
   const parsed = parseAddress(toText);
   if (!parsed.address) {
@@ -665,6 +679,7 @@ function commitTravel(
   // A different address is a different scene: the renderer is built from one address.
   preserveSimClockOnStart = false;
   frozenRebaseSpin = false;
+  rebasingFlight = false;
   void start();
 
   return {
@@ -704,11 +719,46 @@ function compassEntries(
   const v2Mode = isV2Address(address);
   const v2Obj = v2Mode ? v2ObjectOf(address) : null;
 
+  const appendCameFrom = (
+    targetEntries: CompassEntry[],
+    fromAddr: Address,
+    offset: { x: number; y: number; z: number },
+    distanceM: number,
+  ): void => {
+    if (!(distanceM > 0)) return;
+    const existing = targetEntries.find((entry) => sameAddress(entry.address, fromAddr));
+    if (existing) {
+      targetEntries[targetEntries.indexOf(existing)] = {
+        ...existing,
+        note: existing.note === null ? 'came from' : `${existing.note} · came from`,
+      };
+      return;
+    }
+    let fromLabel = formatAddress(fromAddr);
+    if (v2Mode) {
+      const fromKind = v2KindOf(fromAddr);
+      if (fromKind === 'body') {
+        fromLabel = resolveNebulaPoi(state.seed, fromAddr)?.name ?? fromLabel;
+      } else if (fromKind === 'node') {
+        fromLabel = v2NodeName(state.seed, fromAddr, classifyNode(state.seed, fromAddr));
+      } else if (fromKind === 'intergalactic') {
+        fromLabel = v2ObjectName(state.seed, fromAddr, classifyIntergalactic(state.seed, fromAddr));
+      }
+    }
+    targetEntries.push({
+      address: fromAddr,
+      label: fromLabel,
+      distanceM,
+      offset,
+      note: 'came from',
+    });
+  };
+
   if (v2Mode && !galaxy && v2Obj) {
-    // Intergalactic anomaly in the void: offer the 3 nearest neighbouring galaxies.
+    // Intergalactic anomaly in the void: offer the 3 nearest neighbouring galaxies plus came-from.
     const pos = objectPositionV2(state.seed, v2Obj);
     if (!pos) return [];
-    return queryLocalField(state.seed, pos, 1)
+    const voidEntries: CompassEntry[] = queryLocalField(state.seed, pos, 1)
       .filter((o) => o.kind === 'galaxy' && !sameAddress(o.address, v2Obj))
       .map((o) => {
         const offset = {
@@ -726,6 +776,12 @@ function compassEntries(
       })
       .sort((a, b) => a.distanceM - b.distanceM)
       .slice(0, 3);
+    if (from && !sameAddress(from, address)) {
+      const fromRoot = rootPosition(state.seed, from);
+      const cross = fromRoot ? crossGalaxyCameFromOffset(fromRoot, pos) : null;
+      if (cross) appendCameFrom(voidEntries, from, cross.offset, cross.distanceM);
+    }
+    return voidEntries;
   }
 
   if (!galaxy) return [];
@@ -919,54 +975,43 @@ function compassEntries(
     ? Boolean(from && v2Obj && v2ObjectOf(from) && sameAddress(v2ObjectOf(from)!, v2Obj))
     : Boolean(from && sameAddress(galaxyAddressOf(from), galaxyAddressOf(address)));
 
-  if (from && !sameAddress(from, address) && sameParentGalaxy) {
-    let position: { x: number; y: number; z: number } | null = null;
-    if (v2Mode) {
-      const match = galaxy.stars.find((s) => sameAddress(s.address, from));
-      if (match) {
-        position = { x: match.x, y: match.y, z: match.z };
-      } else if (v2KindOf(from) === 'body') {
-        const parent = v2NodeOf(from);
-        const poi = resolveNebulaPoi(state.seed, from);
-        const parentMatch = parent
-          ? galaxy.stars.find((s) => sameAddress(s.address, parent))
-          : undefined;
-        if (parentMatch && poi) {
-          position = {
-            x: parentMatch.x + poi.offsetM.x,
-            y: parentMatch.y + poi.offsetM.y,
-            z: parentMatch.z + poi.offsetM.z,
-          };
+  if (from && !sameAddress(from, address)) {
+    if (sameParentGalaxy) {
+      let position: { x: number; y: number; z: number } | null = null;
+      if (v2Mode) {
+        const match = galaxy.stars.find((s) => sameAddress(s.address, from));
+        if (match) {
+          position = { x: match.x, y: match.y, z: match.z };
+        } else if (v2KindOf(from) === 'body') {
+          const parent = v2NodeOf(from);
+          const poi = resolveNebulaPoi(state.seed, from);
+          const parentMatch = parent
+            ? galaxy.stars.find((s) => sameAddress(s.address, parent))
+            : undefined;
+          if (parentMatch && poi) {
+            position = {
+              x: parentMatch.x + poi.offsetM.x,
+              y: parentMatch.y + poi.offsetM.y,
+              z: parentMatch.z + poi.offsetM.z,
+            };
+          }
         }
+      } else {
+        position = placement(state.seed, from);
       }
-    } else {
-      position = placement(state.seed, from);
-    }
-    if (position) {
-      const offset = {
-        x: position.x - origin.x,
-        y: position.y - origin.y,
-        z: position.z - origin.z,
-      };
-      const distanceM = Math.hypot(offset.x, offset.y, offset.z);
-      if (distanceM > 0) {
-        const existing = entries.find((entry) => sameAddress(entry.address, from));
-        if (existing) {
-          entries[entries.indexOf(existing)] = {
-            ...existing,
-            note: existing.note === null ? 'came from' : `${existing.note} · came from`,
-          };
-        } else {
-          const fromPoi = v2Mode && v2KindOf(from) === 'body' ? resolveNebulaPoi(state.seed, from) : null;
-          entries.push({
-            address: from,
-            label: fromPoi ? fromPoi.name : formatAddress(from),
-            distanceM,
-            offset,
-            note: 'came from',
-          });
-        }
+      if (position) {
+        const offset = {
+          x: position.x - origin.x,
+          y: position.y - origin.y,
+          z: position.z - origin.z,
+        };
+        appendCameFrom(entries, from, offset, Math.hypot(offset.x, offset.y, offset.z));
       }
+    } else if (v2Mode && v2Obj) {
+      const curObjRoot = objectPositionV2(state.seed, v2Obj);
+      const fromRoot = rootPosition(state.seed, from);
+      const cross = curObjRoot && fromRoot ? crossGalaxyCameFromOffset(fromRoot, curObjRoot, origin) : null;
+      if (cross) appendCameFrom(entries, from, cross.offset, cross.distanceM);
     }
   }
 
@@ -994,6 +1039,7 @@ function compassEntries(
  */
 function commitZoomOut(depth: number): UniverseNavigationResult {
   if (!app) return { ok: false, reason: 'the app is not ready' };
+  clearSystemFocusHook?.();
 
   if (isV2Address(state.address)) {
     const v2Obj = v2ObjectOf(state.address);
@@ -1005,20 +1051,21 @@ function commitZoomOut(depth: number): UniverseNavigationResult {
     if (sameAddress(state.address, v2Obj)) {
       return { ok: false, reason: 'already at galaxy view' };
     }
-    const recipe = galaxyRecipe(state.seed, v2Obj);
-    const framing = galaxyFraming(galaxyCentreOffsetV2(recipe), recipe.radiusM);
     const next: UrlState = {
       ...state,
       address: v2Obj,
-      camera: orbitTo(framing.yaw, framing.pitch, framing.distanceM),
+      camera: v2GalaxyCamera(state.seed, v2Obj),
       cameraExplicit: true,
       focus: null,
     };
     writeUrl(next);
-    notice(`zoomed out to ${formatAddress(v2Obj)} · no time passed`);
+    const zoomedName = v2ObjectName(state.seed, v2Obj, classifyIntergalactic(state.seed, v2Obj));
+    notice(`zoomed out to ${zoomedName} · no time passed`);
     clearPendingMask();
     preserveSimClockOnStart = false;
     frozenRebaseSpin = false;
+    rebasingFlight = false;
+    pendingStarFadeInS = 0;
     void start();
     return { ok: true, reason: null };
   }
@@ -1073,6 +1120,22 @@ function describeDurationS(seconds: number): string {
  *
  * Only the frame's centre is needed for a non-star, so this never pays to generate a population.
  */
+/**
+ * Opening/zoom-out framing for a v2 galaxy: aligns face-on along the disc's rotated normal,
+ * and orbits non-home galaxy cores symmetrically while keeping Milky Way anchored on Sol.
+ */
+function v2GalaxyCamera(seed: string, v2Obj: Address): Camera {
+  const recipe = galaxyRecipe(seed, v2Obj);
+  const discNormal = galaxyDiscBasis(recipe.orientation).normal;
+  const centre = galaxyCentreOffsetV2(recipe);
+  const isHome = sameAddress(v2Obj, V2_HOME_GALAXY_ADDRESS);
+  const framing = galaxyFraming(centre, recipe.radiusM, discNormal);
+  const distM = isHome ? framing.distanceM : galaxyFramingDistanceM(0, recipe.radiusM);
+  return isHome
+    ? orbitTo(framing.yaw, framing.pitch, distM)
+    : orbitTo(framing.yaw, framing.pitch, distM, centre);
+}
+
 function openingCamera(
   seed: string,
   address: Address,
@@ -1095,9 +1158,7 @@ function openingCamera(
   if (isV2Address(address)) {
     const v2Obj = v2ObjectOf(address);
     if (!v2Obj) return null;
-    const recipe = galaxyRecipe(seed, v2Obj);
-    const framing = galaxyFraming(galaxyCentreOffsetV2(recipe), recipe.radiusM);
-    return orbitTo(framing.yaw, framing.pitch, framing.distanceM);
+    return v2GalaxyCamera(seed, v2Obj);
   }
   if (address.levels.length < GALAXY_DEPTH) return null;
   const frame = galaxyFrame(seed, galaxyAddressOf(address));
@@ -1201,6 +1262,8 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
       clearPendingMask();
       preserveSimClockOnStart = false;
       frozenRebaseSpin = false;
+      rebasingFlight = false;
+      pendingStarFadeInS = 0;
       writeUrl(next);
       notice(`flight stopped · rebased to ${stopName}`);
       void start();
@@ -1216,8 +1279,11 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
     let lastManualOrbitAt = 0;
 
     const engageTravel = (address: Address): void => {
+      if (disposed || attempt !== bootGeneration || rebasingFlight) return;
+      clearSystemFocusHook?.();
       preserveSimClockOnStart = false;
       frozenRebaseSpin = false;
+      rebasingFlight = false;
       if (!isV2Address(state.address) || !isV2Address(address)) {
         const legacyDrive =
           DEFAULT_DRIVE_REGISTRY.get(selectedDriveId) ??
@@ -1396,24 +1462,34 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
         y: renderOrigin.y + currentNodeOffset.y,
         z: renderOrigin.z + currentNodeOffset.z,
       };
+      const sameGalaxyLocalOffset = (
+        pos: { readonly x: number; readonly y: number; readonly z: number } | null,
+      ): { x: number; y: number; z: number } | null => {
+        if (pos && currentObj && targetObj && sameAddress(currentObj, targetObj)) {
+          return {
+            x: pos.x - currentNodeOffset.x,
+            y: pos.y - currentNodeOffset.y,
+            z: pos.z - currentNodeOffset.z,
+          };
+        }
+        return null;
+      };
+      const initialApproachOffset =
+        sameGalaxyLocalOffset(trackedStar ? { x: targetRoot.x - renderOrigin.x, y: targetRoot.y - renderOrigin.y, z: targetRoot.z - renderOrigin.z } : null) ?? {
+          x: targetRoot.x - flightOrigin.x,
+          y: targetRoot.y - flightOrigin.y,
+          z: targetRoot.z - flightOrigin.z,
+        };
       if (approachSys) {
         renderer?.setApproachSystem?.({
           system: approachSys,
-          offsetM: {
-            x: targetRoot.x - flightOrigin.x,
-            y: targetRoot.y - flightOrigin.y,
-            z: targetRoot.z - flightOrigin.z,
-          },
+          offsetM: initialApproachOffset,
         });
       }
       let forcedApproach: ApproachPhenomenon | null = targetDesc
         ? {
             desc: targetDesc,
-            offsetM: {
-              x: targetRoot.x - flightOrigin.x,
-              y: targetRoot.y - flightOrigin.y,
-              z: targetRoot.z - flightOrigin.z,
-            },
+            offsetM: initialApproachOffset,
             alwaysVisible: true,
           }
         : null;
@@ -1445,7 +1521,7 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
       const trackedNormal = trackedRecipe ? galaxyDiscBasis(trackedRecipe.orientation).normal : null;
 
       const tick = (now: number): void => {
-        if (!activeFlight) return;
+        if (disposed || attempt !== bootGeneration || !activeFlight) return;
         const currentDrive = activeFlight.state.drive;
         const dt = Math.min(0.1, Math.max(0, (now - activeFlight.lastAt) / 1000));
         activeFlight.lastAt = now;
@@ -1454,13 +1530,11 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
         // Track live target motion (rogue planet / star orbiting the galactic centre) cleanly via pure pursuit.
         if (
           trackedStar &&
-          approachSys &&
           activeFlight.elapsedWallS > SLEW_DURATION_S &&
-          activeFlight.state.remainingM > outerApproachM * 1.25 &&
           spinAccumS !== 0
         ) {
           // Smoothly bring galactic visual spin to 0 during cruise while trackMovingTarget co-moves
-          // the camera in lockstep, so arriving into Sol (which locks the galactic frame at 0) never snaps.
+          // the camera in lockstep, so arriving into a fixed-frame destination never snaps.
           spinAccumS *= Math.exp(-5.0 * dt);
           if (Math.abs(spinAccumS) < 1e-3) spinAccumS = 0;
         }
@@ -1482,24 +1556,22 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
             liveTarget,
             activeFlight.elapsedWallS > SLEW_DURATION_S,
           );
+          const liveOffset =
+            sameGalaxyLocalOffset(rotPos) ?? {
+              x: liveTarget.x - flightOrigin.x,
+              y: liveTarget.y - flightOrigin.y,
+              z: liveTarget.z - flightOrigin.z,
+            };
           if (approachSys) {
             renderer?.setApproachSystem?.({
               system: approachSys,
-              offsetM: {
-                x: liveTarget.x - flightOrigin.x,
-                y: liveTarget.y - flightOrigin.y,
-                z: liveTarget.z - flightOrigin.z,
-              },
+              offsetM: liveOffset,
             });
           }
           if (forcedApproach) {
             forcedApproach = {
               desc: forcedApproach.desc,
-              offsetM: {
-                x: liveTarget.x - flightOrigin.x,
-                y: liveTarget.y - flightOrigin.y,
-                z: liveTarget.z - flightOrigin.z,
-              },
+              offsetM: liveOffset,
               alwaysVisible: true,
             };
           }
@@ -1588,9 +1660,10 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
         if (
           nextFlight.arrived ||
           nextFlight.remainingM <= endDistM ||
-          remToOrbitM <= endDistM * 0.005
+          remToOrbitM <= endDistM * 0.02
         ) {
           frozenRebaseSpin = true;
+          rebasingFlight = true;
           cancelActiveFlightLoop(false, Boolean(approachSys));
           hud.setFlight(null);
           const finalClockS = getEffectiveClockSeconds(localState, nextFlight.elapsedSimS);
@@ -1610,17 +1683,47 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
           const relX = nextFlight.currentRootPos.x - nextFlight.targetRootPos.x;
           const relY = nextFlight.currentRootPos.y - nextFlight.targetRootPos.y;
           const relZ = nextFlight.currentRootPos.z - nextFlight.targetRootPos.z;
-          const arrivedCam =
-            targetDesc || approachSys
-              ? {
-                  x: relX,
-                  y: relY,
-                  z: relZ,
-                  yaw: localState.camera.yaw,
-                  pitch: localState.camera.pitch,
-                  target: { ...arrivalCam.target },
-                }
-              : arrivalCam;
+          const relDist = Math.hypot(relX, relY, relZ);
+          const destIsGalaxy = Boolean(
+            isV2Address(address) &&
+              v2KindOf(address) === 'intergalactic' &&
+              classifyIntergalactic(state.seed, address) === 'galaxy',
+          );
+          const departingDiffGalaxy = Boolean(
+            destIsGalaxy && (!currentObj || !sameAddress(currentObj, address)),
+          );
+          if (departingDiffGalaxy) {
+            spinAccumS = 0;
+            lastSpinWallMs = performance.now();
+            pendingStarFadeInS = 0.4;
+          } else {
+            pendingStarFadeInS = 0;
+          }
+          let arrivedCam: Camera = arrivalCam;
+          if (targetDesc || approachSys || destIsGalaxy) {
+            const destOrigin = destIsGalaxy
+              ? galaxyCentreOffsetV2(galaxyRecipe(state.seed, address))
+              : { x: 0, y: 0, z: 0 };
+            const destTarget = destIsGalaxy
+              ? { ...destOrigin }
+              : { ...arrivalCam.target };
+            const clampScale =
+              relDist > 1e-6 && (relDist < endDistM * 0.25 || relDist > endDistM * 4)
+                ? endDistM / relDist
+                : 1;
+            const cx = relDist > 1e-6 ? relX * clampScale : 0;
+            const cy = relDist > 1e-6 ? relY * clampScale : 0;
+            const cz = relDist > 1e-6 ? relZ * clampScale : endDistM;
+            const arrivedOrbit = orbitParams({
+              x: destOrigin.x + cx,
+              y: destOrigin.y + cy,
+              z: destOrigin.z + cz,
+              yaw: localState.camera.yaw,
+              pitch: localState.camera.pitch,
+              target: destTarget,
+            });
+            arrivedCam = orbitTo(arrivedOrbit.yaw, arrivedOrbit.pitch, arrivedOrbit.distance, destTarget);
+          }
           const next: UrlState = {
             ...localState,
             address: nextFlight.to,
@@ -1736,6 +1839,7 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
     syncTimeScaleHud();
     hud.setCollapsed?.(hudCollapsed);
     notice = (text) => hud.notice(text);
+    clearFlightHud = () => hud.setFlight(null);
     hud.setStatus(retirePrevious ? 'ready' : 'loading universe catalogs');
 
     // The probe is a debug scene, so it is built once at boot: its marker offsets never change.
@@ -1797,16 +1901,18 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
 
     // Populate star-forming nebula interiors with nascent protostars, OB clusters, and
     // addressable Points of Interest so nebulae feel alive and explorable rather than empty gas.
+    const activeParentNebula: Address | null =
+      v2Mode && v2KindOf(state.address) === 'body'
+        ? (() => {
+            const parent = v2NodeOf(state.address);
+            return parent && classifyNode(state.seed, parent) === 'nebula' ? parent : null;
+          })()
+        : null;
     if (v2Mode && v2Obj && galaxy) {
       const activeNebulaAddr =
         v2KindOf(state.address) === 'node' && classifyNode(state.seed, state.address) === 'nebula'
           ? state.address
-          : v2KindOf(state.address) === 'body'
-            ? (() => {
-                const parent = v2NodeOf(state.address);
-                return parent && classifyNode(state.seed, parent) === 'nebula' ? parent : null;
-              })()
-            : null;
+          : activeParentNebula;
 
       let baseOrigin = { x: 0, y: 0, z: 0 };
       const anchorLookup = activeNebulaAddr ?? state.address;
@@ -1880,6 +1986,14 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
       }
     }
     currentGalaxy = galaxy;
+    if (phenomenon) currentSceneDescription = `${phenomenon.name} · ${phenomenon.subtitle}`;
+    else if (system) currentSceneDescription = describeSystem(system);
+    else if (galaxy) {
+      currentSceneDescription = v2Recipe
+        ? `${v2Recipe.morphology} galaxy · ×1 real`
+        : 'one galaxy · ×1 real';
+    }
+    hud.setScene(currentSceneDescription);
 
     // Resolve the camera's node offset inside the active galaxy so background stars, nearby
     // flyby phenomena, and screen-space node picking all agree on true coordinates.
@@ -1921,24 +2035,66 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
       desc?: V2PhenomenonDescriptor | null;
     }
     const rawGalaxyPhenomena: IndexedPhenomenon[] = [];
+    const phenomBasis = v2Recipe ? galaxyDiscBasis(v2Recipe.orientation) : null;
     if (v2Mode && galaxy) {
+      const invGalR = galaxy.radius > 0 ? 1 / galaxy.radius : 0;
+      const gcx = galaxy.centre.x;
+      const gcy = galaxy.centre.y;
+      const gcz = galaxy.centre.z;
+      const maxAxialNorm = v2Recipe ? Math.max(0.06, v2Recipe.diskThicknessFraction * 1.4) : 0.1;
+
       for (let i = 1; i < galaxy.stars.length; i += 1) {
         const star = galaxy.stars[i]!;
         if (star.ambient || v2KindOf(star.address) === 'body') continue;
         if (sameAddress(star.address, state.address)) continue;
         const kind = classifyNode(state.seed, star.address);
         if (kind === 'star-system') continue;
+        const isLandmark =
+          Boolean(star.landmark) ||
+          Boolean(activeParentNebula && sameAddress(star.address, activeParentNebula));
+
+        // Gate procedural nebulae to spiral-arm / ring dust corridors outside the central bulge
+        // so galaxies never show scattered polka-dot nebula blobs across cores or halos.
+        if (kind === 'nebula' && !isLandmark && v2Recipe && phenomBasis && invGalR > 0) {
+          const rx = star.x - gcx;
+          const ry = star.y - gcy;
+          const rz = star.z - gcz;
+          const axial = rx * phenomBasis.normal.x + ry * phenomBasis.normal.y + rz * phenomBasis.normal.z;
+          const axialNorm = Math.abs(axial) * invGalR;
+          if (axialNorm > maxAxialNorm) continue;
+          const u = rx * phenomBasis.u.x + ry * phenomBasis.u.y + rz * phenomBasis.u.z;
+          const v = rx * phenomBasis.v.x + ry * phenomBasis.v.y + rz * phenomBasis.v.z;
+          const rNorm = Math.hypot(u, v) * invGalR;
+          if (rNorm < 0.22) continue;
+          if (v2Recipe.morphology === 'ring') {
+            if (Math.abs(rNorm - 0.58) > 0.20) continue;
+          } else if (
+            v2Recipe.armCount >= 2 &&
+            (v2Recipe.morphology === 'spiral' || v2Recipe.morphology === 'barred-spiral')
+          ) {
+            const theta = Math.atan2(v, u);
+            const armPhase =
+              0.5 +
+              0.5 *
+                Math.cos(
+                  (theta - Math.log(Math.max(rNorm, 0.045)) * v2Recipe.spiralPitch) *
+                    v2Recipe.armCount,
+                );
+            if (armPhase <= 0.58) continue;
+          }
+        }
+
         rawGalaxyPhenomena.push({
           address: star.address,
           kind,
           x: star.x,
           y: star.y,
           z: star.z,
-          landmark: Boolean(star.landmark),
+          landmark: isLandmark,
         });
       }
     }
-    const galaxyPhenomena = deduplicateStaticNebulae(rawGalaxyPhenomena, 95 * LY_M);
+    const galaxyPhenomena = deduplicateStaticNebulae(rawGalaxyPhenomena, 260 * LY_M);
 
     const phenomCount = galaxyPhenomena.length;
     const phenomDiscNormal = v2Recipe ? galaxyDiscBasis(v2Recipe.orientation).normal : null;
@@ -2048,7 +2204,7 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
       }
 
       const syncStart = performance.now();
-      const maxFlybyM = 4_500 * LY_M;
+      const maxFlybyM = 2_600 * LY_M;
       const maxFlybySq = maxFlybyM * maxFlybyM;
       const spinActive = Boolean(v2Recipe && phenomDiscNormal && spinTimeS !== 0 && phenomOmega);
 
@@ -2131,7 +2287,7 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
         const desc = c.item.desc;
         if (!desc) continue;
         const distM = Math.sqrt(c.distSq);
-        if (distM >= Math.min(desc.radiusM * 600, maxFlybyM)) continue;
+        if (distM >= Math.min(phenomenonMaxVisibleDistM(desc), maxFlybyM)) continue;
         if (accepted.length >= maxExtra) {
           truncatedDistM = distM;
           break;
@@ -2150,11 +2306,14 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
         truncatedDistM !== null ? Math.min(maxFlybyM, truncatedDistM) : maxFlybyM;
       for (let i = 0; i < accepted.length; i += 1) {
         const entry = accepted[i]!;
+        const isEnclosingNebula = Boolean(
+          activeParentNebula && sameAddress(entry.item.address, activeParentNebula),
+        );
         out.push({
           desc: entry.desc,
           offsetM: entry.offsetM,
           unrotatedPosM: { x: entry.item.x, y: entry.item.y, z: entry.item.z },
-          maxVisibleDistM: poolHorizonM,
+          ...(isEnclosingNebula ? { alwaysVisible: true } : { maxVisibleDistM: poolHorizonM }),
         });
         pickable.push({
           address: entry.desc.address,
@@ -2226,6 +2385,9 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
       hudEl?.setAttribute('data-perf', JSON.stringify(stats));
     };
 
+    const starFadeInS = pendingStarFadeInS;
+    pendingStarFadeInS = 0;
+
     const created = await createRenderer({
       device: activeGpu.device,
       deviceId: activeGpu.deviceId,
@@ -2261,8 +2423,10 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
         ),
       getSpinTime: () => getVisualSpinTimeS(localState.t === null && !frozenRebaseSpin),
       galaxySpinEnabled: galaxySpinActive,
+      galaxyStarFadeInS: starFadeInS,
       onReadyToPresent: () => {
         frozenRebaseSpin = false;
+        rebasingFlight = false;
         retireNow();
         if (
           !configuredCanvas ||
@@ -2419,8 +2583,9 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
         hud.setSystemBodies?.([], [], null, orbitScaleMode);
         return;
       }
+      const starLabel = v2Mode ? v2NodeName(state.seed, state.address, 'star-system') : 'Star';
       const bodyOpts: HudSystemBodyOption[] = [
-        { id: 'sun', label: 'Star', title: `Focus ${system.star.class}-type host star`, kind: 'star' },
+        { id: 'sun', label: starLabel, title: `Focus ${starLabel} (${system.star.class}-type star)`, kind: 'star' },
         ...system.planets.map((p) => ({
           id: p.id,
           label: p.name,
@@ -2460,7 +2625,7 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
 
     const stepFocusLoop = (now: number): void => {
       focusRafId = 0;
-      if (disposed || attempt !== bootGeneration || !system) return;
+      if (disposed || attempt !== bootGeneration || !system || activeFlight !== null) return;
       const timeNow = getEffectiveClockSeconds(state);
 
       if (focusFly !== null) {
@@ -2534,7 +2699,7 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
     };
 
     const focusBody = (nextId: string | null, clickedBeltAzimuthRad?: number): void => {
-      if (!system) return;
+      if (!system || activeFlight !== null || rebasingFlight) return;
       const valid = nextId !== null && findSystemBodyMeta(nextId) !== null ? nextId : null;
       const timeNow = getEffectiveClockSeconds(state);
       const beltMatch = valid ? (system.belts ?? []).find((b) => b.id === valid) : undefined;
@@ -2597,7 +2762,27 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
       notice(mode === 'true' ? '1:1 true orbital proportions' : 'orrery r^0.46 spacing');
     };
 
+    const clearSystemFocus = (): void => {
+      if (focusRafId !== 0) {
+        cancelAnimationFrame(focusRafId);
+        focusRafId = 0;
+      }
+      focusFly = null;
+      focusedBodyId = null;
+      focusedBeltAzimuthRad = null;
+      focusBlend = 0;
+      state.focus = null;
+      created.setSystemViewOptions?.({
+        orbitScaleMode,
+        focusedBodyId: null,
+        focusBlend: 0,
+        beltAzimuthRad: null,
+      });
+      syncSystemHud();
+    };
+
     focusBodyHook = focusBody;
+    clearSystemFocusHook = clearSystemFocus;
     setOrbitScaleModeHook = setOrbitScaleMode;
     created.setSystemViewOptions?.({ orbitScaleMode, focusedBodyId, focusBlend });
     syncSystemHud();
@@ -2638,10 +2823,13 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
             }
             if (created.isMaskActive()) created.interruptMask();
             hud.setCamera(state.camera);
-            syncNearbyPhenomena?.(null, null);
+            if (activeFlight === null) syncNearbyPhenomena?.(null, null);
           },
-          onCommit: persist,
+          onCommit: () => {
+            if (activeFlight === null && !rebasingFlight) persist();
+          },
           onZoomEdge: (edge) => hud.notice(edge === 'max' ? 'max zoom' : 'min zoom'),
+          isInFlight: () => activeFlight !== null || rebasingFlight,
         })
       : null;
 
@@ -2728,6 +2916,7 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
       clearPendingMask();
       preserveSimClockOnStart = false;
       frozenRebaseSpin = false;
+      pendingStarFadeInS = 0;
       void start();
     };
 
@@ -2792,18 +2981,12 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
         } else {
           const v2Hits = created.v2FieldHits();
           if (v2Hits.length > 0) {
-            for (const hit of v2Hits) {
-              const dx = hit.screenX - x;
-              const dy = hit.screenY - y;
-              const distance = Math.sqrt(dx * dx + dy * dy);
-              if (distance > hit.radiusPx) continue;
-              const norm = distance / hit.radiusPx;
-              if (!best || norm < best.distance) {
-                best = {
-                  text: `${hit.name} · ${hit.subtitle} · Ctrl+click to travel`,
-                  distance: norm,
-                };
-              }
+            const v2Pick = pickV2FieldHit(v2Hits, x, y);
+            if (v2Pick) {
+              best = {
+                text: `${v2Pick.name} · ${v2Pick.subtitle} · Ctrl+click to travel`,
+                distance: 0,
+              };
             }
             canvas.style.cursor = best ? 'pointer' : '';
           } else {
@@ -2872,6 +3055,7 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
       const y = (event.clientY - rect.top) * dpr;
 
       if (!ctrlHeld) {
+        if (activeFlight !== null || rebasingFlight) return;
         const lastScene = created.sceneFrame();
         if (system && lastScene && lastScene.lod < 0.5) {
           const bodyHit = pickSystemBody(lastScene, canvas.width, canvas.height, x, y, 12, {
@@ -2913,17 +3097,7 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
       const v2Hits = created.v2FieldHits();
       if (v2Hits.length === 0) return;
 
-      let chosen: Address | null = null;
-      let bestNorm = Infinity;
-      for (const hit of v2Hits) {
-        const dist = Math.hypot(hit.screenX - x, hit.screenY - y);
-        if (dist > hit.radiusPx) continue;
-        const norm = dist / hit.radiusPx;
-        if (norm < bestNorm) {
-          bestNorm = norm;
-          chosen = hit.address;
-        }
-      }
+      const chosen = pickV2FieldHit(v2Hits, x, y)?.address ?? null;
       if (chosen) {
         hud.setFieldLabel(null);
         engageTravel(chosen);
@@ -2957,6 +3131,7 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
           focusRafId = 0;
         }
         focusBodyHook = null;
+        clearSystemFocusHook = null;
         setOrbitScaleModeHook = null;
         if (pickRafId !== 0) {
           cancelAnimationFrame(pickRafId);
@@ -3017,6 +3192,7 @@ async function start(): Promise<void> {
     retirePrevious();
     preserveSimClockOnStart = false;
     frozenRebaseSpin = false;
+    rebasingFlight = false;
     // A superseded attempt must not paint a fatal panel over the newer one.
     if (disposed || attempt !== bootGeneration) return;
     failure = error instanceof Error ? error.message : String(error);

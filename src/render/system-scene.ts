@@ -89,6 +89,194 @@ export function computeStarCoreRadius(
 
 export type SceneBodyKind = 'planet' | 'dwarf' | 'moon' | 'comet' | 'asteroid';
 
+export const BODY_MESH_KIND = Object.freeze({
+  sphere: 0,
+  asteroidA: 1,
+  asteroidB: 2,
+  asteroidC: 3,
+  triaxial: 4,
+  cometNucleus: 5,
+} as const);
+
+export const BODY_VISUAL_PROFILE = Object.freeze({
+  default: 0,
+  venusCloud: 1,
+  earthOcean: 2,
+  marsDesert: 3,
+  jupiterStorm: 4,
+  saturnBand: 5,
+  uranusIceGiant: 6,
+  neptuneIceGiant: 7,
+  crateredSilicate: 8,
+  cryoLineae: 9,
+  volcanicSulfur: 10,
+  titanHaze: 11,
+  plutoTholin: 12,
+  craggyAsteroid: 13,
+  cometNucleus: 14,
+} as const);
+
+const SOL_PROFILE_BY_ID: Readonly<Record<string, number>> = Object.freeze({
+  mercury: BODY_VISUAL_PROFILE.crateredSilicate,
+  venus: BODY_VISUAL_PROFILE.venusCloud,
+  earth: BODY_VISUAL_PROFILE.earthOcean,
+  luna: BODY_VISUAL_PROFILE.crateredSilicate,
+  mars: BODY_VISUAL_PROFILE.marsDesert,
+  phobos: BODY_VISUAL_PROFILE.craggyAsteroid,
+  deimos: BODY_VISUAL_PROFILE.craggyAsteroid,
+  ceres: BODY_VISUAL_PROFILE.crateredSilicate,
+  jupiter: BODY_VISUAL_PROFILE.jupiterStorm,
+  io: BODY_VISUAL_PROFILE.volcanicSulfur,
+  europa: BODY_VISUAL_PROFILE.cryoLineae,
+  ganymede: BODY_VISUAL_PROFILE.cryoLineae,
+  callisto: BODY_VISUAL_PROFILE.crateredSilicate,
+  saturn: BODY_VISUAL_PROFILE.saturnBand,
+  mimas: BODY_VISUAL_PROFILE.cryoLineae,
+  enceladus: BODY_VISUAL_PROFILE.cryoLineae,
+  tethys: BODY_VISUAL_PROFILE.cryoLineae,
+  dione: BODY_VISUAL_PROFILE.cryoLineae,
+  rhea: BODY_VISUAL_PROFILE.cryoLineae,
+  titan: BODY_VISUAL_PROFILE.titanHaze,
+  iapetus: BODY_VISUAL_PROFILE.crateredSilicate,
+  uranus: BODY_VISUAL_PROFILE.uranusIceGiant,
+  miranda: BODY_VISUAL_PROFILE.cryoLineae,
+  ariel: BODY_VISUAL_PROFILE.cryoLineae,
+  umbriel: BODY_VISUAL_PROFILE.crateredSilicate,
+  titania: BODY_VISUAL_PROFILE.cryoLineae,
+  oberon: BODY_VISUAL_PROFILE.crateredSilicate,
+  neptune: BODY_VISUAL_PROFILE.neptuneIceGiant,
+  proteus: BODY_VISUAL_PROFILE.craggyAsteroid,
+  triton: BODY_VISUAL_PROFILE.cryoLineae,
+  pluto: BODY_VISUAL_PROFILE.plutoTholin,
+  charon: BODY_VISUAL_PROFILE.crateredSilicate,
+  haumea: BODY_VISUAL_PROFILE.cryoLineae,
+  makemake: BODY_VISUAL_PROFILE.cryoLineae,
+  eris: BODY_VISUAL_PROFILE.cryoLineae,
+});
+
+const SOL_OBLATENESS_BY_ID: Readonly<Record<string, number>> = Object.freeze({
+  jupiter: 0.935,
+  saturn: 0.902,
+  uranus: 0.977,
+  neptune: 0.983,
+});
+
+const SOL_MESH_BY_ID: Readonly<Record<string, number>> = Object.freeze({
+  phobos: BODY_MESH_KIND.asteroidA,
+  deimos: BODY_MESH_KIND.asteroidB,
+  proteus: BODY_MESH_KIND.asteroidC,
+  haumea: BODY_MESH_KIND.triaxial,
+  'main-asteroid-belt-rock-0': BODY_MESH_KIND.asteroidA,
+  'jupiter-trojans-rock-0': BODY_MESH_KIND.asteroidB,
+  'kuiper-belt-rock-0': BODY_MESH_KIND.asteroidC,
+});
+
+const SOL_COMET_SPIN_PERIOD_S: Readonly<Record<string, number>> = Object.freeze({
+  '67p': 12.4 * 3600,
+  halley: 52.8 * 3600,
+  'hale-bopp': 11.46 * 3600,
+});
+
+function isAsteroidLike(body: { readonly bodyKind: SceneBodyKind; readonly surfaceClass: number }): boolean {
+  return body.bodyKind === 'asteroid' || body.surfaceClass === BODY_SURFACE_CLASS_ID.asteroid;
+}
+
+/** True when a body should receive the translucent outer Rayleigh/Mie atmosphere shell pass. */
+export function hasAtmosphereShell(body: {
+  readonly atmosphere: number;
+  readonly visualProfile: number;
+}): boolean {
+  return (
+    body.atmosphere > 0.02 &&
+    body.visualProfile !== BODY_VISUAL_PROFILE.cometNucleus &&
+    body.visualProfile !== BODY_VISUAL_PROFILE.craggyAsteroid
+  );
+}
+
+/** Map any Sol or procedural body to its GPU fragment shader surface/atmosphere profile. */
+export function resolveBodyVisualProfile(body: {
+  readonly id: string;
+  readonly bodyKind: SceneBodyKind;
+  readonly surfaceClass: number;
+  readonly atmosphere: number;
+  readonly hue?: number;
+  readonly surfaceSeed: number;
+}): number {
+  const solProfile = SOL_PROFILE_BY_ID[body.id];
+  if (solProfile !== undefined) return solProfile;
+
+  if (body.bodyKind === 'comet') return BODY_VISUAL_PROFILE.cometNucleus;
+  if (isAsteroidLike(body)) return BODY_VISUAL_PROFILE.craggyAsteroid;
+
+  const hue = body.hue ?? 0.5;
+  switch (body.surfaceClass) {
+    case BODY_SURFACE_CLASS_ID.ocean:
+      return BODY_VISUAL_PROFILE.earthOcean;
+    case BODY_SURFACE_CLASS_ID.volcanic:
+      return BODY_VISUAL_PROFILE.volcanicSulfur;
+    case BODY_SURFACE_CLASS_ID.haze:
+      return BODY_VISUAL_PROFILE.titanHaze;
+    case BODY_SURFACE_CLASS_ID.gas:
+      return body.surfaceSeed < 0.55
+        ? BODY_VISUAL_PROFILE.jupiterStorm
+        : BODY_VISUAL_PROFILE.saturnBand;
+    case BODY_SURFACE_CLASS_ID.ice:
+      if (body.bodyKind === 'planet' && body.atmosphere >= 0.45) {
+        return hue < 0.45
+          ? BODY_VISUAL_PROFILE.uranusIceGiant
+          : BODY_VISUAL_PROFILE.neptuneIceGiant;
+      }
+      if (body.bodyKind === 'dwarf' && hue < 0.35) {
+        return BODY_VISUAL_PROFILE.plutoTholin;
+      }
+      return BODY_VISUAL_PROFILE.cryoLineae;
+    case BODY_SURFACE_CLASS_ID['super-earth']:
+      if (body.atmosphere >= 0.8) return BODY_VISUAL_PROFILE.venusCloud;
+      if (body.atmosphere >= 0.25 && hue >= 0.35) return BODY_VISUAL_PROFILE.earthOcean;
+      if (body.atmosphere >= 0.1) return BODY_VISUAL_PROFILE.marsDesert;
+      return BODY_VISUAL_PROFILE.crateredSilicate;
+    default:
+      if (body.atmosphere >= 0.8) return BODY_VISUAL_PROFILE.venusCloud;
+      if (body.atmosphere >= 0.1 && hue < 0.38) return BODY_VISUAL_PROFILE.marsDesert;
+      return BODY_VISUAL_PROFILE.crateredSilicate;
+  }
+}
+
+/** Map any Sol or procedural body to its GPU 3D mesh buffer (`BODY_MESH_KIND`). */
+export function resolveBodyMeshKind(body: {
+  readonly id: string;
+  readonly bodyKind: SceneBodyKind;
+  readonly surfaceClass: number;
+  readonly surfaceSeed: number;
+}): number {
+  const solMesh = SOL_MESH_BY_ID[body.id];
+  if (solMesh !== undefined) return solMesh;
+  if (body.bodyKind === 'comet') return BODY_MESH_KIND.cometNucleus;
+  if (isAsteroidLike(body)) {
+    const variant = Math.floor(body.surfaceSeed * 3) % 3;
+    return BODY_MESH_KIND.asteroidA + variant;
+  }
+  return BODY_MESH_KIND.sphere;
+}
+
+/** Polar flattening ratio (`1.0` = sphere, `< 1.0` = oblate gas/ice giant). */
+export function resolveBodyOblateness(body: {
+  readonly id: string;
+  readonly bodyKind: SceneBodyKind;
+  readonly surfaceClass: number;
+  readonly surfaceSeed: number;
+}): number {
+  const solOblate = SOL_OBLATENESS_BY_ID[body.id];
+  if (solOblate !== undefined) return solOblate;
+  if (body.surfaceClass === BODY_SURFACE_CLASS_ID.gas) {
+    return 0.91 + 0.04 * body.surfaceSeed;
+  }
+  if (body.bodyKind === 'planet' && body.surfaceClass === BODY_SURFACE_CLASS_ID.ice) {
+    return 0.975 + 0.01 * body.surfaceSeed;
+  }
+  return 1.0;
+}
+
 export interface SceneFrameOptions {
   readonly orbitScaleMode?: OrbitScaleMode;
   readonly focusedBodyId?: string | null;
@@ -126,6 +314,9 @@ export interface ScenePlanet {
   readonly ringOpacity: number;
   readonly ringSeed: number;
   readonly ringStyle: number;
+  readonly visualProfile: number;
+  readonly meshKind: number;
+  readonly oblateness: number;
 }
 
 export interface SceneRing {
@@ -150,6 +341,7 @@ export interface SceneCometTail {
   readonly tailTint: readonly [number, number, number];
   readonly dustTint: readonly [number, number, number];
   readonly intensity: number;
+  readonly seed: number;
 }
 
 export interface SceneMoonOrbit {
@@ -169,6 +361,7 @@ export interface SceneFrame {
   /** Radius of the opaque, depth-writing core. Everything behind it is occluded. */
   readonly starCoreRadius: number;
   readonly starColor: readonly [number, number, number];
+  readonly starTemperatureK: number;
   /** Major planets only (length matches `system.planets`). */
   readonly planets: readonly ScenePlanet[];
   /** All rendered sphere bodies: major planets + dwarf planets + moons + comet nuclei. */
@@ -203,6 +396,10 @@ export interface ResolvedWorldBody {
   readonly spinRad: number;
   readonly surfaceSeed: number;
   readonly surfaceClass: number;
+  readonly hue?: number;
+  readonly visualProfile: number;
+  readonly meshKind: number;
+  readonly oblateness: number;
   readonly rings: RingSystem | null;
   readonly moonOrbitRadiusUnits: number;
   readonly moonSource?: Moon;
@@ -251,6 +448,17 @@ export function beltAnchorWorldPositionM(
     x: rDispM * Math.cos(azim),
     y: 0,
     z: rDispM * Math.sin(azim),
+  };
+}
+
+function withVisualMetadata(
+  base: Omit<ResolvedWorldBody, 'visualProfile' | 'meshKind' | 'oblateness'>,
+): ResolvedWorldBody {
+  return {
+    ...base,
+    visualProfile: resolveBodyVisualProfile(base),
+    meshKind: resolveBodyMeshKind(base),
+    oblateness: resolveBodyOblateness(base),
   };
 }
 
@@ -307,32 +515,35 @@ function resolveBeltCluster(
         ? BODY_SURFACE_CLASS_ID.ice
         : BODY_SURFACE_CLASS_ID.asteroid;
 
-    rocks.push({
-      id: `${belt.id}-rock-${i}`,
-      name: isHero ? heroAsteroidName(belt) : `${belt.name} #${i}`,
-      bodyKind: 'asteroid',
-      parentId: belt.id,
-      worldPosM: {
-        x: anchor.x + radX * dr + tanX * dt,
-        y: anchor.y + dy,
-        z: anchor.z + radZ * dr + tanZ * dt,
-      },
-      radiusUnits,
-      realRadiusM,
-      semiMajorAxisM: 0.5 * (belt.innerAu + belt.outerAu) * AU_M,
-      exaggeration: (radiusUnits * scaleM) / realRadiusM,
-      color:
-        surfaceClass === BODY_SURFACE_CLASS_ID.ice
-          ? bodyColor('ice', hue)
-          : bodyColor('asteroid', hue),
-      atmosphere: 0,
-      tiltRad: rng.range(0, Math.PI),
-      spinRad: (2 * Math.PI * timeSeconds) / spinPeriodS,
-      surfaceSeed: rng.next(),
-      surfaceClass,
-      rings: null,
-      moonOrbitRadiusUnits: 0,
-    });
+    rocks.push(
+      withVisualMetadata({
+        id: `${belt.id}-rock-${i}`,
+        name: isHero ? heroAsteroidName(belt) : `${belt.name} #${i}`,
+        bodyKind: 'asteroid',
+        parentId: belt.id,
+        worldPosM: {
+          x: anchor.x + radX * dr + tanX * dt,
+          y: anchor.y + dy,
+          z: anchor.z + radZ * dr + tanZ * dt,
+        },
+        radiusUnits,
+        realRadiusM,
+        semiMajorAxisM: 0.5 * (belt.innerAu + belt.outerAu) * AU_M,
+        exaggeration: (radiusUnits * scaleM) / realRadiusM,
+        color:
+          surfaceClass === BODY_SURFACE_CLASS_ID.ice
+            ? bodyColor('ice', hue)
+            : bodyColor('asteroid', hue),
+        atmosphere: 0,
+        tiltRad: rng.range(0, Math.PI),
+        spinRad: (2 * Math.PI * timeSeconds) / spinPeriodS,
+        surfaceSeed: rng.next(),
+        surfaceClass,
+        hue,
+        rings: null,
+        moonOrbitRadiusUnits: 0,
+      }),
+    );
   }
   return rocks;
 }
@@ -342,7 +553,7 @@ function resolveBeltCluster(
  */
 export function displayScaleM(system: StarSystem): number {
   const outermost = system.planets[system.planets.length - 1];
-  return outermost ? outermost.semiMajorAxisM : 1;
+  return outermost ? outermost.semiMajorAxisM : 5 * AU_M;
 }
 
 function resolveMoonsForParent(
@@ -415,31 +626,34 @@ function resolveMoonsForParent(
       : rotateByAxialTiltX(scaledOffset, parent.tiltRad);
 
     const drawnM = moonRadiusUnits * scaleM;
-    out.push({
-      id: moon.id,
-      name: moon.name,
-      bodyKind: 'moon',
-      parentId: parent.id,
-      worldPosM: {
-        x: parent.worldPosM.x + finalOffset.x,
-        y: parent.worldPosM.y + finalOffset.y,
-        z: parent.worldPosM.z + finalOffset.z,
-      },
-      radiusUnits: moonRadiusUnits,
-      realRadiusM: moon.radiusM,
-      semiMajorAxisM: moon.semiMajorAxisM,
-      exaggeration: moon.radiusM > 0 ? drawnM / moon.radiusM : 0,
-      color: bodyColor(moon.class, moon.hue),
-      atmosphere: moon.atmosphere,
-      tiltRad: moon.eclipticReference ? moon.tiltRad : parent.tiltRad + moon.tiltRad,
-      spinRad: moon.spinPeriodS !== 0 ? (2 * Math.PI * timeSeconds) / moon.spinPeriodS : 0,
-      surfaceSeed: moon.surfaceSeed,
-      surfaceClass: BODY_SURFACE_CLASS_ID[moon.class],
-      rings: null,
-      moonOrbitRadiusUnits: moonOrbitUnits,
-      moonSource: moon,
-      parentTiltRad: moon.eclipticReference ? 0 : parent.tiltRad,
-    });
+    out.push(
+      withVisualMetadata({
+        id: moon.id,
+        name: moon.name,
+        bodyKind: 'moon',
+        parentId: parent.id,
+        worldPosM: {
+          x: parent.worldPosM.x + finalOffset.x,
+          y: parent.worldPosM.y + finalOffset.y,
+          z: parent.worldPosM.z + finalOffset.z,
+        },
+        radiusUnits: moonRadiusUnits,
+        realRadiusM: moon.radiusM,
+        semiMajorAxisM: moon.semiMajorAxisM,
+        exaggeration: moon.radiusM > 0 ? drawnM / moon.radiusM : 0,
+        color: bodyColor(moon.class, moon.hue),
+        atmosphere: moon.atmosphere,
+        tiltRad: moon.eclipticReference ? moon.tiltRad : parent.tiltRad + moon.tiltRad,
+        spinRad: moon.spinPeriodS !== 0 ? (2 * Math.PI * timeSeconds) / moon.spinPeriodS : 0,
+        surfaceSeed: moon.surfaceSeed,
+        surfaceClass: BODY_SURFACE_CLASS_ID[moon.class],
+        hue: moon.hue,
+        rings: null,
+        moonOrbitRadiusUnits: moonOrbitUnits,
+        moonSource: moon,
+        parentTiltRad: moon.eclipticReference ? 0 : parent.tiltRad,
+      }),
+    );
   }
 
   return out;
@@ -465,6 +679,7 @@ export function resolveBodyWorldState(
     readonly tailTint: readonly [number, number, number];
     readonly dustTint: readonly [number, number, number];
     readonly intensity: number;
+    readonly seed: number;
   }[];
 } {
   const scaleM = displayScaleM(system);
@@ -514,7 +729,7 @@ export function resolveBodyWorldState(
     const radiusUnits = baseRadius * (1 - 0.66 * parentBlend);
     const exaggeration = planet.radiusM > 0 ? (radiusUnits * scaleM) / planet.radiusM : 0;
 
-    const resolved: ResolvedWorldBody = {
+    const resolved = withVisualMetadata({
       id: planet.id,
       name: planet.name,
       bodyKind: 'planet',
@@ -530,9 +745,10 @@ export function resolveBodyWorldState(
       spinRad: (2 * Math.PI * timeSeconds) / planet.spinPeriodS,
       surfaceSeed: planet.surfaceSeed,
       surfaceClass: BODY_SURFACE_CLASS_ID[planet.class],
+      hue: planet.hue,
       rings: planet.rings ?? null,
       moonOrbitRadiusUnits: 0,
-    };
+    });
     planetEntries.push(resolved);
     allBodies.push(resolved);
 
@@ -562,7 +778,7 @@ export function resolveBodyWorldState(
     const radiusUnits = Math.min(dwarf.sizeFraction * bodyScaleCap, maxAllowedBodyRadius) * (1 - 0.45 * parentBlend);
     const drawnM = radiusUnits * scaleM;
 
-    const resolved: ResolvedWorldBody = {
+    const resolved = withVisualMetadata({
       id: dwarf.id,
       name: dwarf.name,
       bodyKind: 'dwarf',
@@ -578,9 +794,10 @@ export function resolveBodyWorldState(
       spinRad: (2 * Math.PI * timeSeconds) / dwarf.spinPeriodS,
       surfaceSeed: dwarf.surfaceSeed,
       surfaceClass: BODY_SURFACE_CLASS_ID[dwarf.class],
+      hue: dwarf.hue,
       rings: dwarf.rings ?? null,
       moonOrbitRadiusUnits: 0,
-    };
+    });
     allBodies.push(resolved);
 
     const moons = resolveMoonsForParent(
@@ -610,6 +827,7 @@ export function resolveBodyWorldState(
     tailTint: readonly [number, number, number];
     dustTint: readonly [number, number, number];
     intensity: number;
+    seed: number;
   }[] = [];
 
   for (const comet of system.comets ?? []) {
@@ -632,26 +850,31 @@ export function resolveBodyWorldState(
       y: worldPosM.y / len,
       z: worldPosM.z / len,
     };
+    const cometSeed = fnv1a32(`comet:${comet.id}`) / 4294967296;
+    const spinPeriodS = SOL_COMET_SPIN_PERIOD_S[comet.id] ?? (10 + 36 * cometSeed) * 3600;
 
-    allBodies.push({
-      id: comet.id,
-      name: comet.name,
-      bodyKind: 'comet',
-      parentId: null,
-      worldPosM,
-      radiusUnits: nucleusRadius,
-      realRadiusM: comet.radiusM,
-      semiMajorAxisM: comet.semiMajorAxisM,
-      exaggeration: comet.radiusM > 0 ? (nucleusRadius * scaleM) / comet.radiusM : 0,
-      color: [0.68, 0.78, 0.90],
-      atmosphere: 0.25,
-      tiltRad: 0.3,
-      spinRad: 0,
-      surfaceSeed: 0.51,
-      surfaceClass: BODY_SURFACE_CLASS_ID.ice,
-      rings: null,
-      moonOrbitRadiusUnits: 0,
-    });
+    allBodies.push(
+      withVisualMetadata({
+        id: comet.id,
+        name: comet.name,
+        bodyKind: 'comet',
+        parentId: null,
+        worldPosM,
+        radiusUnits: nucleusRadius,
+        realRadiusM: comet.radiusM,
+        semiMajorAxisM: comet.semiMajorAxisM,
+        exaggeration: comet.radiusM > 0 ? (nucleusRadius * scaleM) / comet.radiusM : 0,
+        color: [0.58, 0.64, 0.72],
+        atmosphere: 0.28,
+        tiltRad: 0.25 + cometSeed * 0.9,
+        spinRad: (2 * Math.PI * timeSeconds) / spinPeriodS,
+        surfaceSeed: cometSeed,
+        surfaceClass: BODY_SURFACE_CLASS_ID.ice,
+        hue: 0.5,
+        rings: null,
+        moonOrbitRadiusUnits: 0,
+      }),
+    );
 
     cometTails.push({
       id: comet.id,
@@ -662,6 +885,7 @@ export function resolveBodyWorldState(
       tailTint: comet.tailTint,
       dustTint: comet.dustTint,
       intensity,
+      seed: cometSeed,
     });
   }
 
@@ -864,6 +1088,9 @@ export function buildSceneFrame(
     ringOpacity: b.rings ? b.rings.opacity : 0,
     ringSeed: b.rings ? b.rings.seed : 0,
     ringStyle: b.rings ? b.rings.style : 0,
+    visualProfile: b.visualProfile,
+    meshKind: b.meshKind,
+    oblateness: b.oblateness,
   });
 
   const planets = resolved.planets.map(toScenePlanet);
@@ -895,6 +1122,7 @@ export function buildSceneFrame(
     tailTint: c.tailTint,
     dustTint: c.dustTint,
     intensity: c.intensity,
+    seed: c.seed,
   }));
 
   // Build moon orbit rings for the focused parent (or any parent the camera is zoomed near).
@@ -947,6 +1175,7 @@ export function buildSceneFrame(
     starRadius,
     starCoreRadius,
     starColor: system.star.color,
+    starTemperatureK: system.star.temperatureK,
     planets,
     bodies,
     rings,

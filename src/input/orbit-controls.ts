@@ -79,6 +79,19 @@ export function orbitParams(camera: Camera): {
   return { yaw, pitch, distance, target: camera.target };
 }
 
+/** Free-look in place (yaw/pitch only, preserving eye position and target). */
+export function dragFreeLook(camera: Camera, dxPixels: number, dyPixels: number): Camera {
+  const pitch = Math.min(PITCH_LIMIT, Math.max(-PITCH_LIMIT, camera.pitch + dyPixels * DRAG_SENSITIVITY));
+  return {
+    x: camera.x,
+    y: camera.y,
+    z: camera.z,
+    yaw: camera.yaw - dxPixels * DRAG_SENSITIVITY,
+    pitch,
+    target: { x: camera.target.x, y: camera.target.y, z: camera.target.z },
+  };
+}
+
 /** Drag in CSS pixels: horizontal turns, vertical tilts. Distance and target are preserved. */
 export function dragOrbit(camera: Camera, dxPixels: number, dyPixels: number): Camera {
   const { yaw, pitch, distance, target } = orbitParams(camera);
@@ -190,6 +203,8 @@ export interface OrbitControlOptions {
   onCommit(): void;
   /** Called when a wheel notch is swallowed by the zoom clamp, so the UI can say so. */
   onZoomEdge?(edge: ZoomEdge): void;
+  /** True while a flight or arrival rebase is active (orbit/zoom around departure origin is disabled). */
+  isInFlight?(): boolean;
 }
 
 export interface OrbitControls {
@@ -243,6 +258,11 @@ export function attachOrbitControls(options: OrbitControlOptions): OrbitControls
     lastX = event.clientX;
     lastY = event.clientY;
     if (dx === 0 && dy === 0) return;
+    if (options.isInFlight?.()) {
+      if (gesture === 'pan') return;
+      apply(dragFreeLook(camera, dx, dy));
+      return;
+    }
     if (gesture === 'pan') options.onPan?.();
     apply(
       gesture === 'pan'
@@ -258,7 +278,7 @@ export function attachOrbitControls(options: OrbitControlOptions): OrbitControls
     if (target.hasPointerCapture(event.pointerId)) target.releasePointerCapture(event.pointerId);
     // One URL write per gesture, not per pixel: history.replaceState is rate-limited by browsers
     // (Chrome throws after ~100 calls in 30 s, which a drag would hit in a second).
-    scheduleCommit();
+    if (!options.isInFlight?.()) scheduleCommit();
   };
 
   // A right-drag is a pan, so the context menu must not open on release. Only on the canvas: the
@@ -269,6 +289,7 @@ export function attachOrbitControls(options: OrbitControlOptions): OrbitControls
 
   const onWheel = (event: WheelEvent): void => {
     event.preventDefault();
+    if (options.isInFlight?.()) return;
     // Normalise the three deltaMode units to roughly "lines", then to a multiplicative factor.
     const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? 400 : 1;
     const base = Math.exp(event.deltaY * unit * 0.0012);

@@ -55,12 +55,13 @@ fn star_layer(p: vec2f, density: f32, seed: f32) -> f32 {
         continue;
       }
 
+      // Keep star centres strictly inside each cell so cube-face seams never clip dots.
       let jitter = vec2f(
-        hash21(id + vec2f(1.7, 3.1)),
-        hash21(id + vec2f(9.2, 5.3)),
+        0.12 + 0.76 * hash21(id + vec2f(1.7, 3.1)),
+        0.12 + 0.76 * hash21(id + vec2f(9.2, 5.3)),
       );
       let distance = length(local - (offset + jitter));
-      let radius = 0.02 + 0.06 * hash21(id + vec2f(4.4, 8.8));
+      let radius = 0.02 + 0.055 * hash21(id + vec2f(4.4, 8.8));
       let brightness = mix(0.25, 1.0, hash21(id + vec2f(7.7, 2.2)));
       let twinkle = 0.75 + 0.25 * sin(params.time * (0.2 + presence) + presence * 60.0);
 
@@ -69,6 +70,23 @@ fn star_layer(p: vec2f, density: f32, seed: f32) -> f32 {
   }
 
   return sum;
+}
+
+fn cube_star_layer(rd: vec3f, scale: f32, density: f32, seed: f32) -> f32 {
+  let a = abs(rd);
+  var uv = vec2f(0.0);
+  var face = 0.0;
+  if (a.x >= a.y && a.x >= a.z) {
+    uv = vec2f(rd.z, rd.y) / max(a.x, 1e-6);
+    face = select(1.0, 2.0, rd.x >= 0.0);
+  } else if (a.y >= a.x && a.y >= a.z) {
+    uv = vec2f(rd.x, rd.z) / max(a.y, 1e-6);
+    face = select(3.0, 4.0, rd.y >= 0.0);
+  } else {
+    uv = vec2f(rd.x, rd.y) / max(a.z, 1e-6);
+    face = select(5.0, 6.0, rd.z >= 0.0);
+  }
+  return star_layer(uv * scale, density, seed + face * 13.37);
 }
 
 @fragment
@@ -104,13 +122,15 @@ fn fs(@builtin(position) frag: vec4f) -> @location(0) vec4f {
       + params.cam_up.xyz * (ndc.y * tan_y),
   );
 
-  // Deep-space vacuum floor with subtle 3D-locked micro-dust.
+  // Deep-space vacuum floor with crisp multi-scale background stars & subtle 3D-locked micro-dust.
   let sky_dir = rd * 18.0 + vec3f(params.seed * 0.31, params.seed * 0.73, params.seed * 0.49);
   let deep_lut = textureSampleLevel(noise_lut, noise_sampler, rd * 1.15 + vec3f(params.seed * 0.13), 0.0);
-  let deep_grain = star_layer(vec2f(atan2(rd.z, rd.x) * 24.0, asin(clamp(rd.y, -1.0, 1.0)) * 24.0) * 1.8, 0.20, params.seed);
+  let deep_stars_a = cube_star_layer(rd, 44.0, 0.24, params.seed);
+  let deep_stars_b = cube_star_layer(rd, 72.0, 0.16, params.seed + 7.1);
   var color = vec3f(0.004, 0.006, 0.012)
     + vec3f(0.007, 0.010, 0.018) * deep_lut.r * 0.55
-    + vec3f(0.84, 0.90, 1.00) * deep_grain * 0.14;
+    + vec3f(0.84, 0.91, 1.00) * deep_stars_a * 0.22
+    + vec3f(1.00, 0.92, 0.80) * deep_stars_b * 0.11;
   let _keep = sky_dir.x * 0.0;
   color = color + vec3f(_keep);
 

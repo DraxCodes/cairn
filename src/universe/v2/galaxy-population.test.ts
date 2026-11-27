@@ -211,4 +211,30 @@ describe('generateGalaxyV2', () => {
     expect(outerExtended).toBeGreaterThan(200);
     expect(outerSum / Math.max(1, outerCount)).toBeLessThan((innerSum / Math.max(1, innerCount)) * 0.65);
   });
+
+  it('does not pile disc stars onto an rNorm = 0.04 inner ring in spiral or barred-spiral galaxies', () => {
+    for (const addr of [V2_HOME_GALAXY_ADDRESS, v2ObjectAddress(1, 0, -1, 2)]) {
+      const galaxy = generateGalaxyV2('ugb-0', addr, 'rich');
+      const recipe = galaxyRecipe('ugb-0', addr);
+      const basis = galaxyDiscBasis(recipe.orientation);
+      const discStart = 1 + GALAXY_TIER_STARS.rich.local;
+
+      let discCount = 0;
+      let innerRingPileup = 0;
+
+      for (let i = discStart; i < galaxy.stars.length; i += 1) {
+        const s = galaxy.stars[i]!;
+        const rx = s.x - galaxy.centre.x;
+        const ry = s.y - galaxy.centre.y;
+        const rz = s.z - galaxy.centre.z;
+        const u = rx * basis.u.x + ry * basis.u.y + rz * basis.u.z;
+        const v = rx * basis.v.x + ry * basis.v.y + rz * basis.v.z;
+        const rNorm = Math.hypot(u, v) / galaxy.radius;
+        discCount += 1;
+        if (Math.abs(rNorm - 0.04) < 0.0005) innerRingPileup += 1;
+      }
+
+      expect(innerRingPileup / discCount).toBeLessThan(0.005);
+    }
+  });
 });

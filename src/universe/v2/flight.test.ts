@@ -301,4 +301,38 @@ describe('v2 interruptible continuous flight', () => {
     }
     expect(rem).toBeLessThanOrEqual(endDistM * 0.005);
   });
+
+  it('advances small AU steps across 100 Mpc without stalling and settles within 2s from 25*endDistM', () => {
+    const AU_M = 1.495_978_707e11;
+    const hyperdrive = DEFAULT_DRIVE_REGISTRY.get('hyperdrive')!;
+    const farDistM = 3.085_677_58e24; // ~100 Mpc
+    let flight = startFlight(
+      'ugb-0',
+      V2_HOME_GALAXY_ADDRESS,
+      v2ObjectAddress(10, 0, 0, 0),
+      hyperdrive,
+      { x: 0, y: 0, z: 0 },
+      { x: farDistM, y: 0, z: 0 },
+    )!;
+    // Jump near the destination braking zone where remainingM ~ 2 AU while totalDistanceM ~ 100 Mpc.
+    flight = {
+      ...flight,
+      remainingM: 2 * AU_M,
+      traveledM: farDistM - 2 * AU_M,
+      currentRootPos: { x: farDistM - 2 * AU_M, y: 0, z: 0 },
+    };
+    const next = stepFlight(flight, 1e-6, 1);
+    expect(next.remainingM).toBeLessThan(flight.remainingM);
+
+    const endDistM = 60 * AU_M;
+    const outerApproachM = 420 * 30 * AU_M;
+    const dt = 1 / 60;
+    let rem = endDistM * 25;
+    let steps = 0;
+    while (rem > endDistM * 0.02 && steps < 120) {
+      rem -= computeApproachStepAdvanceM(rem, endDistM, outerApproachM, dt);
+      steps += 1;
+    }
+    expect(rem).toBeLessThanOrEqual(endDistM * 0.02);
+  });
 });

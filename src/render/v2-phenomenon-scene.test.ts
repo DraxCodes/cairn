@@ -14,14 +14,18 @@ import {
 import {
   PHENOMENON_FLOATS,
   approachDescriptorForStarSystem,
+  applyPhenomenonAreaBudget,
   deduplicateStaticNebulae,
   defaultPhenomenonCamera,
   isPhenomenonInFrustum,
+  phenomenonMaxVisibleDistM,
+  phenomenonScreenAreaFrac,
   resolveV2Phenomenon,
   selectBudgetedPhenomena,
   writePhenomenonUniform,
   type V2PhenomenonDescriptor,
 } from './v2-phenomenon-scene';
+import { LY_M } from '../universe/disc';
 
 function findNodeOfKind(kind: NodeKind) {
   for (let i = 1; i < 4000; i += 1) {
@@ -213,5 +217,48 @@ describe('v2-phenomenon-scene', () => {
     const slightlyCloser = selectBudgetedPhenomena(makeItems(100, 950, 1000), 3);
     expect(slightlyCloser[2]!.opacity).toBeGreaterThan(justInside[2]!.opacity);
     expect(slightlyCloser[2]!.opacity).toBeLessThan(0.1);
+  });
+
+  it('keeps compact remnants sub-resolution beyond 480 ly and caps screen overdraw area', () => {
+    const planetaryMax = phenomenonMaxVisibleDistM({
+      kind: 'nebula',
+      subkindCode: 2,
+      radiusM: 3 * LY_M,
+    });
+    const snMax = phenomenonMaxVisibleDistM({
+      kind: 'supernova',
+      subkindCode: 0,
+      radiusM: 6 * LY_M,
+    });
+    const diffuseMax = phenomenonMaxVisibleDistM({
+      kind: 'nebula',
+      subkindCode: 0,
+      radiusM: 25 * LY_M,
+    });
+    expect(planetaryMax).toBeLessThanOrEqual(480 * LY_M);
+    expect(snMax).toBeLessThanOrEqual(480 * LY_M);
+    expect(diffuseMax).toBeLessThanOrEqual(2200 * LY_M);
+    expect(diffuseMax).toBeGreaterThan(planetaryMax);
+
+    expect(phenomenonScreenAreaFrac(100, 100, 0.577, 1.77)).toBe(1);
+    const items = [
+      { dist: 100, opacity: 1.0, areaFrac: 0.9 },
+      { dist: 200, opacity: 1.0, areaFrac: 0.9 },
+      { dist: 300, opacity: 1.0, areaFrac: 0.9 },
+    ];
+    const budgeted = applyPhenomenonAreaBudget(items, 1.5);
+    expect(budgeted.length).toBe(2);
+    expect(budgeted[1]!.opacity).toBeCloseTo((1.5 - 0.9) / 0.9, 4);
+
+    // Enclosing alwaysVisible entry keeps full opacity while counting its area against extras.
+    const withParent = [
+      { dist: 50, opacity: 1.0, alwaysVisible: true, areaFrac: 1.0 },
+      { dist: 150, opacity: 1.0, areaFrac: 0.8 },
+      { dist: 300, opacity: 1.0, areaFrac: 0.9 },
+    ];
+    const parentBudgeted = applyPhenomenonAreaBudget(withParent, 1.5);
+    expect(parentBudgeted.length).toBe(2);
+    expect(parentBudgeted[0]!.opacity).toBe(1.0);
+    expect(parentBudgeted[1]!.opacity).toBeCloseTo((1.5 - 1.0) / 0.8, 4);
   });
 });

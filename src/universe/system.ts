@@ -11,7 +11,7 @@
  * orbital geometry.
  */
 
-import { type Address } from '../frame/address';
+import { formatAddress, type Address } from '../frame/address';
 import { fnv1a32 } from '../lib/hash';
 import { createRng } from '../lib/random';
 import { keplerPosition, type OrbitalElements, type Vec3 } from './kepler';
@@ -242,6 +242,50 @@ export function buildCatalogPlanet(spec: {
   };
 }
 
+const V2_PLANET_NAMES = [
+  'Aurelia', 'Kaelis', 'Vespera', 'Thalara', 'Oren', 'Calyx', 'Boreon', 'Halcyon',
+  'Lyris', 'Solara', 'Nyxia', 'Pelagos', 'Sylva', 'Vaelor', 'Kestrel', 'Soren',
+  'Althea', 'Valen', 'Zephria', 'Caelum', 'Ionia', 'Theia', 'Orphea', 'Delphis',
+  'Vireo', 'Taren', 'Ephyra', 'Nyssa', 'Maris', 'Coris', 'Astraea', 'Veridia',
+] as const;
+
+const V2_DWARF_NAMES = [
+  'Kora', 'Tarn', 'Pyre', 'Onyx', 'Sable', 'Glint', 'Skarn', 'Cairn',
+  'Brine', 'Rime', 'Shard', 'Flint', 'Umber', 'Brim', 'Marrow', 'Vesper',
+] as const;
+
+const V2_MOON_NAMES = [
+  'Ixia', 'Luma', 'Nox', 'Pael', 'Sora', 'Tavi', 'Vey', 'Zia',
+  'Ryn', 'Ona', 'Kiri', 'Fenn', 'Lira', 'Eri', 'Jyn', 'Bram',
+  'Hala', 'Tula', 'Olin', 'Kael', 'Cora', 'Mire', 'Orin', 'Nia',
+] as const;
+
+const V2_COMET_SURNAMES = [
+  'Kestrel', 'Vael', 'Soren', 'Halcyon', 'Boreal', 'Thalen', 'Kova', 'Dris',
+  'Maris', 'Cairn', 'Aurelia', 'Zeph',
+] as const;
+
+function nextV2Name(
+  rng: ReturnType<typeof createRng>,
+  pool: readonly string[],
+  used: Set<string>,
+  fallbackPrefix: string,
+): string {
+  const start = rng.int(0, pool.length - 1);
+  for (let i = 0; i < pool.length; i += 1) {
+    const cand = pool[(start + i) % pool.length]!;
+    if (!used.has(cand)) {
+      used.add(cand);
+      return cand;
+    }
+  }
+  let suffix = 1;
+  while (used.has(`${fallbackPrefix}-${suffix}`)) suffix += 1;
+  const fallback = `${fallbackPrefix}-${suffix}`;
+  used.add(fallback);
+  return fallback;
+}
+
 /**
  * Structure: everything that does not depend on `t`. Same `(seed, address)` always produces the
  * same system, on any machine, in any order of evaluation.
@@ -250,6 +294,11 @@ export function generateSystem(seed: string, address: Address): StarSystem {
   // The sector rung is transparent to content (ADR-0023).
   const key = contentKey(seed, address, 'system', SYSTEM_VERSION);
   const rng = createRng(fnv1a32(key));
+  const useV2Names = address.version === 2;
+  const nameRng = useV2Names
+    ? createRng(fnv1a32(`${seed}|${formatAddress(address)}|body-names|v2`))
+    : null;
+  const usedNames = new Set<string>();
 
   const starClass = rng.pick<StarClass>(['M', 'M', 'M', 'M', 'K', 'K', 'K', 'G', 'G', 'F', 'A']);
   const star = starProfile(starClass);
@@ -293,12 +342,13 @@ export function generateSystem(seed: string, address: Address): StarSystem {
         }
       : null;
 
-    const moons = generateProceduralMoons(rng, id, planetClass, radiusM, rings);
+    const moons = generateProceduralMoons(rng, id, planetClass, radiusM, rings, nameRng, usedNames);
+    const name = nameRng ? nextV2Name(nameRng, V2_PLANET_NAMES, usedNames, 'World') : id;
 
     return {
       id,
       index,
-      name: id,
+      name,
       class: planetClass,
       semiMajorAxisM: semiMajor,
       radiusM,
@@ -376,7 +426,9 @@ export function generateSystem(seed: string, address: Address): StarSystem {
     dwarfPlanets.push({
       id: `dwarf-${d + 1}`,
       index: d,
-      name: `${String.fromCharCode(98 + count + d)}-dwarf`,
+      name: nameRng
+        ? nextV2Name(nameRng, V2_DWARF_NAMES, usedNames, 'Dwarf')
+        : `${String.fromCharCode(98 + count + d)}-dwarf`,
       class: dClass,
       semiMajorAxisM: dAxisM,
       radiusM: dRadiusM,
@@ -399,10 +451,15 @@ export function generateSystem(seed: string, address: Address): StarSystem {
   }
 
   const cometAxisM = outermost.semiMajorAxisM * rng.range(0.55, 1.4);
+  const cometName = nameRng
+    ? nameRng.chance(0.55)
+      ? `${nameRng.int(2, 99)}P/${nameRng.pick(V2_COMET_SURNAMES)}`
+      : `C/${nameRng.pick(V2_COMET_SURNAMES)}`
+    : 'C/1';
   const comets: Comet[] = [
     {
       id: 'comet-1',
-      name: 'C/1',
+      name: cometName,
       semiMajorAxisM: cometAxisM,
       eccentricity: rng.range(0.72, 0.93),
       inclinationRad: rng.range(24, 148) * DEG,
@@ -425,6 +482,8 @@ function generateProceduralMoons(
   planetClass: PlanetClass,
   planetRadiusM: number,
   rings: RingSystem | null,
+  nameRng: ReturnType<typeof createRng> | null = null,
+  usedNames?: Set<string>,
 ): Moon[] {
   const moonCount =
     planetClass === 'gas'
@@ -453,9 +512,13 @@ function generateProceduralMoons(
           : 'rock';
     const radiusM = planetRadiusM * rng.range(0.035, 0.14);
     const incDeg = rng.chance(0.15) ? rng.range(135, 168) : rng.range(0.2, 7.5);
+    const moonName =
+      nameRng && usedNames
+        ? nextV2Name(nameRng, V2_MOON_NAMES, usedNames, `${parentId}-moon`)
+        : `${parentId}-${i + 1}`;
     moons.push({
       id: `${parentId}-${i + 1}`,
-      name: `${parentId}-${i + 1}`,
+      name: moonName,
       parentId,
       class: mClass,
       semiMajorAxisM: orbitM,
@@ -605,6 +668,7 @@ export function exaggerationFactor(planet: Planet, system: StarSystem): number {
  */
 export function describeSystem(system: StarSystem): string {
   const count = system.planets.length;
+  if (count === 0) return `${system.star.class}-type · 0 planets`;
   const factors = system.planets.map((planet) => exaggerationFactor(planet, system));
   const low = Math.round(Math.min(...factors));
   const high = Math.round(Math.max(...factors));

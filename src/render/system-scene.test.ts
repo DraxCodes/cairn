@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { parseAddressOrThrow } from '../frame/address';
 import {
   APPROACH_SYSTEM_MAX_DIST_M,
+  BODY_MESH_KIND,
+  BODY_VISUAL_PROFILE,
   NEAR_UNITS,
   STAR_CORE_RADIUS,
   STAR_DISPLAY_RADIUS,
@@ -10,12 +12,17 @@ import {
   computeApproachSystemLod,
   defaultSystemCamera,
   displayScaleM,
+  hasAtmosphereShell,
   hueToRgb,
   planetColor,
+  resolveBodyMeshKind,
+  resolveBodyOblateness,
+  resolveBodyVisualProfile,
 } from './system-scene';
 import { FOV_Y_RAD, cameraBasis, projectPoint } from './camera';
 import {
   AU_M,
+  describeSystem,
   displayOrbitRadius,
   displayPosition,
   generateSystem,
@@ -470,5 +477,103 @@ describe('presentation constants', () => {
         expect(innermostDistUnits).toBeGreaterThan(frame.starCoreRadius);
       }
     }
+  });
+
+  it('assigns distinct Sol and procedural visual profiles, 3D mesh kinds, and oblateness bounds', () => {
+    const solFrame = buildSceneFrame(SOL_SYSTEM, defaultSystemCamera(SOL_SYSTEM), 3600, ASPECT);
+    expect(solFrame.starTemperatureK).toBe(SOL_SYSTEM.star.temperatureK);
+
+    const byId = new Map(solFrame.bodies.map((b) => [b.id, b]));
+    expect(byId.get('venus')?.visualProfile).toBe(BODY_VISUAL_PROFILE.venusCloud);
+    expect(byId.get('earth')?.visualProfile).toBe(BODY_VISUAL_PROFILE.earthOcean);
+    expect(byId.get('mars')?.visualProfile).toBe(BODY_VISUAL_PROFILE.marsDesert);
+    expect(byId.get('jupiter')?.visualProfile).toBe(BODY_VISUAL_PROFILE.jupiterStorm);
+    expect(byId.get('saturn')?.visualProfile).toBe(BODY_VISUAL_PROFILE.saturnBand);
+    expect(byId.get('uranus')?.visualProfile).toBe(BODY_VISUAL_PROFILE.uranusIceGiant);
+    expect(byId.get('neptune')?.visualProfile).toBe(BODY_VISUAL_PROFILE.neptuneIceGiant);
+    expect(byId.get('io')?.visualProfile).toBe(BODY_VISUAL_PROFILE.volcanicSulfur);
+    expect(byId.get('europa')?.visualProfile).toBe(BODY_VISUAL_PROFILE.cryoLineae);
+    expect(byId.get('ganymede')?.visualProfile).toBe(BODY_VISUAL_PROFILE.cryoLineae);
+    expect(byId.get('titan')?.visualProfile).toBe(BODY_VISUAL_PROFILE.titanHaze);
+    expect(byId.get('pluto')?.visualProfile).toBe(BODY_VISUAL_PROFILE.plutoTholin);
+    expect(byId.get('haumea')?.meshKind).toBe(BODY_MESH_KIND.triaxial);
+    expect(byId.get('phobos')?.meshKind).toBe(BODY_MESH_KIND.asteroidA);
+    expect(byId.get('halley')?.meshKind).toBe(BODY_MESH_KIND.cometNucleus);
+    expect(byId.get('halley')?.visualProfile).toBe(BODY_VISUAL_PROFILE.cometNucleus);
+    expect(hasAtmosphereShell(byId.get('earth')!)).toBe(true);
+    expect(hasAtmosphereShell(byId.get('halley')!)).toBe(false);
+    expect(byId.get('saturn')?.oblateness).toBeLessThan(0.92);
+    expect(byId.get('earth')?.oblateness).toBe(1);
+
+    const beltFrame = buildSceneFrame(SOL_SYSTEM, defaultSystemCamera(SOL_SYSTEM), 0, ASPECT, 1080, 0, {
+      focusedBodyId: 'main-asteroid-belt',
+      focusBlend: 1,
+    });
+    const vesta = beltFrame.bodies.find((b) => b.id === 'main-asteroid-belt-rock-0')!;
+    expect(vesta.visualProfile).toBe(BODY_VISUAL_PROFILE.craggyAsteroid);
+    expect(vesta.meshKind).toBe(BODY_MESH_KIND.asteroidA);
+    expect(hasAtmosphereShell(vesta)).toBe(false);
+
+    // Procedural fallback classification covers thick-cloud, temperate super-earth, and ice giants.
+    expect(
+      resolveBodyVisualProfile({
+        id: 'proc-super-earth-ocean',
+        bodyKind: 'planet',
+        surfaceClass: 1,
+        atmosphere: 0.45,
+        hue: 0.5,
+        surfaceSeed: 0.3,
+      }),
+    ).toBe(BODY_VISUAL_PROFILE.earthOcean);
+    expect(
+      resolveBodyVisualProfile({
+        id: 'proc-cloud',
+        bodyKind: 'planet',
+        surfaceClass: 1,
+        atmosphere: 0.9,
+        hue: 0.5,
+        surfaceSeed: 0.3,
+      }),
+    ).toBe(BODY_VISUAL_PROFILE.venusCloud);
+    expect(
+      resolveBodyVisualProfile({
+        id: 'proc-neptune',
+        bodyKind: 'planet',
+        surfaceClass: 2,
+        atmosphere: 0.7,
+        hue: 0.72,
+        surfaceSeed: 0.4,
+      }),
+    ).toBe(BODY_VISUAL_PROFILE.neptuneIceGiant);
+    expect(
+      resolveBodyMeshKind({
+        id: 'proc-ast',
+        bodyKind: 'asteroid',
+        surfaceClass: 7,
+        surfaceSeed: 0.5,
+      }),
+    ).toBe(BODY_MESH_KIND.asteroidB);
+    expect(
+      resolveBodyOblateness({
+        id: 'proc-gas',
+        bodyKind: 'planet',
+        surfaceClass: 3,
+        surfaceSeed: 0.2,
+      }),
+    ).toBeLessThan(0.95);
+  });
+
+  it('keeps an empty 0-planet StarSystem at 5 AU scale with a finite description', () => {
+    const empty: StarSystem = {
+      version: 1,
+      star: SYSTEM.star,
+      planets: [],
+    };
+    expect(displayScaleM(empty)).toBe(5 * AU_M);
+    expect(describeSystem(empty)).toBe(`${empty.star.class}-type · 0 planets`);
+    const cam = defaultSystemCamera(empty);
+    const frame = buildSceneFrame(empty, cam, 0, ASPECT);
+    expect(Number.isFinite(frame.starRadius)).toBe(true);
+    expect(frame.bodies.length).toBe(0);
   });
 });

@@ -14,6 +14,7 @@ import { sectorCountForSize, sectorIndexForAngle } from '../levels';
 import {
   AU_M,
   buildCatalogPlanet,
+  generateSystem,
   starProfile,
   type Planet,
   type Star,
@@ -80,12 +81,17 @@ function defaultNodeColor(entry: CatalogNodeEntry): Rgb {
   }
 }
 
-function buildCatalogStarSystem(entry: CatalogNodeEntry): StarSystem | null {
+function buildCatalogStarSystem(entry: CatalogNodeEntry, address: Address): StarSystem | null {
   if (entry.kind !== 'star-system') return null;
   const spec = entry.starSystem;
   if (!spec) return null;
   const star = resolveCatalogStar(spec.spectralClass ?? 'G');
-  const planets: Planet[] = (spec.planets ?? []).map((p, index) =>
+  if (!spec.planets || spec.planets.length === 0) {
+    const generated = generateSystem('cairn-catalog', address);
+    return { ...generated, star };
+  }
+  const sortedPlanets = [...spec.planets].sort((a, b) => a.semiMajorAxisAu - b.semiMajorAxisAu);
+  const planets: Planet[] = sortedPlanets.map((p, index) =>
     buildCatalogPlanet({
       index,
       name: p.name,
@@ -247,7 +253,7 @@ export class CatalogRegistry {
         color: defaultNodeColor(entry),
         brightness: entry.brightness ?? (entry.kind === 'nebula' ? 0.92 : 0.95),
         size: entry.size ?? (entry.kind === 'nebula' ? 1.55 : 1.35),
-        system: buildCatalogStarSystem(entry),
+        system: buildCatalogStarSystem(entry, address),
       };
 
       const prev = this.nodeByAddr.get(addressStr);

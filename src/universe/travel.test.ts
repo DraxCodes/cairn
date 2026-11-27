@@ -232,4 +232,13 @@ describe('planTravel', () => {
     planTravel(SEED, from, to);
     expect([formatAddress(from), formatAddress(to)]).toEqual(before);
   });
+
+  it('resolves distinct root positions for sibling v2 nebula interior POIs', () => {
+    const poiA = rootPosition('ugb-0', parseAddressOrThrow('v2/2.-4.3.1.4.7444.3'));
+    const poiB = rootPosition('ugb-0', parseAddressOrThrow('v2/2.-4.3.1.4.7444.7'));
+    expect(poiA).not.toBeNull();
+    expect(poiB).not.toBeNull();
+    const sepM = Math.hypot(poiB!.x - poiA!.x, poiB!.y - poiA!.y, poiB!.z - poiA!.z);
+    expect(sepM).toBeGreaterThan(LY_M);
+  });
 });

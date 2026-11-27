@@ -98,6 +98,31 @@ fn vs_star(
   // Attenuate distant Milky Way stars behind the in-galaxy molecular dust band (`sky-dust.wgsl`),
   // while leaving nearby foreground stars (`< ~400 ly`) unextinguished in front of the Great Rift.
   var star_color = color;
+  if (spin != 0.0 && disc_r > 0.0 && sky_params.camera_pos.w >= 1.5) {
+    let c = galaxy.disc_centre_radius.xyz;
+    let n = normalize(galaxy.disc_normal_spin.xyz);
+    let rel = rotated_center - c;
+    let axial = dot(n, rel);
+    let rel_perp = rel - n * axial;
+    let r_norm = length(rel_perp) / disc_r;
+    let wave_w = smoothstep(0.18, 0.35, r_norm);
+    if (wave_w > 0.001) {
+      let g_u_raw = sky_params.gal_u.xyz - n * dot(sky_params.gal_u.xyz, n);
+      let g_u = normalize(select(vec3f(1.0, 0.0, 0.0), g_u_raw, dot(g_u_raw, g_u_raw) > 1e-6));
+      let g_v = cross(g_u, n);
+      let u_r = dot(rel_perp, g_u);
+      let v_r = dot(rel_perp, g_v);
+      let pat_a = spin * 0.28 * galaxy.frame_info.w;
+      let cp = cos(pat_a);
+      let sp = sin(pat_a);
+      let up = u_r * cp - v_r * sp;
+      let vp = u_r * sp + v_r * cp;
+      let pitch = clamp(sky_params.gal_cam_pos.w, 1.2, 4.0);
+      let arm_wave = 0.5 + 0.5 * cos((atan2(vp, up) - log(max(r_norm, 0.045)) * pitch) * sky_params.camera_pos.w);
+      let mod_gain = mix(1.0, 0.90 + 0.16 * arm_wave, wave_w);
+      star_color = vec4f(star_color.rgb * mod_gain, star_color.a);
+    }
+  }
   let center_len = length(rotated_center);
   if (
     sky_params.cam_forward.w > 0.001 &&
@@ -116,7 +141,7 @@ fn vs_star(
         noise_lut,
         noise_sampler,
       );
-      star_color = vec4f(color.rgb * mix(vec3f(1.0), trans, local_bubble), color.a);
+      star_color = vec4f(star_color.rgb * mix(vec3f(1.0), trans, local_bubble), star_color.a);
     }
   }
   out.color = star_color;

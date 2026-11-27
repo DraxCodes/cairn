@@ -95,10 +95,9 @@ fn unrotate_gal_xz(xz: vec2f, r: f32, p: SkyParams) -> vec2f {
   if (spin == 0.0 || p.camera_ori.w == 0.0) {
     return xz;
   }
-  let r_core = 0.14;
-  let r_clamp = max(r, 0.015);
-  let omega = spin * (r_core * tanh(r_clamp / r_core)) / r_clamp;
-  let angle = omega * p.camera_ori.w;
+  let _unused_r = r * 0.0;
+  let omega_p = spin * 0.28 + _unused_r;
+  let angle = omega_p * p.camera_ori.w;
   let ca = cos(angle);
   let sa = sin(angle);
   return vec2f(xz.x * ca - xz.y * sa, xz.x * sa + xz.y * ca);
@@ -109,6 +108,7 @@ fn sample_gal_cloud_field(
   p: SkyParams,
   lut: texture_3d<f32>,
   samp: sampler,
+  step_dt: f32,
 ) -> GalCloudSample {
   let r = length(p_gal.xz);
   let disk_h = clamp(p.gal_normal.w, 0.035, 0.16);
@@ -124,18 +124,24 @@ fn sample_gal_cloud_field(
     + vec3f((n_macro.r - 0.5) * 0.16, (n_macro.g - 0.5) * 0.10, -(n_macro.r - 0.5) * 0.16);
   let n_cloud = textureSampleLevel(lut, samp, q_cloud, 0.0);
 
-  let pitch = clamp(p.gal_cam_pos.w, 1.2, 4.0);
-  let theta = atan2(xz.y, xz.x);
-  let log_r = log(max(r, 0.055));
-  let arm_phase = (theta - log_r * pitch) * 4.0 + (n_macro.r - 0.5) * 1.35;
-  let arm_wave = 0.5 + 0.5 * cos(arm_phase);
-  // Cold molecular dust spurs peak along the inner/concave edge of spiral arms.
-  let dust_arm = 0.5 + 0.5 * cos(arm_phase + 0.65);
+  let arm_count = p.camera_pos.w;
+  var arm_wave = 0.5;
+  var dust_arm = 0.5;
+  if (arm_count >= 1.5) {
+    let pitch = clamp(p.gal_cam_pos.w, 1.2, 4.0);
+    let theta = atan2(xz.y, xz.x);
+    let log_r = log(max(r, 0.055));
+    let arm_phase = (theta - log_r * pitch) * arm_count + (n_macro.r - 0.5) * 1.35;
+    arm_wave = 0.5 + 0.5 * cos(arm_phase);
+    // Cold molecular dust spurs peak along the inner/concave edge of spiral arms.
+    dust_arm = 0.5 + 0.5 * cos(arm_phase + 0.65);
+  }
 
   let warp_y = (n_macro.r - 0.5) * 0.052 + (n_cloud.r - 0.5) * 0.020;
-  let y_dust = (p_gal.y - warp_y) / (disk_h * 0.30);
-  let vert_dust = exp(-y_dust * y_dust);
-  let y_spur = (abs(p_gal.y - warp_y) - disk_h * 0.38) / (disk_h * 0.25);
+  let eff_dust_h = max(disk_h * 0.32, step_dt * 0.55);
+  let y_dust = (p_gal.y - warp_y) / eff_dust_h;
+  let vert_dust = exp(-y_dust * y_dust) * ((disk_h * 0.32) / eff_dust_h);
+  let y_spur = (abs(p_gal.y - warp_y) - disk_h * 0.38) / max(disk_h * 0.25, step_dt * 0.45);
   let spur_vert = exp(-y_spur * y_spur) * 0.24;
 
   // Bimodal cloud mask carves bold dark Great Rift complexes inside bright star-cloud banks.
@@ -172,7 +178,7 @@ fn eval_gal_dust_sigma(
   if (r > GAL_VOL_R_MAX || abs(p_gal.y) > disk_h * 2.1) {
     return 0.0;
   }
-  return sample_gal_cloud_field(p_gal, p, lut, samp).dust_sigma;
+  return sample_gal_cloud_field(p_gal, p, lut, samp, 0.0).dust_sigma;
 }
 
 fn eval_milky_way_volume(
@@ -192,8 +198,8 @@ fn eval_milky_way_volume(
     return MilkyWayVolumeSample(vec3f(0.0), vec3f(1.0));
   }
 
-  let steps: i32 = 32;
-  let jitter = fract(52.9829189 * fract(dot(frag_xy, vec2f(0.06711056, 0.00583715))));
+  let steps: i32 = 16;
+  let jitter = 0.5 + (fract(52.9829189 * fract(dot(frag_xy, vec2f(0.06711056, 0.00583715)))) - 0.5) * 0.50;
 
   let hii_den = clamp(p.gal_core_col.w, 0.0, 1.4);
   let bulge_factor = clamp(p.gal_arm_col.w, 0.25, 1.4);
@@ -205,30 +211,30 @@ fn eval_milky_way_volume(
   var accum = vec3f(0.0);
 
   for (var i = 0; i < steps; i = i + 1) {
-    // Front-weighted steps with bounded jitter prevent both banding and pixel stipple.
-    let u = (f32(i) + 0.35 + 0.30 * jitter) / f32(steps);
+    // Stratified front-weighted steps with anti-aliased sheet thickness avoid both striping and stipple.
+    let u = (f32(i) + jitter) / f32(steps);
     let t = t_near + span * (0.42 * u + 0.58 * u * u);
     let dt = span * (0.42 + 1.16 * u) / f32(steps);
 
     let dust_near = smoothstep(0.008, 0.045, t);
-    let emis_near = smoothstep(0.030, 0.160, t);
+    let emis_near = smoothstep(0.012, 0.055, t);
     if (dust_near <= 0.001 && emis_near <= 0.001) {
       continue;
     }
 
     let p_gal = ro + rd * t;
-    let c = sample_gal_cloud_field(p_gal, p, lut, samp);
+    let c = sample_gal_cloud_field(p_gal, p, lut, samp, dt);
 
     let y_star = p_gal.y / (c.disk_h * 1.05);
     let vert_star = exp(-y_star * y_star);
-    let rad_star = smoothstep(1.42, 0.72, c.r) * exp(-max(0.0, c.r - 0.10) * 1.55);
+    let rad_star = smoothstep(1.42, 0.72, c.r) * exp(-max(0.0, c.r - 0.10) * 1.18);
     let cloud_base = c.n_macro.r * 0.50 + c.n_cloud.g * 0.32 + c.n_cloud.r * 0.18;
     let cloud_wisp = smoothstep(0.24, 0.82, cloud_base);
 
     let bulge_pos = vec2f(c.r / 0.28, p_gal.y / (c.disk_h * 1.65));
     let bulge = bulge_factor * exp(-dot(bulge_pos, bulge_pos) * 1.50);
 
-    let disc_glow = rad_star * vert_star * (0.28 + 0.72 * cloud_wisp) * (0.55 + 0.65 * c.arm_wave);
+    let disc_glow = rad_star * vert_star * (0.36 + 0.64 * cloud_wisp) * (0.55 + 0.65 * c.arm_wave);
     let radial_band = mix(arm_tint, mid_tint, exp(-c.r * 1.65));
     let star_col = mix(radial_band, core_tint, exp(-c.r * 2.85));
     let hii_mask = smoothstep(0.58, 0.86, cloud_base) * c.arm_wave * rad_star * vert_star * hii_den;
@@ -243,6 +249,9 @@ fn eval_milky_way_volume(
 
     accum = accum + trans * step_scatter;
     trans = trans * step_trans;
+    if (max(trans.r, max(trans.g, trans.b)) < 0.02) {
+      break;
+    }
   }
 
   return MilkyWayVolumeSample(accum, trans);
@@ -271,7 +280,7 @@ fn eval_milky_way_dust_trans(
     return vec3f(1.0);
   }
 
-  let steps: i32 = 10;
+  let steps: i32 = 4;
   var tau = 0.0;
   for (var i = 0; i < steps; i = i + 1) {
     let u = (f32(i) + 0.5) / f32(steps);

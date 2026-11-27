@@ -11,6 +11,8 @@ import { cameraBasis, FOV_Y_RAD, multiply, reverseZProjection, viewFromBasis, ty
 import type { RootPosition } from '../universe/layout';
 import { MPC_M } from '../universe/layout';
 import {
+  LOCAL_CELL_SIZE_M,
+  SUPER_CELL_SIZE_M,
   galaxyDiscBasis,
   galaxyRecipe,
   queryDeepField,
@@ -64,6 +66,44 @@ export interface V2FieldHit {
   readonly screenX: number;
   readonly screenY: number;
   readonly radiusPx: number;
+  readonly majorAxisPx: number;
+  readonly minorAxisPx: number;
+  readonly axisCos: number;
+  readonly axisSin: number;
+}
+
+/** Pick the closest visible hit whose projected 2D ellipse contains `(x, y)` in device px. */
+export function pickV2FieldHit(
+  hits: readonly V2FieldHit[],
+  x: number,
+  y: number,
+): V2FieldHit | null {
+  let best: V2FieldHit | null = null;
+  let bestNormSq = Infinity;
+  let bestSize = Infinity;
+  for (const hit of hits) {
+    const dx = x - hit.screenX;
+    const dy = y - hit.screenY;
+    const u = dx * hit.axisCos + dy * hit.axisSin;
+    const v = -dx * hit.axisSin + dy * hit.axisCos;
+    const a = Math.max(1, hit.majorAxisPx);
+    const b = Math.max(1, hit.minorAxisPx);
+    const normSq = (u * u) / (a * a) + (v * v) / (b * b);
+    if (normSq > 1) continue;
+    if (normSq < bestNormSq - 1e-4 || (Math.abs(normSq - bestNormSq) <= 1e-4 && a < bestSize)) {
+      best = hit;
+      bestNormSq = normSq;
+      bestSize = a;
+    }
+  }
+  return best;
+}
+
+function smoothstep01(edge0: number, edge1: number, x: number): number {
+  const span = edge1 - edge0;
+  if (Math.abs(span) < 1e-12) return x >= edge1 ? 1 : 0;
+  const t = Math.max(0, Math.min(1, (x - edge0) / span));
+  return t * t * (3 - 2 * t);
 }
 
 export interface V2BodyFrame {
@@ -129,6 +169,10 @@ interface PreparedSkyObject {
 const preparedSkyCache = new WeakMap<SpatialObject, { seed: string; data: PreparedSkyObject }>();
 const homeBasisCache = new WeakMap<GalaxyRecipe, { u: Vec3; v: Vec3 }>();
 const homeSaltCache = new Map<string, number>();
+
+function galaxyBodySalt(seed: string, objectAddress: Address): number {
+  return (fnv1a32(`${seed}|${objectAddress.levels.join('.')}`) % 10000) / 100;
+}
 
 function getPreparedSkyObject(seed: string, obj: SpatialObject): PreparedSkyObject {
   const cached = preparedSkyCache.get(obj);
@@ -319,10 +363,11 @@ export function writeV2BodyFrame(
       discBasis = { u: full.u, v: full.v };
       homeBasisCache.set(originRecipe, discBasis);
     }
-    let salt = homeSaltCache.get(seed);
+    const homeKey = `${seed}|${originAddress.levels.join('.')}`;
+    let salt = homeSaltCache.get(homeKey);
     if (salt === undefined) {
-      salt = (fnv1a32(`${seed}|home-body`) % 10000) / 100;
-      homeSaltCache.set(seed, salt);
+      salt = galaxyBodySalt(seed, originAddress);
+      homeSaltCache.set(homeKey, salt);
     }
 
     packBodyInstance(
@@ -351,7 +396,7 @@ export function writeV2BodyFrame(
       originRecipe.coreColor,
       originRecipe.hiiDensity,
       originRecipe.outerArmColor,
-      radiusUnits,
+      -radiusUnits,
     );
     write += 1;
   }
@@ -364,6 +409,8 @@ export function writeV2BodyFrame(
   const hits: V2FieldHit[] = [];
   let localCount = 0;
   let deepCount = 0;
+  const localLimitM = (V2_LOCAL_QUERY_RADIUS_CELLS + 0.5) * LOCAL_CELL_SIZE_M;
+  const deepLimitM = (V2_DEEP_QUERY_RADIUS_SUPER_CELLS + 0.5) * SUPER_CELL_SIZE_M;
 
   const emitSkyObject = (obj: SpatialObject, isDeep: boolean): void => {
     if (write >= V2_BODY_MAX_INSTANCES) return;
@@ -375,22 +422,49 @@ export function writeV2BodyFrame(
     const distanceM = Math.sqrt(dx * dx + dy * dy + dz * dz);
     if (!(distanceM > 0)) return;
 
-    // Project camera-relative direction onto view basis for fast frustum culling + hit-box position.
+    const prep = getPreparedSkyObject(seed, obj);
+    // Keep nearby giant galaxies (e.g. Milky Way seen from LMC) drawn even as their centre passes
+    // slightly behind the near plane, while keeping hover hits strictly in front of the camera.
     const camDot = dx * fwdX + dy * fwdY + dz * fwdZ;
-    if (camDot <= 0) return;
+    if (obj.kind === 'galaxy') {
+      if (camDot <= -prep.radiusM * 1.4) return;
+    } else if (camDot <= 0) {
+      return;
+    }
 
+    const projDot = camDot > prep.radiusM * 0.25 ? camDot : Math.max(camDot, prep.radiusM * 0.25);
     const rightDot = dx * rightX + dy * rightY + dz * rightZ;
     const upDot = dx * upX + dy * upY + dz * upZ;
-    const ndcX = (rightDot / camDot) * ndcScaleX;
-    const ndcY = (upDot / camDot) * ndcScaleY;
+    const ndcX = (rightDot / projDot) * ndcScaleX;
+    const ndcY = (upDot / projDot) * ndcScaleY;
 
-    // Allow generous margin so large nearby galaxies whose edges enter the frame still render.
-    if (ndcX > 1.35 || ndcX < -1.35 || ndcY > 1.35 || ndcY < -1.35) return;
+    // Expand NDC margin by projected angular radius so nearby galaxies never clip at viewport edges.
+    const angMarginX =
+      obj.kind === 'galaxy' ? Math.min(2.2, (prep.radiusM / projDot) * ndcScaleX * 1.6) : 0.05;
+    const angMarginY =
+      obj.kind === 'galaxy' ? Math.min(2.2, (prep.radiusM / projDot) * ndcScaleY * 1.6) : 0.05;
+    if (
+      ndcX > 1.35 + angMarginX ||
+      ndcX < -(1.35 + angMarginX) ||
+      ndcY > 1.35 + angMarginY ||
+      ndcY < -(1.35 + angMarginY)
+    ) {
+      return;
+    }
 
-    const screenX = (ndcX * 0.5 + 0.5) * viewportWidthPx;
-    const screenY = (0.5 - ndcY * 0.5) * viewportHeightPx;
+    const limitM = isDeep ? deepLimitM : localLimitM;
+    const boxDistM = Math.max(Math.abs(dx), Math.abs(dy), Math.abs(dz));
+    const fadeStartM = limitM * 0.88;
+    let windowFade = 1;
+    if (boxDistM > fadeStartM) {
+      const u = Math.max(0, Math.min(1, (limitM - boxDistM) / (limitM - fadeStartM)));
+      windowFade = u * u * (3 - 2 * u);
+    }
+    if (windowFade <= 0.005) return;
 
-    const prep = getPreparedSkyObject(seed, obj);
+    const screenX = camDot > 0 ? ((rightDot / camDot) * ndcScaleX * 0.5 + 0.5) * viewportWidthPx : -1;
+    const screenY = camDot > 0 ? (0.5 - (upDot / camDot) * ndcScaleY * 0.5) * viewportHeightPx : -1;
+
     const cx = dx * invScaleM;
     const cy = dy * invScaleM;
     const cz = dz * invScaleM;
@@ -399,15 +473,24 @@ export function writeV2BodyFrame(
       const apparentRadiusPx = (prep.radiusM / distanceM) * focalPx;
       // Enforce a subtle minimum angular size so distant galaxies remain visible pinpoint/miniature
       // gems rather than collapsing below sub-pixel visibility or turning into oversized blurs.
-      const minPx = isDeep ? 1.5 : 2.1;
+      const minPx = isDeep ? 2.0 : 2.5;
       const minRadiusM = minPx * distanceM * invFocalPx;
       const effectiveRadiusM = prep.radiusM > minRadiusM ? prep.radiusM : minRadiusM;
       const radiusUnits = effectiveRadiusM * invScaleM;
       const discU = prep.discU!;
       const discV = prep.discV!;
 
-      // Keep distant galaxies subtle and crisp while letting large nearby neighbors shine cleanly.
-      const brightness = isDeep ? 0.16 : Math.min(0.42, 0.18 + apparentRadiusPx * 0.0045);
+      // Ramp nearby/approaching galaxies smoothly up to 1.05 (matching `homeBodyOpacity`) so
+      // Hyperdrive A/B rebase and reciprocal Milky Way look-back never drop brightness.
+      let brightness: number;
+      if (isDeep) {
+        brightness = 0.34 * windowFade;
+      } else {
+        const distRatio = distanceM / Math.max(prep.radiusM, 1);
+        const approachT = 1 - smoothstep01(2.6, 10.0, distRatio);
+        const farLocalB = Math.min(0.56, 0.34 + apparentRadiusPx * 0.0028);
+        brightness = (farLocalB + (1.05 - farLocalB) * approachT) * windowFade;
+      }
 
       packBodyInstance(
         out,
@@ -439,17 +522,54 @@ export function writeV2BodyFrame(
       );
       write += 1;
 
-      const hitRadiusPx = apparentRadiusPx > 8 ? apparentRadiusPx : 8;
-      hits.push({
-        address: obj.address,
-        kind: 'galaxy',
-        name: prep.name,
-        subtitle: `${prep.subtitlePrefix} · ${formatDistanceLabel(distanceM)}`,
-        distanceM,
-        screenX,
-        screenY,
-        radiusPx: hitRadiusPx,
-      });
+      if (camDot > 0) {
+        let majorAxisPx = Math.max(8, apparentRadiusPx * 0.80);
+        let minorAxisPx = majorAxisPx;
+        let axisCos = 1;
+        let axisSin = 0;
+
+        if (prep.kindCode !== 2 && prep.discU && prep.discV) {
+          const nx = discU.y * discV.z - discU.z * discV.y;
+          const ny = discU.z * discV.x - discU.x * discV.z;
+          const nz = discU.x * discV.y - discU.y * discV.x;
+          const vx = -dx / distanceM;
+          const vy = -dy / distanceM;
+          const vz = -dz / distanceM;
+          const ndv = Math.abs(vx * nx + vy * ny + vz * nz);
+          const bulgeMinFrac = Math.max(0.24, prep.bulgeRadius * 0.95);
+          majorAxisPx = Math.max(8, apparentRadiusPx * 0.86);
+          minorAxisPx = Math.max(8, majorAxisPx * Math.max(bulgeMinFrac, ndv));
+
+          const hx = vy * nz - vz * ny;
+          const hy = vz * nx - vx * nz;
+          const hz = vx * ny - vy * nx;
+          const hLen = Math.hypot(hx, hy, hz);
+          if (hLen > 1e-4) {
+            const sx = (hx * rightX + hy * rightY + hz * rightZ) / hLen;
+            const sy = -((hx * upX + hy * upY + hz * upZ) / hLen);
+            const sLen = Math.hypot(sx, sy);
+            if (sLen > 1e-4) {
+              axisCos = sx / sLen;
+              axisSin = sy / sLen;
+            }
+          }
+        }
+
+        hits.push({
+          address: obj.address,
+          kind: 'galaxy',
+          name: prep.name,
+          subtitle: `${prep.subtitlePrefix} · ${formatDistanceLabel(distanceM)}`,
+          distanceM,
+          screenX,
+          screenY,
+          radiusPx: majorAxisPx,
+          majorAxisPx,
+          minorAxisPx,
+          axisCos,
+          axisSin,
+        });
+      }
     } else {
       // Intergalactic rogue star, black hole, or megastructure — enforce a visible beacon footprint
       // so the user can actually spot and visit intergalactic anomalies across Mpc voids.
@@ -505,6 +625,10 @@ export function writeV2BodyFrame(
         screenX,
         screenY,
         radiusPx: 10,
+        majorAxisPx: 10,
+        minorAxisPx: 10,
+        axisCos: 1,
+        axisSin: 0,
       });
     }
 

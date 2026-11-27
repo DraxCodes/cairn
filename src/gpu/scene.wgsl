@@ -1,5 +1,6 @@
-// The star system: lit planets/moons/dwarfs, shadowed planetary rings, emissive star billboard,
-// 3D Keplerian orbit lines, GPU-instanced minor-body belts/Trojans, and comet tails.
+// The star system: high-fidelity planets/moons/dwarfs/asteroids/comets, Rayleigh+Mie
+// atmospheric shells, micro-structured planetary rings, convective host star photosphere &
+// coronal streamers, 3D Keplerian orbit lines, faceted belt rocks, and filamented comet tails.
 //
 // Coordinates arrive **camera-relative** in display units (1 unit = the outermost major planet orbit).
 // The CPU has already subtracted the camera in double precision (ADR-0008).
@@ -16,25 +17,39 @@ struct Scene {
   camera_up: vec4f,
   // x: seconds, y: body count, z: near plane, w: aspect.
   frame_meta: vec4f,
-  // x: shared crossfade `lod`, y: focal pixels, z: star minimum px, w: reserved.
+  // x: shared crossfade `lod`, y: focal pixels, z: star minimum px, w: galaxy handoff lod.
   lod_meta: vec4f,
+  // x: starTemperatureK, y: wallSpinTime, z: starSeed, w: reserved.
+  star_info: vec4f,
+  // xyz: camera forward unit vector, w: reserved.
+  camera_forward: vec4f,
 };
 
 @group(0) @binding(0) var<uniform> scene: Scene;
+@group(1) @binding(0) var noise_lut: texture_3d<f32>;
+@group(1) @binding(1) var noise_sampler: sampler;
 
-struct PlanetOut {
-  @builtin(position) position: vec4f,
-  @location(0) color: vec3f,
-  @location(1) atmosphere: f32,
-  @location(2) surface: vec3f,
-  // x: per-body seed, y: surface class (0..6), z: detail 0..1.
-  @location(3) extras: vec3f,
-  @location(4) light: vec3f,
-  @location(5) view: vec3f,
-  @location(6) fade: f32,
-  // x: ringInnerRatio, y: ringOuterRatio, z: ringOpacity, w: ringStyle
-  @location(7) ring_info: vec4f,
-};
+fn sample_lut(p: vec3f) -> vec4f {
+  return textureSampleLevel(noise_lut, noise_sampler, fract(p), 0.0);
+}
+
+fn lut_fbm(p: vec3f, seed: f32) -> f32 {
+  let s = vec3f(seed * 0.37, seed * 0.71, seed * 0.53);
+  let a = sample_lut(p * 0.14 + s).r;
+  let b = sample_lut(p * 0.31 + s * 1.7 + vec3f(0.23, 0.41, 0.17)).r;
+  return a * 0.65 + b * 0.35;
+}
+
+// --- coordinate transforms ----------------------------------------------------------------
+
+fn apply_body_transform(v: vec3f, spin: f32, tilt: f32) -> vec3f {
+  let cs = cos(spin);
+  let ss = sin(spin);
+  let spun = vec3f(cs * v.x + ss * v.z, v.y, -ss * v.x + cs * v.z);
+  let ct = cos(tilt);
+  let st = sin(tilt);
+  return vec3f(spun.x, ct * spun.y - st * spun.z, st * spun.y + ct * spun.z);
+}
 
 // Inverse of the surface rotation (spin about y, then tilt about x).
 fn to_local(v: vec3f, spin: f32, tilt: f32) -> vec3f {
@@ -46,6 +61,152 @@ fn to_local(v: vec3f, spin: f32, tilt: f32) -> vec3f {
   return vec3f(cs * untilted.x + ss * untilted.z, untilted.y, -ss * untilted.x + cs * untilted.z);
 }
 
+// --- ring density shared by rings & planet ring-shadows -----------------------------------
+
+fn saturn_ring_density(u: f32, seed: f32) -> f32 {
+  if (u <= 0.0 || u >= 1.0) {
+    return 0.0;
+  }
+  let lut = sample_lut(vec3f(u * 3.8 + seed, u * 9.5, seed * 2.1));
+  let resonance = 0.84 + 0.16 * sin(u * 210.0) * cos(u * 67.0) + 0.14 * (lut.a - 0.5);
+  if (u < 0.055) {
+    // D ring whisper
+    return smoothstep(0.0, 0.02, u) * (1.0 - smoothstep(0.04, 0.055, u)) * 0.08;
+  }
+  if (u < 0.22) {
+    // C (Crepe) ring with Maxwell & Colombo gaps
+    let c_edge = smoothstep(0.05, 0.08, u);
+    let maxwell = 1.0 - smoothstep(0.0, 0.008, abs(u - 0.165)) * 0.82;
+    let colombo = 1.0 - smoothstep(0.0, 0.006, abs(u - 0.115)) * 0.72;
+    return c_edge * (0.24 + 0.15 * sin(u * 130.0) + 0.08 * lut.r) * maxwell * colombo;
+  }
+  if (u < 0.60) {
+    // Dense B ring with rich radial resonance ringlets
+    let b_edge = smoothstep(0.205, 0.235, u) * (1.0 - smoothstep(0.585, 0.605, u));
+    let fine = 0.86 + 0.14 * sin(u * 340.0 + lut.r * 2.4) * resonance;
+    return clamp((0.76 + 0.24 * fine) * b_edge, 0.0, 1.0);
+  }
+  if (u < 0.67) {
+    // Cassini Division + thin Huygens ringlet
+    let huygens = exp(-pow((u - 0.628) / 0.004, 2.0)) * 0.28;
+    return 0.045 + huygens;
+  }
+  if (u < 0.96) {
+    // A ring with Encke & Keeler gaps
+    let encke = 1.0 - smoothstep(0.0, 0.011, abs(u - 0.882)) * 0.92;
+    let keeler = 1.0 - smoothstep(0.0, 0.005, abs(u - 0.946)) * 0.85;
+    let a_edge = smoothstep(0.665, 0.682, u) * (1.0 - smoothstep(0.945, 0.962, u));
+    return clamp((0.56 + 0.22 * resonance) * encke * keeler * a_edge, 0.0, 1.0);
+  }
+  // Braided F ring + subtle outer dust halo sheen
+  let f_ring = exp(-pow((u - 0.976) / 0.0055, 2.0)) * (0.48 + 0.22 * lut.b);
+  let dust_halo = smoothstep(0.95, 0.982, u) * (1.0 - smoothstep(0.985, 1.0, u)) * 0.10;
+  return clamp(f_ring + dust_halo, 0.0, 1.0);
+}
+
+fn outer_giant_ring_density(u: f32, seed: f32) -> f32 {
+  if (u <= 0.0 || u >= 1.0) {
+    return 0.0;
+  }
+  let lut = sample_lut(vec3f(u * 4.5 + seed, seed * 1.7, u * 7.2));
+  let r1 = exp(-pow((u - (0.24 + 0.08 * seed)) / 0.055, 2.0));
+  let r2 = exp(-pow((u - (0.56 - 0.05 * seed)) / 0.042, 2.0));
+  let r3 = exp(-pow((u - 0.86) / 0.032, 2.0));
+  let micro = 0.72 + 0.28 * sin(u * 185.0 + seed * 11.0) + 0.16 * (lut.a - 0.5);
+  return clamp((r1 * 0.52 + r2 * 0.86 + r3 * 0.74) * micro, 0.0, 1.0);
+}
+
+// --- analytic 3D Worley craters (height + gradient in one pass) -------------------------
+
+fn hash33_crater(cell: vec3f, salt: f32) -> vec3f {
+  var p3 = fract(cell * vec3f(0.1031, 0.1030, 0.0973) + vec3f(salt * 0.137));
+  p3 = p3 + dot(p3, p3.yxz + vec3f(33.33));
+  return fract((p3.xxy + p3.yxx) * p3.zyx);
+}
+
+// Returns vec4f(heightDelta, gradX, gradY, gradZ) in cell-scaled coordinates.
+fn crater_field(dir: vec3f, freq: f32, seed: f32, sparsity: f32) -> vec4f {
+  let p = dir * freq + vec3f(seed * 17.3, seed * 31.7, seed * 11.1);
+  let base_cell = floor(p);
+
+  var min_d2 = 4.0;
+  var best_diff = vec3f(0.0);
+  var best_hash = vec3f(0.5);
+
+  for (var dz = -1; dz <= 1; dz = dz + 1) {
+    for (var dy = -1; dy <= 1; dy = dy + 1) {
+      for (var dx = -1; dx <= 1; dx = dx + 1) {
+        let cell = base_cell + vec3f(f32(dx), f32(dy), f32(dz));
+        let h = hash33_crater(cell, seed);
+        if (h.y < sparsity) {
+          continue;
+        }
+        let center = cell + vec3f(0.18) + 0.64 * h;
+        let diff = p - center;
+        let d2 = dot(diff, diff);
+        if (d2 < min_d2) {
+          min_d2 = d2;
+          best_diff = diff;
+          best_hash = h;
+        }
+      }
+    }
+  }
+
+  if (min_d2 > 3.5) {
+    return vec4f(0.0);
+  }
+  let dist = sqrt(max(min_d2, 1e-8));
+  let radius = 0.16 + 0.30 * best_hash.x;
+  let r = dist / radius;
+  if (r >= 1.45) {
+    return vec4f(0.0);
+  }
+
+  let radial_dir = best_diff / dist;
+  let rim_arg = (r - 0.96) / 0.14;
+  let rim = exp(-rim_arg * rim_arg) * 0.28;
+  let drim_dr = rim * (-2.0 * rim_arg / 0.14);
+
+  var h_val = 0.0;
+  var dh_dr = 0.0;
+  if (r < 1.0) {
+    let bowl = (r * r - 1.0) * 0.68;
+    let dbowl_dr = 2.0 * r * 0.68;
+    // Subtle central peak on large craters.
+    let peak_w = smoothstep(0.32, 0.45, radius);
+    let peak = exp(-pow(r / 0.16, 2.0)) * 0.22 * peak_w;
+    let dpeak_dr = peak * (-2.0 * r / (0.16 * 0.16));
+    h_val = bowl + rim + peak;
+    dh_dr = dbowl_dr + drim_dr + dpeak_dr;
+  } else {
+    h_val = rim;
+    dh_dr = drim_dr;
+  }
+
+  let dh_dp = (dh_dr / radius) * freq;
+  return vec4f(h_val, radial_dir * dh_dp);
+}
+
+// --- planet vertex & fragment shaders -----------------------------------------------------
+
+struct PlanetOut {
+  @builtin(position) position: vec4f,
+  @location(0) color: vec3f,
+  @location(1) atmosphere: f32,
+  @location(2) surface: vec3f,
+  // x: per-body seed, y: surface class, z: detail 0..1.
+  @location(3) extras: vec3f,
+  @location(4) light: vec3f,
+  @location(5) view: vec3f,
+  @location(6) fade: f32,
+  // x: ringInnerRatio, y: ringOuterRatio, z: ringOpacity, w: ringStyle
+  @location(7) ring_info: vec4f,
+  @location(8) geom_normal: vec3f,
+  // x: visualProfile, y: oblateness, z: bodySeed2, w: radiusUnits
+  @location(9) visual_info: vec4f,
+};
+
 @vertex
 fn vs_planet(
   @location(0) local: vec3f,
@@ -56,26 +217,16 @@ fn vs_planet(
   @location(4) tilt_spin: vec4f,
   // Per-instance: detail (x), ringInnerRatio (y), ringOuterRatio (z), ringOpacity (w).
   @location(5) extra: vec4f,
+  // Per-instance: visualProfile (x), oblateness (y), bodySeed2 (z), reserved (w).
+  @location(6) visual_in: vec4f,
 ) -> PlanetOut {
-  var displaced = local;
-  if (i32(tilt_spin.w + 0.5) == 7) {
-    let seed_v = vec3f(tilt_spin.z * 7.3, tilt_spin.z * 13.1, tilt_spin.z * 19.7);
-    let lump1 = sin(local.x * 3.1 + seed_v.x) * cos(local.y * 2.7 + seed_v.y) * sin(local.z * 3.4 + seed_v.z);
-    let lump2 = sin(local.x * 6.3 - seed_v.z) * cos(local.z * 5.8 + seed_v.x);
-    let squash = vec3f(1.22, 0.78, 0.94);
-    displaced = local * squash * (1.0 + 0.24 * lump1 + 0.10 * lump2);
-  }
+  let oblateness = max(visual_in.y, 0.5);
+  let deformed = vec3f(local.x, local.y * oblateness, local.z);
+  let deformed_n = normalize(vec3f(local_normal.x, local_normal.y / oblateness, local_normal.z));
 
   let spin = tilt_spin.y;
-  let c = cos(spin);
-  let s = sin(spin);
-  let spun = vec3f(c * displaced.x + s * displaced.z, displaced.y, -s * displaced.x + c * displaced.z);
-
   let tilt = tilt_spin.x;
-  let ct = cos(tilt);
-  let st = sin(tilt);
-  let tilted = vec3f(spun.x, ct * spun.y - st * spun.z, st * spun.y + ct * spun.z);
-
+  let tilted = apply_body_transform(deformed, spin, tilt);
   let world = tilted * center_radius.w + center_radius.xyz;
 
   var out: PlanetOut;
@@ -88,68 +239,23 @@ fn vs_planet(
   out.view = to_local(normalize(-world), spin, tilt);
   out.fade = 1.0 - smoothstep(0.15, 0.65, scene.lod_meta.x);
   out.ring_info = vec4f(extra.y, extra.z, abs(extra.w), select(0.0, 1.0, extra.w >= 0.0));
+  out.geom_normal = deformed_n;
+  out.visual_info = vec4f(visual_in.x, oblateness, visual_in.z, center_radius.w);
   return out;
 }
 
-// --- ring density shared by rings & planet ring-shadows -----------------------------------
-
-fn saturn_ring_density(u: f32) -> f32 {
-  if (u <= 0.0 || u >= 1.0) {
-    return 0.0;
-  }
-  // C ring (0.0..0.22), B ring (0.22..0.60), Cassini division (0.60..0.67),
-  // A ring (0.67..0.96) with Encke gap (0.87..0.895), thin F ring (0.98).
-  let fine = 0.86 + 0.14 * sin(u * 145.0) * cos(u * 47.0);
-  if (u < 0.22) {
-    return smoothstep(0.0, 0.08, u) * (0.26 + 0.14 * sin(u * 80.0));
-  }
-  if (u < 0.60) {
-    let b_edge = smoothstep(0.20, 0.24, u) * (1.0 - smoothstep(0.58, 0.605, u));
-    return (0.76 + 0.24 * fine) * b_edge;
-  }
-  if (u < 0.67) {
-    // Cassini Division
-    return 0.07;
-  }
-  if (u < 0.96) {
-    let encke = 1.0 - smoothstep(0.0, 0.014, abs(u - 0.882)) * 0.86;
-    let a_edge = smoothstep(0.665, 0.685, u) * (1.0 - smoothstep(0.94, 0.965, u));
-    return (0.58 + 0.20 * fine) * encke * a_edge;
-  }
-  // F ring
-  return exp(-pow((u - 0.985) / 0.008, 2.0)) * 0.50;
-}
-
-fn outer_giant_ring_density(u: f32, seed: f32) -> f32 {
-  if (u <= 0.0 || u >= 1.0) {
-    return 0.0;
-  }
-  let r1 = exp(-pow((u - (0.25 + 0.08 * seed)) / 0.07, 2.0));
-  let r2 = exp(-pow((u - (0.58 - 0.06 * seed)) / 0.055, 2.0));
-  let r3 = exp(-pow((u - 0.86) / 0.045, 2.0));
-  return clamp(r1 * 0.55 + r2 * 0.85 + r3 * 0.70, 0.0, 1.0);
-}
-
-// --- surface classes ---------------------------------------------------------------------
-
-fn surface_scale(surfaceClass: i32) -> f32 {
-  if (surfaceClass == 4) {
-    return 2.6; // ocean continents
-  }
-  if (surfaceClass == 2) {
-    return 3.2; // ice worlds
-  }
-  if (surfaceClass == 5) {
-    return 4.1; // volcanic Io
-  }
-  if (surfaceClass == 6) {
-    return 2.2; // hazy Titan
-  }
-  return 3.8; // rock / super-earth
-}
-
-fn world_height(dir: vec3f, seed: f32, scale: f32) -> f32 {
-  return fbm3(dir * scale, seed * 5.7);
+fn earth_clouds(dir: vec3f, seed: f32, drift: f32) -> f32 {
+  let spin_p = vec3f(drift, drift * 0.14, drift * 0.35);
+  let swirl = vec3f(sin(dir.y * 5.5 + dir.z * 2.4) * 0.07, 0.0, cos(dir.y * 5.5 + dir.x * 2.4) * 0.07);
+  let warp = sample_lut(dir * 0.24 + spin_p * 0.55 + vec3f(seed)).rg - vec2f(0.5);
+  let p1 = dir * 0.38 + spin_p + swirl + vec3f(warp.x, 0.0, warp.y) * 0.32;
+  let p2 = dir * 0.88 + spin_p * 1.25 - swirl + vec3f(seed * 0.41);
+  let p3 = dir * 2.35 + spin_p * 1.6 + vec3f(warp.y * 0.24, warp.x * 0.12, seed * 0.77);
+  let c1 = sample_lut(p1).r;
+  let c2 = sample_lut(p2).b;
+  let c3 = sample_lut(p3).a;
+  let deck = smoothstep(0.47, 0.74, c1 * 0.52 + c2 * 0.28 + c3 * 0.20);
+  return clamp(deck, 0.0, 1.0);
 }
 
 fn storm_shape(dir: vec3f, center: vec3f) -> vec4f {
@@ -158,131 +264,45 @@ fn storm_shape(dir: vec3f, center: vec3f) -> vec4f {
   let t1 = normalize(cross(center, reference));
   let t2 = cross(center, t1);
   let azimuth = atan2(dot(dir, t2), dot(dir, t1));
-  let ragged = (fbm3(dir * 11.0, 5.9) - 0.5) * 7.0;
-  let spiral = 0.5 + 0.5 * sin(azimuth * 2.0 - angle * 42.0 + ragged);
-  let collar = smoothstep(0.52, 0.22, angle);
-  let core = smoothstep(0.31, 0.09, angle) * (0.30 + 0.70 * spiral);
-  let eye = smoothstep(0.085, 0.012, angle);
+  let ragged = (sample_lut(dir * 0.55 + vec3f(0.31)).b - 0.5) * 6.5;
+  let spiral = 0.5 + 0.5 * sin(azimuth * 2.0 - angle * 38.0 + ragged);
+  let collar = smoothstep(0.46, 0.18, angle);
+  let core = smoothstep(0.27, 0.075, angle) * (0.34 + 0.66 * spiral);
+  let eye = smoothstep(0.075, 0.012, angle);
   return vec4f(collar, core, eye, angle);
 }
 
-fn gas_albedo(dir: vec3f, base: vec3f, seed: f32, timeSeconds: f32) -> vec3f {
-  let latitude = dir.y;
-  let drift = vec3f(0.0, timeSeconds * 0.0015, 0.0);
-  let warp = fbm3(dir * 2.2 + drift, seed * 3.1) - 0.5;
-  let bands = sin(latitude * 15.0 + warp * 2.2);
-  let streaks = fbm3(dir * vec3f(5.0, 22.0, 5.0) + drift, seed * 8.3) - 0.5;
-
-  let value = clamp(0.5 + 0.5 * bands + streaks * 0.34, 0.0, 1.0);
-  var color = mix(base * 0.60, base * 1.20, smoothstep(0.24, 0.76, value));
-
-  let poles = smoothstep(0.74, 1.0, abs(latitude));
-  color = mix(color, base * 0.62, poles * 0.6);
-
-  let stormDir = normalize(vec3f(
-    hash31(vec3f(seed, 1.7, 3.1)) - 0.5,
-    (hash31(vec3f(seed, 9.2, 5.5)) - 0.5) * 0.7,
-    hash31(vec3f(seed, 4.4, 7.9)) - 0.5,
-  ));
-  let stormA = storm_shape(dir, stormDir);
-  color = mix(color, base * 1.30, stormA.x * 0.55);
-  color = mix(color, vec3f(base.r * 0.80 + 0.05, base.g * 0.46, base.b * 0.40), stormA.y * 0.85);
-  color = mix(color, base * 0.38, stormA.z * 0.70);
-
-  let stormDirB = vec3f(
-    -0.866 * stormDir.x + 0.5 * stormDir.z,
-    stormDir.y,
-    -0.5 * stormDir.x - 0.866 * stormDir.z,
-  );
-  let stormB = storm_shape(dir, stormDirB);
-  color = mix(color, base * 1.26, stormB.x * 0.5);
-  color = mix(color, vec3f(base.r * 0.84 + 0.04, base.g * 0.52, base.b * 0.46), stormB.y * 0.80);
-  color = mix(color, base * 0.40, stormB.z * 0.65);
-
-  return color;
-}
-
-fn solid_albedo(dir: vec3f, base: vec3f, seed: f32, surfaceClass: i32, height: f32) -> vec3f {
-  if (surfaceClass == 4) {
-    let land = smoothstep(0.500, 0.532, height);
-    let wander = fbm3(dir * 4.4, seed * 9.1) - 0.5;
-    let shelf = smoothstep(0.410 + wander * 0.030, 0.500 + wander * 0.020, height);
-    let deep = vec3f(0.017, 0.058, 0.16);
-    let shallow = mix(
-      vec3f(0.042, 0.19, 0.29),
-      vec3f(0.026, 0.10, 0.19),
-      smoothstep(0.30, 0.72, fbm3(dir * 2.6, seed * 4.2)),
-    );
-    let sea = mix(deep, shallow, shelf);
-    let vegetation = mix(
-      vec3f(0.13, 0.25, 0.10),
-      vec3f(0.36, 0.31, 0.16),
-      fbm3(dir * 5.5, seed * 6.1),
-    );
-    var color = mix(sea, vegetation, land);
-
-    let capNoise = fbm3(dir * 5.2, seed * 7.9);
-    let capEdge = 0.84 + 0.16 * (capNoise - 0.5);
-    let cap = smoothstep(capEdge, capEdge + 0.085, abs(dir.y));
-    let cracks = fbm3(dir * 14.0, seed * 3.3);
-    let ice = mix(
-      vec3f(0.62, 0.72, 0.85),
-      vec3f(0.82, 0.88, 0.95),
-      smoothstep(0.30, 0.72, cracks),
-    );
-    return mix(color, ice, cap);
+fn surface_height_for_profile(dir: vec3f, profile: i32, seed: f32) -> f32 {
+  let s_off = vec3f(seed * 0.41, seed * 0.73, seed * 0.19);
+  if (profile == 2) {
+    // Earth continents: tectonic shapes + sharp coastal archipelagos + mountain chains
+    let warp = (sample_lut(dir * 0.18 + s_off).rg - vec2f(0.5)) * 0.36;
+    let p = dir * 0.26 + s_off + vec3f(warp.x, warp.y * 0.6, warp.y);
+    let cont = sample_lut(p).r;
+    let mountain = sample_lut(dir * 0.72 + s_off * 1.4).b;
+    let ridge = sample_lut(dir * 1.75 + s_off * 2.1).a;
+    let coast_fine = sample_lut(dir * 3.45 + s_off * 2.7).r;
+    let micro_crag = sample_lut(dir * 6.20 + s_off * 3.1).b;
+    return clamp(cont * 0.68 + mountain * 0.16 + ridge * 0.08 + coast_fine * 0.05 + micro_crag * 0.03, 0.0, 1.0);
   }
-
-  if (surfaceClass == 2) {
-    let lines = abs(fbm3(dir * 7.0, seed * 13.7) - 0.5);
-    var color = mix(base * 0.70, vec3f(0.93, 0.96, 1.0), 0.22 + 0.75 * height);
-    color = mix(color, vec3f(0.38, 0.48, 0.66), smoothstep(0.05, 0.0, lines) * 0.8);
-    return color;
+  if (profile == 3 || profile == 8 || profile == 13 || profile == 14) {
+    // Rocky/cratered/asteroid/comet terrain
+    let low = sample_lut(dir * 0.26 + s_off).r;
+    let crag = sample_lut(dir * 0.72 + s_off * 1.8).b;
+    let grit = sample_lut(dir * 1.65 + s_off * 2.3).a;
+    return clamp(low * 0.52 + crag * 0.30 + grit * 0.18, 0.0, 1.0);
   }
-
-  if (surfaceClass == 5) {
-    // Volcanic (Io): sulfur-yellow & ochre mottled plains with dark basaltic paterae.
-    let sulfur = mix(vec3f(0.66, 0.58, 0.18), vec3f(0.82, 0.76, 0.42), smoothstep(0.32, 0.72, height));
-    let rust = vec3f(0.55, 0.28, 0.10);
-    let mottling = fbm3(dir * 9.5, seed * 11.3);
-    var color = mix(sulfur, rust, smoothstep(0.56, 0.78, mottling) * 0.7);
-    let caldera = smoothstep(0.74, 0.86, fbm3(dir * 14.0, seed * 4.9));
-    color = mix(color, vec3f(0.08, 0.06, 0.05), caldera * 0.85);
-    return color;
+  if (profile == 9 || profile == 12) {
+    // Icy lineae / Pluto tholin
+    let base_h = sample_lut(dir * 0.25 + s_off).r;
+    let crack = sample_lut(dir * 0.68 + s_off * 1.5).b;
+    return clamp(base_h * 0.65 + crack * 0.35, 0.0, 1.0);
   }
-
-  if (surfaceClass == 6) {
-    // Haze world (Titan): photochemical orange-amber clouds with subtle latitude banding.
-    let band = sin(dir.y * 8.0 + (height - 0.5) * 3.2) * 0.5 + 0.5;
-    var color = mix(vec3f(0.58, 0.39, 0.16), vec3f(0.78, 0.56, 0.28), band * 0.6 + height * 0.4);
-    let polar_hood = smoothstep(0.72, 0.96, abs(dir.y));
-    color = mix(color, vec3f(0.34, 0.36, 0.42), polar_hood * 0.45);
-    return color;
+  if (profile == 10) {
+    // Io volcanic sulfur
+    return clamp(sample_lut(dir * 0.35 + s_off).g * 0.6 + sample_lut(dir * 0.95 + s_off).a * 0.4, 0.0, 1.0);
   }
-
-  if (surfaceClass == 7) {
-    // Tumbling asteroid regolith: darker carbonaceous/silicate rock with sharp cratered contrast.
-    let grit = fbm3(dir * 13.5, seed * 12.9);
-    var color = base * (0.42 + 0.85 * height + 0.24 * (grit - 0.5));
-    let crater = smoothstep(0.58, 0.80, grit) * smoothstep(0.36, 0.62, height);
-    color = mix(color, color * 0.45, crater * 0.65);
-    return color;
-  }
-
-  // Rock and super-earth.
-  let grit = fbm3(dir * 11.0, seed * 12.9);
-  var color = base * (0.52 + 0.72 * height + 0.16 * (grit - 0.5));
-  let maria = smoothstep(0.46, 0.70, height);
-  color = mix(color, base * 0.55, maria * 0.38);
-  let crater = smoothstep(0.62, 0.82, grit) * smoothstep(0.40, 0.60, height);
-  color = color + vec3f(0.05, 0.048, 0.046) * crater;
-  return color;
-}
-
-fn ocean_clouds(dir: vec3f, seed: f32, timeSeconds: f32) -> f32 {
-  let high = fbm3(dir * 4.4 + vec3f(timeSeconds * 0.05, 0.0, timeSeconds * 0.012), seed * 9.4);
-  let low = fbm3(dir * 8.5 + vec3f(timeSeconds * 0.085, timeSeconds * 0.02, 0.0), seed * 3.7);
-  return smoothstep(0.55, 0.74, high) * 0.62 + smoothstep(0.58, 0.78, low) * 0.38;
+  return lut_fbm(dir * 1.8, seed);
 }
 
 @fragment
@@ -290,104 +310,617 @@ fn fs_planet(in: PlanetOut) -> @location(0) vec4f {
   if (in.fade <= 0.01) {
     discard;
   }
+
   let dir = normalize(in.surface);
+  let base_geom_n = normalize(in.geom_normal);
   let light = normalize(in.light);
   let view = normalize(in.view);
   let seed = in.extras.x;
-  let surfaceClass = i32(in.extras.y + 0.5);
   let detail = clamp(in.extras.z, 0.0, 1.0);
-  let timeSeconds = scene.frame_meta.x;
+  let profile = i32(in.visual_info.x + 0.5);
+  let anim_t = scene.star_info.y;
+
+  let pole = select(vec3f(0.0, 1.0, 0.0), vec3f(1.0, 0.0, 0.0), abs(base_geom_n.y) > 0.94);
+  let tangent = normalize(cross(pole, base_geom_n));
+  let bitangent = cross(base_geom_n, tangent);
+
+  let base_h = surface_height_for_profile(dir, profile, seed);
+  let lut_a = sample_lut(dir * 0.45 + vec3f(seed * 0.31, seed * 0.67, seed * 0.13));
+  let lut_hi = sample_lut(dir * 1.55 + vec3f(seed * 0.77, seed * 0.19, seed * 0.43));
 
   var albedo = in.color;
-  var height = 0.0;
-  var relief = 0.0;
+  var emissive = vec3f(0.0);
+  var roughness = 0.85;
+  var specular_str = 0.0;
+  var cloud_cover = 0.0;
+  var cloud_shadow = 1.0;
+  var bump_strength = detail * 0.24;
+  var crater_grad = vec3f(0.0);
+  var crater_h = 0.0;
+  var polar_ice_mask = 0.0;
+  var land_mask = 0.0;
+  var mountain_mask = 0.0;
+  var lunar_maria = 0.0;
 
-  if (surfaceClass == 3) {
-    albedo = gas_albedo(dir, in.color, seed, timeSeconds);
+  if (profile == 8) {
+    let ms = vec3f(seed * 0.53, seed * 0.29, seed * 0.71);
+    let m_a = sample_lut(dir * 0.14 + ms).r;
+    let m_b = sample_lut(dir * 0.29 + ms * 1.4).g;
+    lunar_maria = smoothstep(0.46, 0.58, m_a * 0.68 + m_b * 0.32);
+  }
+
+  // Analytic multi-scale craters for rocky, icy, asteroid, and Mars-like worlds.
+  // Use actual 3D local mesh surface coordinates on irregular asteroids/comets so steep
+  // impact basins never cause radial pole-pinching.
+  if (profile == 3 || profile == 8 || profile == 9 || profile == 13 || profile == 14) {
+    let crater_pos = select(dir, in.surface, profile == 13 || profile == 14);
+    let w1 = smoothstep(0.05, 0.32, detail);
+    if (w1 > 0.01) {
+      let c_sparse1 = select(0.44, 0.36, profile == 8);
+      let c_freq1 = select(5.2, 4.4, profile == 8);
+      let c1 = crater_field(crater_pos, c_freq1, seed + 0.17, c_sparse1);
+      crater_h = c1.x * w1;
+      crater_grad = c1.yzw * w1;
+      let w2 = smoothstep(0.28, 0.72, detail);
+      if (w2 > 0.01 && dot(base_geom_n, light) > -0.22) {
+        let c_sparse2 = select(0.48, 0.50, profile == 8);
+        let c_freq2 = select(12.5, 11.2, profile == 8);
+        let c2 = crater_field(crater_pos, c_freq2, seed * 1.9 + 2.71, c_sparse2);
+        crater_h = crater_h + c2.x * 0.46 * w2;
+        crater_grad = crater_grad + c2.yzw * 0.46 * w2;
+      }
+      if (profile == 8) {
+        let maria_suppress = 1.0 - lunar_maria * 0.85;
+        crater_h = crater_h * maria_suppress;
+        crater_grad = crater_grad * maria_suppress;
+      }
+    }
+  }
+
+  // --- Profile-specific surface coloring & physical traits ---
+  if (profile == 1) {
+    // Venus: dense super-rotating golden-ivory sulfuric clouds with V-chevron bands
+    let drift = fract(anim_t * 0.0015);
+    let lat = dir.y;
+    let chevron = abs(lat) * 2.2;
+    let lon_shift = vec3f(drift - chevron * 0.35, drift * 0.08, drift * 0.25);
+    let band_n = sample_lut(dir * vec3f(0.22, 0.85, 0.22) + lon_shift + vec3f(seed));
+    let swirl = sample_lut(dir * 0.58 + lon_shift * 1.4).b;
+    let v_wave = 0.5 + 0.5 * sin(lat * 9.5 + (band_n.r - 0.5) * 3.4 + chevron);
+    let cloud_val = clamp(v_wave * 0.48 + band_n.r * 0.32 + swirl * 0.20, 0.0, 1.0);
+    let warm_ochre = vec3f(0.68, 0.50, 0.24);
+    let cream = vec3f(0.96, 0.88, 0.68);
+    albedo = mix(warm_ochre, cream, smoothstep(0.22, 0.82, cloud_val));
+    bump_strength = detail * 0.06;
+    roughness = 0.92;
+  } else if (profile == 2) {
+    // Earth: deep oceans, turquoise shelves, forests, deserts, snow, 2-layer clouds, cities & auroras
+    let sea_level = 0.515;
+    land_mask = smoothstep(sea_level - 0.015, sea_level + 0.018, base_h);
+    let shelf = smoothstep(sea_level - 0.085, sea_level + 0.005, base_h);
+    let abyss = vec3f(0.011, 0.038, 0.125);
+    let coastal = vec3f(0.035, 0.195, 0.305);
+    let ocean_col = mix(abyss, coastal, shelf * (0.65 + 0.35 * lut_a.g));
+
+    let elev = clamp((base_h - sea_level) / (1.0 - sea_level), 0.0, 1.0);
+    let arid_belt = exp(-pow((abs(dir.y) - 0.30) / 0.16, 2.0));
+    let arid = clamp(arid_belt * 0.75 + (lut_a.r - 0.42) * 0.9, 0.0, 1.0);
+    let forest = mix(vec3f(0.055, 0.165, 0.048), vec3f(0.115, 0.235, 0.068), lut_hi.r);
+    let desert = mix(vec3f(0.46, 0.35, 0.17), vec3f(0.58, 0.44, 0.22), lut_a.g);
+    let highland = vec3f(0.28, 0.25, 0.20);
+    var land_col = mix(forest, desert, arid);
+    mountain_mask = smoothstep(0.32, 0.72, elev + (lut_hi.b - 0.5) * 0.22);
+    land_col = mix(land_col, highland, mountain_mask * 0.75);
+    let alpine_snow = smoothstep(0.68, 0.88, elev + abs(dir.y) * 0.24);
+    land_col = mix(land_col, vec3f(0.86, 0.90, 0.94), alpine_snow);
+
+    albedo = mix(ocean_col, land_col, land_mask);
+
+    let cap_edge = 0.81 + 0.14 * (lut_a.r - 0.5) - 0.04 * land_mask;
+    polar_ice_mask = smoothstep(cap_edge, cap_edge + 0.06, abs(dir.y));
+    let ice_col = mix(vec3f(0.72, 0.80, 0.89), vec3f(0.92, 0.95, 0.98), lut_hi.a);
+    albedo = mix(albedo, ice_col, polar_ice_mask);
+
+    let cloud_drift = fract(anim_t * 0.004);
+    cloud_cover = earth_clouds(dir, seed, cloud_drift) * clamp(in.atmosphere * 1.15, 0.0, 1.0);
+    let sun_tan = normalize(light - dir * dot(light, dir) + vec3f(1e-5));
+    let shadow_sample = earth_clouds(normalize(dir + sun_tan * 0.022), seed, cloud_drift);
+    cloud_shadow = 1.0 - shadow_sample * clamp(in.atmosphere, 0.0, 1.0) * 0.40;
+
+    bump_strength = detail * (0.04 + 0.95 * land_mask * (0.35 + 0.65 * mountain_mask) * (1.0 - polar_ice_mask * 0.7));
+    roughness = mix(0.24, 0.88, land_mask);
+    specular_str = (1.0 - land_mask) * (1.0 - polar_ice_mask) * (1.0 - cloud_cover * 0.85);
+  } else if (profile == 3) {
+    // Mars: oxidized iron-ochre highlands, dark basaltic maria/canyons, sharp craters, polar ice
+    let basalt_mask = smoothstep(0.42, 0.62, lut_a.r + (lut_hi.b - 0.5) * 0.25);
+    let ochre = mix(vec3f(0.56, 0.24, 0.11), vec3f(0.74, 0.38, 0.18), lut_hi.r);
+    let basalt = vec3f(0.22, 0.13, 0.09);
+    albedo = mix(basalt, ochre, basalt_mask);
+    albedo = albedo * (0.90 + 0.22 * clamp(crater_h + 0.5, 0.0, 1.0));
+    let cap = smoothstep(0.87 + (lut_a.g - 0.5) * 0.08, 0.93, abs(dir.y));
+    albedo = mix(albedo, vec3f(0.88, 0.86, 0.84), cap);
+    bump_strength = detail * 0.42;
+    roughness = 0.94;
+  } else if (profile == 4) {
+    // Jupiter: crisp multi-band belts & zones, Kelvin-Helmholtz eddies, festoons & Great Red Spot
+    let drift = fract(anim_t * 0.0008);
+    let warp = (sample_lut(dir * 0.28 + vec3f(drift, 0.0, seed)).r - 0.5) * 0.14;
+    let eddy = (sample_lut(dir * vec3f(0.65, 1.55, 0.65) + vec3f(drift * 1.4, 0.0, seed)).b - 0.5) * 0.36;
+    let festoon = (sample_lut(dir * vec3f(1.45, 3.2, 1.45) - vec3f(drift * 1.8, 0.0, seed)).r - 0.5) * 0.22;
+    let lat = dir.y + warp + eddy * 0.075 + festoon * 0.025;
+    let b1 = sin(lat * 26.0);
+    let b2 = cos(lat * 52.0 + eddy * 4.2) * 0.36;
+    let b3 = sin(lat * 92.0 + festoon * 5.0) * 0.14;
+    let zone_val = clamp(0.5 + 0.34 * b1 + 0.24 * b2 + 0.12 * b3 + (lut_hi.r - 0.5) * 0.24, 0.0, 1.0);
+    let belt_rust = vec3f(0.46, 0.25, 0.13);
+    let belt_ochre = vec3f(0.72, 0.50, 0.31);
+    let zone_cream = vec3f(0.95, 0.89, 0.78);
+    var color = mix(belt_rust, belt_ochre, smoothstep(0.15, 0.52, zone_val));
+    color = mix(color, zone_cream, smoothstep(0.48, 0.86, zone_val));
+
+    // Great Red Spot + secondary white oval
+    let grs_dir = normalize(vec3f(0.86, -0.36, 0.36));
+    let storm_a = storm_shape(dir, grs_dir);
+    color = mix(color, vec3f(0.92, 0.84, 0.72), storm_a.x * 0.45);
+    color = mix(color, vec3f(0.74, 0.24, 0.12), storm_a.y * 0.92);
+    color = mix(color, vec3f(0.52, 0.16, 0.09), storm_a.z * 0.72);
+
+    let oval_dir = normalize(vec3f(-0.78, -0.44, -0.44));
+    let storm_b = storm_shape(dir, oval_dir);
+    color = mix(color, vec3f(0.94, 0.91, 0.86), storm_b.y * 0.65);
+
+    let poles = smoothstep(0.76, 0.98, abs(dir.y));
+    color = mix(color, vec3f(0.32, 0.34, 0.40), poles * 0.55);
+    albedo = color;
+    bump_strength = detail * 0.05;
+    roughness = 0.86;
+  } else if (profile == 5) {
+    // Saturn: silky butterscotch/gold/cream bands with subtle zonal shear + north polar hexagon
+    let drift = fract(anim_t * 0.0006);
+    let shear = (sample_lut(dir * 0.30 + vec3f(drift, 0.0, seed)).r - 0.5) * 0.08;
+    let jet = (sample_lut(dir * vec3f(0.85, 2.2, 0.85) + vec3f(drift * 1.3, 0.0, seed)).b - 0.5) * 0.04;
+    let lat = dir.y + shear + jet;
+    let bands = 0.5 + 0.34 * sin(lat * 22.0) + 0.18 * cos(lat * 48.0 + shear * 6.0) + 0.08 * sin(lat * 84.0);
+    let fine = sample_lut(dir * vec3f(0.45, 1.9, 0.45) + vec3f(drift)).r;
+    let t_band = clamp(bands * 0.72 + fine * 0.28, 0.0, 1.0);
+    var color = mix(vec3f(0.62, 0.48, 0.28), vec3f(0.90, 0.80, 0.58), smoothstep(0.2, 0.82, t_band));
+    let eq_bright = exp(-pow(dir.y / 0.18, 2.0));
+    color = mix(color, vec3f(0.96, 0.90, 0.74), eq_bright * 0.32);
+
+    // North polar hexagon
+    let az = atan2(dir.z, dir.x);
+    let hex_r = acos(clamp(dir.y, -1.0, 1.0)) * (1.0 + 0.065 * cos(6.0 * az));
+    let hex_mask = smoothstep(0.48, 0.30, hex_r);
+    color = mix(color, vec3f(0.34, 0.44, 0.48), hex_mask * 0.68);
+    let south_pole = smoothstep(0.84, 0.99, -dir.y);
+    color = mix(color, vec3f(0.44, 0.46, 0.42), south_pole * 0.45);
+    albedo = color;
+    bump_strength = detail * 0.03;
+    roughness = 0.88;
+  } else if (profile == 6) {
+    // Uranus: serene aquamarine-cyan methane deck with bright polar hood collar
+    let band = 0.5 + 0.5 * sin(dir.y * 10.0 + (lut_a.r - 0.5) * 1.4);
+    var color = mix(vec3f(0.34, 0.66, 0.74), vec3f(0.54, 0.82, 0.88), band * 0.45 + lut_a.g * 0.25);
+    let polar_hood = smoothstep(0.55, 0.92, abs(dir.y));
+    color = mix(color, vec3f(0.70, 0.90, 0.93), polar_hood * 0.42);
+    albedo = color;
+    bump_strength = 0.0;
+    roughness = 0.84;
+  } else if (profile == 7) {
+    // Neptune: rich cobalt-azure methane bands, Great Dark Spot, bright high-altitude methane cirrus
+    let drift = fract(anim_t * 0.0010);
+    let band = 0.5 + 0.5 * sin(dir.y * 14.0 + (lut_a.r - 0.5) * 2.2);
+    var color = mix(vec3f(0.06, 0.16, 0.52), vec3f(0.14, 0.34, 0.78), band * 0.6 + lut_a.r * 0.3);
+    let gds_dir = normalize(vec3f(0.82, -0.32, 0.48));
+    let gds = storm_shape(dir, gds_dir);
+    color = mix(color, vec3f(0.03, 0.08, 0.32), gds.y * 0.82);
+    let cirrus = smoothstep(0.66, 0.84, sample_lut(dir * vec3f(0.45, 2.2, 0.45) + vec3f(drift, 0.0, seed)).b);
+    color = mix(color, vec3f(0.80, 0.90, 1.0), cirrus * 0.65);
+    albedo = color;
+    bump_strength = detail * 0.04;
+    roughness = 0.82;
+  } else if (profile == 8) {
+    // Cratered silicate (Luna, Mercury, Callisto, Ganymede, Ceres, rocky moons)
+    let moon_base = mix(in.color, vec3f(0.66, 0.66, 0.65), 0.48);
+    let micro_grain = (sample_lut(dir * 5.2 + vec3f(seed * 0.31)).a - 0.5) * 0.14;
+    let highland = moon_base * (0.76 + 0.42 * base_h + micro_grain * 0.75);
+    let dark_maria = moon_base * (0.30 + micro_grain * 0.30);
+    var color = mix(highland, dark_maria, lunar_maria * 0.90);
+    // Crater floor darkening + bright rim & rayed impact ejecta halos
+    let rim_bright = smoothstep(0.04, 0.24, crater_h);
+    let ejecta_rays = smoothstep(0.56, 0.84, lut_hi.b) * smoothstep(0.02, 0.20, crater_h);
+    let bowl_dark = smoothstep(-0.08, -0.45, crater_h);
+    color = mix(color, color * 0.84, bowl_dark * 0.35);
+    color = color + vec3f(0.11, 0.11, 0.108) * (rim_bright + ejecta_rays * 0.78);
+    albedo = color;
+    bump_strength = detail * mix(0.38, 0.16, lunar_maria);
+    roughness = 0.96;
+  } else if (profile == 9) {
+    // Cryo lineae (Europa, Enceladus, Triton, icy satellites): bright frost + tectonic cracks
+    let frost = mix(in.color * 0.78, vec3f(0.92, 0.95, 0.99), 0.35 + 0.55 * base_h);
+    let lineae_n = abs(sample_lut(dir * 0.52 + vec3f(seed * 0.47)).b - 0.5);
+    let lineae2 = abs(sample_lut(dir * 0.96 + vec3f(seed * 0.91)).r - 0.5);
+    let crack = smoothstep(0.06, 0.0, lineae_n) * 0.75 + smoothstep(0.04, 0.0, lineae2) * 0.45;
+    let ridge_tint = mix(vec3f(0.46, 0.28, 0.20), vec3f(0.36, 0.48, 0.66), seed);
+    albedo = mix(frost, ridge_tint, clamp(crack, 0.0, 0.85));
+    albedo = albedo * (0.88 + 0.22 * clamp(crater_h + 0.5, 0.0, 1.0));
+    bump_strength = detail * 0.44;
+    roughness = 0.58;
+  } else if (profile == 10) {
+    // Volcanic sulfur (Io): sulfur yellow, chartreuse, rust, SO2 white frost & glowing lava vents
+    let sulfur = mix(vec3f(0.72, 0.64, 0.14), vec3f(0.88, 0.82, 0.34), smoothstep(0.30, 0.72, base_h));
+    let rust = vec3f(0.62, 0.26, 0.08);
+    let frost = vec3f(0.86, 0.88, 0.78);
+    var color = mix(sulfur, rust, smoothstep(0.55, 0.78, lut_a.g) * 0.78);
+    color = mix(color, frost, smoothstep(0.74, 0.88, lut_hi.r) * 0.55);
+    let caldera_noise = sample_lut(dir * 0.85 + vec3f(seed * 0.71)).g;
+    let caldera = smoothstep(0.72, 0.84, caldera_noise);
+    color = mix(color, vec3f(0.06, 0.05, 0.04), caldera * 0.88);
+    let lava_vents = smoothstep(0.81, 0.91, caldera_noise) * (0.45 + 0.55 * lut_hi.a);
+    emissive = vec3f(1.85, 0.48, 0.04) * lava_vents * (0.45 + 0.65 * detail);
+    albedo = color;
+    bump_strength = detail * 0.34;
+    roughness = 0.88;
+  } else if (profile == 11) {
+    // Titan haze: warm amber-ochre photochemical smog bands, subtle zonal waves & dark polar vortex
+    let lat_warp = dir.y + (lut_a.r - 0.5) * 0.09;
+    let band = 0.5 + 0.32 * sin(lat_warp * 11.0) + 0.18 * cos(lat_warp * 23.0 + lut_hi.b * 2.4);
+    let haze_detail = sample_lut(dir * vec3f(0.65, 1.8, 0.65) + vec3f(seed * 0.41)).g;
+    var color = mix(vec3f(0.56, 0.35, 0.13), vec3f(0.86, 0.62, 0.29), clamp(band * 0.62 + base_h * 0.24 + haze_detail * 0.14, 0.0, 1.0));
+    let eq_belt = exp(-pow((dir.y + 0.06) / 0.20, 2.0));
+    color = mix(color, vec3f(0.92, 0.71, 0.38), eq_belt * 0.24);
+    let polar_hood = smoothstep(0.66, 0.94, abs(dir.y));
+    let vortex_ring = exp(-pow((abs(dir.y) - 0.78) / 0.055, 2.0));
+    color = mix(color, vec3f(0.28, 0.33, 0.44), polar_hood * 0.58);
+    color = mix(color, vec3f(0.46, 0.38, 0.26), vortex_ring * 0.32);
+    albedo = color;
+    bump_strength = 0.0;
+    roughness = 0.90;
+  } else if (profile == 12) {
+    // Pluto tholin: creamy-white Tombaugh nitrogen-ice basin + reddish-brown Cthulhu tholin plains
+    let tholin = mix(vec3f(0.32, 0.14, 0.10), vec3f(0.56, 0.36, 0.26), lut_a.r);
+    let heart_dir = normalize(vec3f(0.76, 0.12, 0.64));
+    let heart_d = acos(clamp(dot(dir, heart_dir), -1.0, 1.0)) + (lut_a.b - 0.5) * 0.25;
+    let nitrogen_basin = smoothstep(0.68, 0.34, heart_d);
+    let frost_plains = smoothstep(0.64, 0.82, base_h);
+    albedo = mix(tholin, vec3f(0.86, 0.82, 0.76), clamp(nitrogen_basin + frost_plains * 0.55, 0.0, 1.0));
+    bump_strength = detail * 0.38;
+    roughness = 0.84;
+  } else if (profile == 13) {
+    // Craggy asteroid (Vesta, Quaoar, Hektor, Phobos, Deimos, belt rocks)
+    let regolith = in.color * (0.48 + 0.72 * base_h + 0.22 * (lut_hi.a - 0.5));
+    let rim_hi = smoothstep(0.04, 0.22, crater_h);
+    let pit_lo = smoothstep(-0.08, -0.42, crater_h);
+    var color = mix(regolith, regolith * 0.52, pit_lo * 0.7);
+    color = color + in.color * 0.24 * rim_hi;
+    albedo = color;
+    bump_strength = detail * 0.72;
+    roughness = 0.98;
+  } else if (profile == 14) {
+    // Comet nucleus: ultra-dark porous charcoal-dust crust + bright exposed water-ice frost seams
+    let dust_crust = mix(vec3f(0.055, 0.052, 0.050), vec3f(0.14, 0.13, 0.125), base_h);
+    let ice_seams = smoothstep(0.66, 0.82, lut_hi.b) * smoothstep(0.45, 0.75, base_h);
+    albedo = mix(dust_crust, vec3f(0.68, 0.78, 0.88), ice_seams * 0.82);
+    let sun_ndl = max(dot(base_geom_n, light), 0.0);
+    let jet_vents = smoothstep(0.76, 0.90, lut_hi.a) * smoothstep(0.30, 0.85, sun_ndl);
+    emissive = vec3f(0.28, 0.52, 0.75) * jet_vents * 0.85;
+    bump_strength = detail * 0.68;
+    roughness = 0.96;
   } else {
-    let scale = surface_scale(surfaceClass);
-    height = world_height(dir, seed, scale);
-    albedo = solid_albedo(dir, in.color, seed, surfaceClass, height);
-    relief = detail;
+    albedo = in.color * (0.65 + 0.60 * base_h);
   }
 
-  var bumpStrength = relief * 0.15;
-  if (surfaceClass == 4) {
-    bumpStrength = relief * 1.15 * smoothstep(0.48, 0.56, height) * (1.0 - smoothstep(0.70, 0.84, abs(dir.y)));
+  // --- Perturb local normal from LUT micro-relief + analytic crater gradients ---
+  let ndl_geom = dot(base_geom_n, light);
+  var normal = base_geom_n;
+  if (bump_strength > 0.02) {
+    let eps = 0.018;
+    let h_t = surface_height_for_profile(normalize(dir + tangent * eps), profile, seed);
+    let h_b = surface_height_for_profile(normalize(dir + bitangent * eps), profile, seed);
+    let lut_s_raw = vec2f((h_t - base_h) / eps, (h_b - base_h) / eps) * bump_strength * 0.16;
+    let lut_s_len = length(lut_s_raw);
+    let lut_slope = select(lut_s_raw, lut_s_raw * (0.16 / lut_s_len), lut_s_len > 0.16);
+    let crater_s_raw = vec2f(dot(crater_grad, tangent), dot(crater_grad, bitangent)) * clamp(detail * 0.028, 0.0, 0.028);
+    let crater_s_len = length(crater_s_raw);
+    let crater_slope = select(crater_s_raw, crater_s_raw * (0.34 / crater_s_len), crater_s_len > 0.34);
+    let reg_term = select(1.0, smoothstep(-0.08, 0.35, ndl_geom), profile == 3 || profile == 8 || profile == 9 || profile == 13 || profile == 14);
+    let total_s_raw = (lut_slope + crater_slope) * reg_term;
+    let total_s_len = length(total_s_raw);
+    let total_slope = select(total_s_raw, total_s_raw * (0.38 / total_s_len), total_s_len > 0.38);
+    normal = normalize(base_geom_n - tangent * total_slope.x - bitangent * total_slope.y);
   }
 
-  var normal = dir;
-  if (bumpStrength > 0.02) {
-    let pole = select(vec3f(0.0, 1.0, 0.0), vec3f(1.0, 0.0, 0.0), abs(dir.y) > 0.95);
-    let tangent = normalize(cross(pole, dir));
-    let bitangent = cross(dir, tangent);
-    let e = 0.022;
-    let h1 = world_height(normalize(dir + tangent * e), seed, surface_scale(surfaceClass));
-    let h2 = world_height(normalize(dir + bitangent * e), seed, surface_scale(surfaceClass));
-    let slope = vec2f((h1 - height) / e, (h2 - height) / e);
-    normal = normalize(dir - tangent * slope.x * bumpStrength - bitangent * slope.y * bumpStrength);
+  // --- Physical lighting (Oren-Nayar / Lommel-Seeliger regolith vs smooth cloud/ocean) ---
+  let small_world = 1.0 - detail;
+  let wrap = 0.06 + 0.90 * small_world * small_world;
+  let reg_wrap = select(wrap, max(wrap, 0.10), profile == 8);
+  var ndl = dot(normal, light);
+  if (ndl_geom > 0.0 && (profile == 8 || profile == 13 || profile == 14)) {
+    ndl = max(ndl, ndl_geom * 0.55);
+  }
+  let ndv = max(dot(normal, view), 0.001);
+
+  var diffuse = pow(clamp((ndl + reg_wrap) / (1.0 + reg_wrap), 0.0, 1.0), 0.92);
+  if (profile == 8 || profile == 13 || profile == 14) {
+    // Lommel-Seeliger dusty regolith factor keeps cratered limbs physically bright & crisp
+    let l_pos = max(ndl, 0.0);
+    let lommel = (2.0 * l_pos) / max(l_pos + ndv, 0.18);
+    diffuse = mix(diffuse, lommel * 0.78, 0.38 * detail);
   }
 
-  let smallWorld = 1.0 - clamp(detail, 0.0, 1.0);
-  let wrap = 0.14 + 1.25 * smallWorld * smallWorld;
-  let ndl = dot(normal, light);
-  var diffuse = pow(clamp((ndl + wrap) / (1.0 + wrap), 0.0, 1.0), 0.9);
-
-  // Ring-casts-shadow-on-planet in the local equatorial plane (`y = 0`).
+  // Ring-casts-shadow-on-planet in the local equatorial plane (`y = 0`), respecting oblateness.
   if (in.ring_info.z > 0.01 && abs(light.y) > 1e-4) {
-    let t_plane = -dir.y / light.y;
+    let shadow_pos = vec3f(dir.x, dir.y * in.visual_info.y, dir.z);
+    let t_plane = -shadow_pos.y / light.y;
     if (t_plane > 0.0) {
-      let hit = dir + light * t_plane;
+      let hit = shadow_pos + light * t_plane;
       let r_ratio = length(hit.xz);
       if (r_ratio > in.ring_info.x && r_ratio < in.ring_info.y) {
         let u = (r_ratio - in.ring_info.x) / max(in.ring_info.y - in.ring_info.x, 1e-4);
         let density = select(
           outer_giant_ring_density(u, seed),
-          saturn_ring_density(u),
+          saturn_ring_density(u, seed),
           in.ring_info.w >= 0.5,
         );
-        diffuse = diffuse * (1.0 - density * in.ring_info.z * 0.82);
+        diffuse = diffuse * (1.0 - density * in.ring_info.z * 0.86);
       }
     }
   }
 
-  let ambient = select(0.030, 0.062, surfaceClass == 3) + 0.08 * smallWorld * smallWorld;
-  var color = albedo * (ambient + diffuse * 1.85);
+  let ambient = select(0.016, 0.038, profile >= 4 && profile <= 7) + 0.06 * small_world * small_world;
+  let surface_shadow = mix(1.0, cloud_shadow, smoothstep(0.0, 0.4, ndl_geom));
+  var color = albedo * (ambient + diffuse * 1.85 * surface_shadow) + emissive;
 
-  // Subtle glowing volcanic lava vents on volcanic moons (Io) near/past terminator.
-  if (surfaceClass == 5) {
-    let vents = smoothstep(0.79, 0.89, fbm3(dir * 14.0, seed * 4.9));
-    color = color + vec3f(1.2, 0.36, 0.04) * vents * (0.35 + 0.65 * detail);
+  // Specular sun glint on Earth oceans (GGX-inspired tight micro-roughness highlight).
+  if (specular_str > 0.01) {
+    let half_v = normalize(light + view);
+    let ndh = max(dot(normal, half_v), 0.0);
+    let glint = pow(ndh, 52.0) * 1.35 + pow(ndh, 12.0) * 0.14;
+    color = color + vec3f(1.0, 0.96, 0.86) * glint * specular_str * smoothstep(-0.05, 0.25, ndl_geom);
   }
 
-  let limb = pow(clamp(dot(normal, view), 0.0, 1.0), 0.45);
-  color = color * mix(0.68, 1.0, limb);
+  // Earth 2-layer clouds + night-side city lights + polar auroral ovals.
+  if (profile == 2) {
+    let night_mask = smoothstep(0.04, -0.22, ndl_geom);
+    if (night_mask > 0.01) {
+      let metro_region = smoothstep(0.50, 0.78, lut_a.g);
+      let fine_cities = sample_lut(dir * 5.6 + vec3f(seed * 0.37)).a;
+      let micro_sparks = sample_lut(dir * 12.4 + vec3f(seed * 0.81)).b;
+      let coastal_bias = 0.45 + 0.55 * smoothstep(0.16, 0.0, abs(base_h - 0.54));
+      let city_pinpoints = pow(smoothstep(0.56, 0.86, fine_cities), 2.0) * smoothstep(0.42, 0.80, micro_sparks);
+      let habitable = land_mask * (1.0 - mountain_mask * 0.85) * (1.0 - polar_ice_mask);
+      let temp_band = 1.0 - smoothstep(0.48, 0.78, abs(dir.y));
+      let city_glow = metro_region * city_pinpoints * coastal_bias * habitable * temp_band * night_mask * (1.0 - cloud_cover * 0.70);
+      color = color + vec3f(1.55, 0.96, 0.44) * city_glow * (0.35 + 1.15 * detail);
+    }
 
-  if (surfaceClass == 4) {
-    let seaMask = (1.0 - smoothstep(0.480, 0.520, height)) * smoothstep(0.0, 0.2, detail);
-    let reflected = reflect(-light, normal);
-    let glint = pow(max(dot(reflected, view), 0.0), 26.0);
-    color = color + vec3f(1.0, 0.97, 0.88) * glint * seaMask * 1.1;
+    let aurora_lat = exp(-pow((abs(dir.y) - 0.908) / 0.014, 2.0));
+    if (aurora_lat > 0.01) {
+      let aurora_t = fract(anim_t * 0.004);
+      let az_break = smoothstep(0.58, 0.86, sample_lut(dir * 0.85 + vec3f(0.17, 0.0, 0.43)).r);
+      let curtain = sample_lut(dir * 2.8 + vec3f(aurora_t, 0.0, aurora_t * 0.7)).b;
+      let aurora_vis = aurora_lat * az_break * smoothstep(0.66, 0.92, curtain) * smoothstep(-0.18, -0.45, ndl_geom);
+      let aurora_col = mix(vec3f(0.16, 0.92, 0.38), vec3f(0.45, 0.20, 0.82), lut_hi.r);
+      color = color + aurora_col * aurora_vis * 0.15;
+    }
+
+    let cloud_ndl = clamp((ndl_geom + 0.14) / 1.14, 0.0, 1.0);
+    let cloud_relief = 0.92 + 0.14 * (sample_lut(dir * 2.1 + vec3f(anim_t * 0.002)).r - 0.5);
+    let cloud_lit = vec3f(0.96, 0.97, 1.0) * (ambient + pow(cloud_ndl, 0.85) * 1.65) * cloud_relief;
+    color = mix(color, cloud_lit, cloud_cover * 0.84);
   }
 
-  if (surfaceClass == 4) {
-    let cloud = ocean_clouds(dir, seed, timeSeconds) * in.atmosphere;
-    let cloudLight = ambient + diffuse * 1.1;
-    color = mix(color, vec3f(0.95, 0.96, 1.0) * cloudLight, cloud * 0.6);
+  // Subtle limb darkening on dense cloud/gas giants + soft twilight terminator scattering.
+  let limb_p = pow(clamp(ndv, 0.0, 1.0), select(0.22, 0.42, profile >= 4 && profile <= 7));
+  color = color * mix(0.76, 1.0, limb_p);
+
+  let twilight = smoothstep(0.26, 0.0, abs(ndl_geom - 0.04)) * in.atmosphere;
+  let twi_tint = select(vec3f(0.48, 0.18, 0.05), vec3f(0.65, 0.34, 0.10), profile == 11);
+  color = color + twi_tint * twilight * 0.28;
+
+  // ACES-inspired filmic shoulder keeping rich saturation.
+  color = (color * (2.25 * color + 0.06)) / (color * (2.15 * color + 0.58) + 0.04);
+  return vec4f(clamp(color, vec3f(0.0), vec3f(1.0)), in.fade);
+}
+
+// --- Dedicated Outer Rayleigh + Mie Atmosphere Shell ---------------------------------------
+
+struct AtmoOut {
+  @builtin(position) position: vec4f,
+  @location(0) local_pos: vec3f,
+  @location(1) cam_local: vec3f,
+  @location(2) sun_local: vec3f,
+  @location(3) atmo_info: vec4f, // x: atmoScale, y: atmosphere, z: visualProfile, w: fade
+  @location(4) base_color: vec3f,
+};
+
+@vertex
+fn vs_atmosphere(
+  @location(0) local: vec3f,
+  @location(1) local_normal: vec3f,
+  @location(2) center_radius: vec4f,
+  @location(3) color_atmosphere: vec4f,
+  @location(4) tilt_spin: vec4f,
+  @location(5) extra: vec4f,
+  @location(6) visual_in: vec4f,
+) -> AtmoOut {
+  let oblateness = max(visual_in.y, 0.5);
+  let is_titan = i32(visual_in.x + 0.5) == 11;
+  let atmo_scale = 1.0 + select(
+    0.028 + 0.040 * clamp(color_atmosphere.w, 0.0, 1.0),
+    0.050 + 0.055 * clamp(color_atmosphere.w, 0.0, 1.0),
+    is_titan,
+  );
+  let deformed = vec3f(local.x, local.y * oblateness, local.z) * atmo_scale;
+
+  let spin = tilt_spin.y;
+  let tilt = tilt_spin.x;
+  let tilted = apply_body_transform(deformed, spin, tilt);
+  let world = tilted * center_radius.w + center_radius.xyz;
+
+  // Transform camera & sun into normalized un-oblate unit-planet space (`R_planet = 1`).
+  let inv_r = 1.0 / max(center_radius.w, 1e-7);
+  let cam_unscaled = to_local(-center_radius.xyz * inv_r, spin, tilt);
+  let cam_local = vec3f(cam_unscaled.x, cam_unscaled.y / oblateness, cam_unscaled.z);
+  let sun_unscaled = to_local(normalize(scene.star_center.xyz - center_radius.xyz), spin, tilt);
+  let sun_local = normalize(vec3f(sun_unscaled.x, sun_unscaled.y / oblateness, sun_unscaled.z));
+
+  var out: AtmoOut;
+  out.position = scene.view_proj * vec4f(world, 1.0);
+  out.local_pos = local * atmo_scale;
+  out.cam_local = cam_local;
+  out.sun_local = sun_local;
+  out.atmo_info = vec4f(
+    atmo_scale,
+    color_atmosphere.w,
+    visual_in.x,
+    1.0 - smoothstep(0.15, 0.65, scene.lod_meta.x),
+  );
+  out.base_color = color_atmosphere.rgb;
+  return out;
+}
+
+fn intersect_sphere(ro: vec3f, rd: vec3f, r: f32) -> vec2f {
+  let b = dot(ro, rd);
+  let c = dot(ro, ro) - r * r;
+  let disc = b * b - c;
+  if (disc < 0.0) {
+    return vec2f(1.0, -1.0);
+  }
+  let s = sqrt(disc);
+  return vec2f(-b - s, -b + s);
+}
+
+@fragment
+fn fs_atmosphere(in: AtmoOut) -> @location(0) vec4f {
+  let fade = in.atmo_info.w;
+  let atmo_amt = in.atmo_info.y;
+  if (fade <= 0.01 || atmo_amt <= 0.02) {
+    discard;
   }
 
-  let fresnel = pow(1.0 - max(dot(normal, view), 0.0), 2.4);
-  let baseTint = select(vec3f(0.34, 0.56, 0.94), vec3f(0.88, 0.62, 0.28), surfaceClass == 6);
-  let rimTint = mix(baseTint, albedo * 2.0, 0.22);
-  let rimPulse = 0.85 + 0.15 * fbm3(dir * 3.0 + vec3f(timeSeconds * 0.02, 0.0, 0.0), seed * 2.1);
-  let rim = in.atmosphere * fresnel * (0.14 + 0.92 * diffuse) * rimPulse;
-  color = color + rimTint * rim;
+  let atmo_scale = in.atmo_info.x;
+  let profile = i32(in.atmo_info.z + 0.5);
+  let ro = in.cam_local;
+  let rd = normalize(in.local_pos - in.cam_local);
+  let sun = normalize(in.sun_local);
 
-  let sunset = smoothstep(0.34, 0.0, abs(ndl - 0.10)) * in.atmosphere;
-  color = color + vec3f(0.55, 0.22, 0.06) * sunset * 0.55;
+  let hit_outer = intersect_sphere(ro, rd, atmo_scale);
+  if (hit_outer.x > hit_outer.y || hit_outer.y <= 0.0) {
+    discard;
+  }
 
-  color = color / (vec3f(0.85) + color * 0.55);
-  return vec4f(color, in.fade);
+  let t_start = max(hit_outer.x, 0.0);
+  var t_end = hit_outer.y;
+  let hit_inner = intersect_sphere(ro, rd, 0.999);
+  let hits_planet = hit_inner.x <= hit_inner.y && hit_inner.x > 0.0;
+  if (hits_planet) {
+    t_end = min(t_end, hit_inner.x);
+  }
+  let ro_dot_rd = dot(ro, rd);
+  let b_min = select(length(ro), length(ro - rd * ro_dot_rd), ro_dot_rd < 0.0);
+
+  let seg_len = t_end - t_start;
+  if (seg_len <= 1e-5) {
+    discard;
+  }
+
+  // Per-profile Rayleigh & Mie scattering coefficients
+  var beta_r = vec3f(0.26, 0.58, 1.0);
+  var beta_m = vec3f(0.95, 0.90, 0.82);
+  var mie_g = 0.72;
+  var strength = 0.78 * atmo_amt;
+
+  if (profile == 1) {
+    // Venus: dense cream-amber sulfuric scatter
+    beta_r = vec3f(0.95, 0.78, 0.45);
+    beta_m = vec3f(1.0, 0.90, 0.68);
+    strength = 0.36 * atmo_amt;
+  } else if (profile == 3) {
+    // Mars: fine suspended salmon-butterscotch dust
+    beta_r = vec3f(0.92, 0.52, 0.30);
+    beta_m = vec3f(1.0, 0.68, 0.44);
+    mie_g = 0.66;
+    strength = 1.25 * atmo_amt;
+  } else if (profile == 4 || profile == 5) {
+    // Jupiter / Saturn subtle golden-amber upper haze
+    beta_r = vec3f(0.88, 0.72, 0.48);
+    beta_m = vec3f(0.96, 0.88, 0.72);
+    strength = 0.20 * atmo_amt;
+  } else if (profile == 6 || profile == 7) {
+    // Uranus / Neptune cyan-azure Rayleigh scattering
+    beta_r = mix(vec3f(0.32, 0.78, 0.96), vec3f(0.22, 0.50, 1.0), select(0.0, 1.0, profile == 7));
+    beta_m = vec3f(0.65, 0.88, 1.0);
+    strength = 0.68 * atmo_amt;
+  } else if (profile == 11) {
+    // Titan: thick orange tholin lower haze + detached upper violet-blue limb
+    beta_r = vec3f(0.96, 0.58, 0.20);
+    beta_m = vec3f(0.45, 0.52, 0.95);
+    mie_g = 0.62;
+    strength = 1.05 * atmo_amt;
+  } else if (profile == 12 || profile == 9) {
+    // Pluto / Triton: tenuous cold nitrogen-blue haze
+    beta_r = vec3f(0.35, 0.62, 1.0);
+    beta_m = vec3f(0.65, 0.82, 1.0);
+    strength = 0.95 * atmo_amt;
+  } else if (profile != 2) {
+    beta_r = mix(vec3f(0.34, 0.58, 0.96), in.base_color * 1.4, 0.35);
+    strength = 0.65 * atmo_amt;
+  }
+
+  let mu = dot(rd, sun);
+  let phase_r = 0.75 * (1.0 + mu * mu);
+  let g2 = mie_g * mie_g;
+  let phase_m = 0.22 * (1.0 - g2) / pow(max(1.0 + g2 - 2.0 * mie_g * mu, 0.08), 1.5);
+
+  let steps = 6;
+  let dt = seg_len / f32(steps);
+  let shell_thickness = max(atmo_scale - 1.0, 1e-4);
+
+  var accum_r = vec3f(0.0);
+  var accum_m = vec3f(0.0);
+  var opt_depth = 0.0;
+
+  for (var i = 0; i < 6; i = i + 1) {
+    let t = t_start + (f32(i) + 0.5) * dt;
+    let pos = ro + rd * t;
+    let r_pos = length(pos);
+    let h = clamp((r_pos - 1.0) / shell_thickness, 0.0, 1.0);
+    let density = exp(-h * 3.8) * (1.0 - smoothstep(0.78, 1.0, h));
+
+    opt_depth = opt_depth + density * dt / shell_thickness;
+
+    // Soft planet-shadow & sunset twilight along solar ray
+    let sun_proj = dot(pos, sun);
+    let perp_dist = length(pos - sun * sun_proj);
+    let sample_ndl = dot(pos / max(r_pos, 1e-4), sun);
+    let day_term = smoothstep(-0.08, 0.24, sample_ndl);
+    var sun_vis = day_term;
+    if (sun_proj < 0.0) {
+      sun_vis = smoothstep(0.96, 1.02, perp_dist) * day_term;
+    }
+    let twi_band = exp(-pow((sample_ndl + 0.02) / 0.14, 2.0));
+    let sunset_shift = mix(vec3f(1.0), exp(-opt_depth * beta_r * 1.15), 0.72)
+      * mix(vec3f(1.0), vec3f(1.22, 0.62, 0.30), twi_band * 0.45);
+    let sample_col = sun_vis * sunset_shift * density * dt / shell_thickness;
+    accum_r = accum_r + sample_col;
+    accum_m = accum_m + sample_col * (1.0 - h * 0.45);
+  }
+
+  // Titan's detached upper blue-violet haze layer
+  var scattered = (accum_r * beta_r * phase_r + accum_m * beta_m * phase_m * 0.42) * strength;
+  if (profile == 11) {
+    let limb_h = clamp((length(ro + rd * (0.5 * (t_start + t_end))) - 1.0) / shell_thickness, 0.0, 1.0);
+    let upper_blue = smoothstep(0.45, 0.85, limb_h) * (1.0 - smoothstep(0.85, 1.0, limb_h));
+    scattered = scattered + vec3f(0.28, 0.42, 0.92) * upper_blue * atmo_amt * 0.35;
+  }
+
+  // Smooth continuous horizon blend across the icosphere limb (eliminates sawtooth rim jumps).
+  let limb_t = smoothstep(0.965, 1.018, b_min);
+  let disc_atten = mix(0.22, 1.0, limb_t);
+  let scaled = scattered * disc_atten * fade;
+  let out_rgb = clamp(scaled / (vec3f(0.80) + scaled * 0.65), vec3f(0.0), vec3f(1.0));
+  return vec4f(out_rgb, 0.0);
 }
 
 // --- Planetary Rings (Saturn & outer giants) ---------------------------------------------
@@ -410,7 +943,7 @@ fn vs_ring(
   @location(0) center_outer: vec4f,
   @location(1) color_opacity: vec4f,
   // x: tiltRad, y: innerNorm, z: planetRadius, w: style
-  @location(2) ring_meta: vec4f,
+  @location(2) ring_info_in: vec4f,
   @location(3) ring_extra: vec4f,
 ) -> RingOut {
   var corners = array<vec2f, 6>(
@@ -421,7 +954,7 @@ fn vs_ring(
   let outer = center_outer.w;
   let local_eq = vec3f(corner.x * outer, 0.0, corner.y * outer);
 
-  let tilt = ring_meta.x;
+  let tilt = ring_info_in.x;
   let ct = cos(tilt);
   let st = sin(tilt);
   let tilted = vec3f(local_eq.x, ct * local_eq.y - st * local_eq.z, st * local_eq.y + ct * local_eq.z);
@@ -432,7 +965,7 @@ fn vs_ring(
   out.uv = corner;
   out.color = color_opacity.rgb;
   out.opacity = color_opacity.w;
-  out.ring_info = vec4f(ring_meta.y, ring_meta.z, ring_meta.w, ring_extra.x);
+  out.ring_info = vec4f(ring_info_in.y, ring_info_in.z, ring_info_in.w, ring_extra.x);
   out.world_pos = world;
   out.planet_center = center_outer.xyz;
   out.fade = 1.0 - smoothstep(0.15, 0.65, scene.lod_meta.x);
@@ -441,25 +974,25 @@ fn vs_ring(
 
 @fragment
 fn fs_ring(in: RingOut) -> @location(0) vec4f {
-  if (in.fade <= 0.01) {
-    discard;
-  }
+  // Compute derivative in uniform control flow before any discard.
   let r_norm = length(in.uv);
   let inner = in.ring_info.x;
-  if (r_norm > 1.0 || r_norm < inner) {
+  let u = (r_norm - inner) / max(1.0 - inner, 1e-4);
+  let u_aa = max(fwidth(u), 1e-4);
+  if (in.fade <= 0.01 || r_norm > 1.0 || r_norm < inner) {
     discard;
   }
-
-  let u = (r_norm - inner) / max(1.0 - inner, 1e-4);
   let style = in.ring_info.z;
   let seed = in.ring_info.w;
-  let density = select(outer_giant_ring_density(u, seed), saturn_ring_density(u), style >= 0.5);
-  let alpha = density * in.opacity * in.fade;
+  var density = select(outer_giant_ring_density(u, seed), saturn_ring_density(u, seed), style >= 0.5);
+  // Edge anti-aliasing across outer/inner bounds and fine divisions
+  density = density * smoothstep(0.0, u_aa * 1.2, u) * smoothstep(1.0, 1.0 - u_aa * 1.2, u);
+  let alpha = clamp(density * in.opacity * in.fade, 0.0, 0.96);
   if (alpha <= 0.004) {
     discard;
   }
 
-  // Analytical planet-casts-shadow-on-ring.
+  // Analytical planet-casts-shadow-on-ring with soft penumbra.
   let to_sun = normalize(scene.star_center.xyz - in.world_pos);
   let oc = in.world_pos - in.planet_center;
   let b = dot(oc, to_sun);
@@ -467,40 +1000,54 @@ fn fs_ring(in: RingOut) -> @location(0) vec4f {
   if (b < 0.0) {
     let c2 = max(0.0, dot(oc, oc) - b * b);
     let r_planet = in.ring_info.y;
-    sun_shadow = smoothstep(r_planet * 0.96, r_planet * 1.06, sqrt(c2));
+    sun_shadow = smoothstep(r_planet * 0.94, r_planet * 1.08, sqrt(c2));
   }
 
-  // Subtle colour temperature bands across Saturn's rings.
-  let band_tint = mix(vec3f(0.86, 0.84, 0.80), vec3f(1.06, 0.98, 0.88), smoothstep(0.2, 0.6, u));
+  // Color temperature bands + azimuthal ice-clump sparkle.
+  let angle = atan2(in.uv.y, in.uv.x);
+  let clump = sample_lut(vec3f(u * 4.2, cos(angle) * 0.8, sin(angle) * 0.8 + seed)).a;
+  let c_tint = mix(vec3f(0.72, 0.75, 0.82), vec3f(1.08, 0.98, 0.86), smoothstep(0.18, 0.42, u));
+  let band_tint = mix(c_tint, vec3f(0.95, 0.90, 0.84), smoothstep(0.65, 0.95, u));
+
+  // Opposition surge (Seeliger backscatter) + backlit Mie forward scatter + grazing optical depth boost.
   let to_eye = normalize(-in.world_pos);
-  let scatter = 0.82 + 0.28 * pow(max(0.0, dot(-to_sun, to_eye)), 2.0);
-  let lit = (0.06 + 0.94 * sun_shadow * scatter) * in.color * band_tint;
+  let ring_n = normalize(vec3f(0.0, cos(0.0), 1.0));
+  let _unused = ring_n;
+  let opposition = pow(max(0.0, dot(to_sun, to_eye)), 10.0) * 0.45;
+  let forward_mie = pow(max(0.0, dot(-to_sun, to_eye)), 5.0) * (1.0 - density * 0.55) * 0.65;
+  let grazing_boost = mix(1.0, 1.28, smoothstep(0.45, 0.08, abs(to_eye.y)));
+  let scatter = (0.86 + opposition + forward_mie + 0.14 * (clump - 0.5)) * grazing_boost;
+  let lit = (0.045 + 0.955 * sun_shadow * scatter) * in.color * band_tint;
   return vec4f(lit, alpha);
 }
 
-// --- Star Billboard & Core ---------------------------------------------------------------
+// --- Star Billboard & Convective Photosphere ---------------------------------------------
 
 struct StarOut {
   @builtin(position) position: vec4f,
   @location(0) uv: vec2f,
 };
 
-fn star_surface(r: f32) -> f32 {
-  return pow(max(0.0, 1.0 - r * r), 0.42) * smoothstep(1.0, 0.90, r);
-}
-
 fn star_glow(uv: vec2f) -> f32 {
   let d = length(uv);
-  let theta = atan2(uv.y, uv.x);
-  let structure = 0.86 + 0.14 * fbm3(vec3f(cos(theta), sin(theta), 0.5) * 2.4, 3.7);
-  let corona = pow(max(0.0, 1.0 - d), 3.4) * 0.62 * structure;
-  let halo = pow(max(0.0, 1.0 - d), 1.35) * 0.07;
-  let streak = exp(-abs(uv.y) * 18.0) * pow(max(0.0, 1.0 - d), 2.2) * 0.05;
-  return corona + halo + streak;
+  let dir3 = normalize(scene.camera_right.xyz * uv.x + scene.camera_up.xyz * uv.y + vec3f(1e-5));
+  let t_flow = scene.star_info.y * 0.025;
+  // Radius-varying 3D coronal sampling produces silky feathered plumes instead of radial bristles.
+  let plume_a = sample_lut(dir3 * (0.45 + d * 1.45) - dir3 * t_flow);
+  let plume_b = sample_lut(dir3 * (0.95 + d * 2.20) - dir3 * (t_flow * 0.65) + vec3f(0.31, 0.17, 0.43));
+  let fine_plume = 0.72 + 0.34 * plume_a.b + 0.22 * plume_b.r;
+  let corona = pow(max(0.0, 1.0 - d), 3.6) * 0.62 * fine_plume;
+  let halo = pow(max(0.0, 1.0 - d), 1.45) * 0.08;
+  // Delicate 4-point optical diffraction spikes
+  let spike = (
+    exp(-abs(uv.x) * 72.0) * exp(-abs(uv.y) * 2.8) +
+    exp(-abs(uv.y) * 72.0) * exp(-abs(uv.x) * 2.8)
+  ) * pow(max(0.0, 1.0 - d), 1.6) * 0.17;
+  return corona + halo + spike;
 }
 
 fn star_shade(raw: f32, surface: f32) -> vec4f {
-  let mapped = raw / (0.70 + 0.60 * raw);
+  let mapped = raw / (0.68 + 0.58 * raw);
   let tint = mix(scene.star_color.rgb, vec3f(1.0, 0.98, 0.95), 0.55 * surface);
   return vec4f(tint * mapped, 1.0);
 }
@@ -519,7 +1066,6 @@ fn vs_star(@builtin(vertex_index) index: u32) -> StarOut {
     vec2f(-1.0, 1.0), vec2f(1.0, -1.0), vec2f(1.0, 1.0),
   );
   let corner = corners[index];
-
   var out: StarOut;
   out.position = star_quad(corner, scene.star_center.w);
   out.uv = corner;
@@ -533,7 +1079,6 @@ fn vs_star_core(@builtin(vertex_index) index: u32) -> StarOut {
     vec2f(-1.0, 1.0), vec2f(1.0, -1.0), vec2f(1.0, 1.0),
   );
   let corner = corners[index];
-
   var out: StarOut;
   out.position = star_quad(corner, scene.star_color.w);
   out.uv = corner;
@@ -547,23 +1092,80 @@ fn fs_star_core(in: StarOut) -> @location(0) vec4f {
   if (r > 1.0 || fade <= 0.01) {
     discard;
   }
-  let ratio = scene.star_color.w / scene.star_center.w;
-  let surface = star_surface(r);
-  let shade = star_shade(surface + star_glow(in.uv * ratio), surface);
-  return vec4f(shade.rgb, fade);
+
+  // True 3D sphere normal locked in world space so solar features stay anchored as camera orbits.
+  let mu = sqrt(max(0.0, 1.0 - r * r));
+  let sphere_n = normalize(
+    scene.camera_right.xyz * in.uv.x
+    + scene.camera_up.xyz * in.uv.y
+    - scene.camera_forward.xyz * mu
+  );
+  let spin = scene.star_info.y * 0.014 + scene.star_info.z * 6.2831;
+  let rot_n = apply_body_transform(sphere_n, spin, 0.0);
+
+  let boil = vec3f(0.0, scene.star_info.y * 0.014, scene.star_info.y * 0.009);
+  let gran_cell = sample_lut(rot_n * 2.6 + boil).g;
+  let super_gran = sample_lut(rot_n * 1.05 - boil * 0.5).r;
+  let micro_boil = sample_lut(rot_n * 5.2 + boil * 1.4).a;
+  let granules = clamp(gran_cell * 0.56 + micro_boil * 0.24 + super_gran * 0.20, 0.0, 1.0);
+
+  // Magnetic sunspots & bright faculae concentrated in active mid-latitude belts.
+  let active_belt = exp(-pow((abs(rot_n.y) - 0.26) / 0.18, 2.0));
+  let spot_n = sample_lut(rot_n * 0.68 + vec3f(scene.star_info.z * 0.37)).r;
+  let temp_k = max(scene.star_info.x, 2600.0);
+  let temp_norm = clamp((temp_k - 3200.0) / 5300.0, 0.0, 1.0);
+  let spot_thresh = mix(0.68, 0.78, temp_norm);
+  let spot_field = spot_n * (0.48 + 0.52 * active_belt);
+  let umbra = smoothstep(spot_thresh, spot_thresh + 0.045, spot_field);
+  let penumbra = smoothstep(spot_thresh - 0.045, spot_thresh + 0.01, spot_field) * (1.0 - umbra);
+  let faculae = smoothstep(spot_thresh - 0.11, spot_thresh - 0.045, spot_field) * (1.0 - penumbra) * (1.0 - umbra);
+
+  // Eddington solar limb darkening (hot incandescent cream-white core -> warm gold -> fiery amber limb).
+  let one_minus_mu = 1.0 - mu;
+  let limb_dark = 1.0 - 0.40 * one_minus_mu - 0.16 * one_minus_mu * one_minus_mu;
+
+  // Keep granulation & sunspots richly resolved in close-ups while still glowing bright at overview.
+  let gran_contrast = smoothstep(0.28, 0.84, granules);
+  var intensity = limb_dark * (0.76 + 0.52 * gran_contrast);
+  intensity = intensity * (1.0 - 0.82 * umbra - 0.44 * penumbra) + 0.26 * faculae * (1.0 - mu * 0.45);
+
+  // Spectral color temperature gradient from incandescent core to deep amber/blue limb across M/K/G vs F/A/B/O.
+  let cool_norm = clamp((temp_k - 6400.0) / 3600.0, 0.0, 1.0);
+  let core_white = mix(vec3f(1.0, 0.97, 0.86), vec3f(0.92, 0.96, 1.0), cool_norm);
+  let hot_core = mix(scene.star_color.rgb * vec3f(1.05, 0.98, 0.88), core_white, 0.58 * mu);
+  let limb_shift = mix(vec3f(1.08, 0.50, 0.14), vec3f(0.74, 0.88, 1.10), cool_norm);
+  let cool_limb = scene.star_color.rgb * limb_shift;
+  var col = mix(cool_limb, hot_core, smoothstep(0.04, 0.72, mu)) * intensity * 1.28;
+  col = mix(col, cool_limb * 0.18, umbra * 0.90);
+
+  // Filmic shoulder preserves granulation & sunspot dynamic range without clipping to flat white.
+  let mapped = col / (vec3f(0.42) + col * 0.76);
+  let edge_aa = smoothstep(1.0, 0.985, r);
+  return vec4f(clamp(mapped, vec3f(0.0), vec3f(1.0)), fade * edge_aa);
 }
 
 @fragment
 fn fs_star(in: StarOut) -> @location(0) vec4f {
   let d = length(in.uv);
-  if (d < scene.star_color.w / scene.star_center.w) {
+  let core_ratio = scene.star_color.w / scene.star_center.w;
+  if (d < core_ratio * 0.990 || d >= 1.0) {
     discard;
   }
-  let handoff = smoothstep(0.45, 0.85, scene.lod_meta.x);
-  let shade = star_shade(star_glow(in.uv), 0.0);
+  let galaxy_handoff = smoothstep(0.45, 0.85, scene.lod_meta.w);
+  let prom_fade = smoothstep(0.45, 0.85, scene.lod_meta.x);
+  let quad_fade = smoothstep(1.0, 0.80, d);
+  let limb_smooth = smoothstep(core_ratio * 0.990, core_ratio * 1.015, d);
+  var raw = star_glow(in.uv) * limb_smooth;
+
+  // Gentle corona transition outside the AA rim with zero bright bezel ring.
+  let inner_corona = limb_smooth * exp(-max(0.0, d - core_ratio) / max(core_ratio * 0.55, 0.02)) * 0.06 * (1.0 - prom_fade);
+  raw = (raw + inner_corona) * quad_fade;
+
+  let shade = star_shade(raw, 0.0);
   let identity = vec3f(0.82, 0.93, 1.0);
-  let tinted = mix(shade.rgb, identity * (shade.r + shade.g + shade.b) / 3.0, 0.72 * handoff);
-  return vec4f(tinted * mix(1.0, 3.4, handoff), 1.0);
+  let tinted = mix(shade.rgb, identity * (shade.r + shade.g + shade.b) / 3.0, 0.72 * galaxy_handoff);
+  let exit_vis = clamp(scene.star_info.w, 0.0, 1.0);
+  return vec4f(tinted * mix(1.0, 3.4, galaxy_handoff) * exit_vis, 1.0);
 }
 
 // --- 3D Keplerian Orbit Lines & Moon Orbits ----------------------------------------------
@@ -622,12 +1224,14 @@ fn fs_orbit(in: OrbitOut) -> @location(0) vec4f {
   return in.color;
 }
 
-// --- GPU-Instanced Minor-Body Belts & Trojans --------------------------------------------
+// --- GPU-Instanced Minor-Body Belts & Trojans (Faceted Phase-Lit Rocks) -------------------
 
 struct BeltOut {
   @builtin(position) position: vec4f,
   @location(0) uv: vec2f,
   @location(1) color: vec4f,
+  // x: spinAngle, y: aspectRatio, z: sun2d.x, w: sun2d.y
+  @location(2) rock_info: vec4f,
 };
 
 @vertex
@@ -658,7 +1262,6 @@ fn vs_belt(
   let ox = cos(e_anom) * radiusDisp * r_scale;
   let oz = sin(e_anom) * radiusDisp * r_scale;
 
-  // Tilt about X by `inc`, then rotate around Y by `asc`.
   let ci = cos(inc);
   let si = sin(inc);
   let ty = -si * oz;
@@ -671,38 +1274,64 @@ fn vs_belt(
 
   let dist = max(length(center), 1e-4);
   let min_px_world = (mix(1.35, 0.75, scene.lod_meta.x) * dist) / max(scene.lod_meta.y, 1.0);
-  let max_px_world = (2.4 * dist) / max(scene.lod_meta.y, 1.0);
-  let rock_r = min(max(sizeDisp, min_px_world), max(sizeDisp, max_px_world));
+  let close_px = mix(6.0, 2.5, smoothstep(0.02, 0.16, dist));
+  let max_px_world = (close_px * dist) / max(scene.lod_meta.y, 1.0);
+  let rock_r = min(max(sizeDisp, min_px_world), max_px_world);
 
   let world = center
     + scene.camera_right.xyz * corner.x * rock_r
     + scene.camera_up.xyz * corner.y * rock_r;
 
-  // Phase shading relative to the Sun.
   let to_sun = normalize(scene.star_center.xyz - center);
   let to_eye = normalize(-center);
   let phase = 0.55 + 0.45 * clamp(dot(to_sun, to_eye) * 0.5 + 0.5, 0.0, 1.0);
   let lod_fade = 1.0 - smoothstep(0.12, 0.60, scene.lod_meta.x);
-  let near_fade = smoothstep(0.0018, 0.009, dist);
+  let near_fade = smoothstep(0.004, 0.015, dist);
+
+  let sun_raw = vec2f(dot(to_sun, scene.camera_right.xyz), dot(to_sun, scene.camera_up.xyz));
+  let sun_2d = select(vec2f(0.7, 0.7), normalize(sun_raw), length(sun_raw) > 1e-4);
+  let spin_angle = m0 * 7.3 + asc * 3.1 + scene.star_info.y * (0.45 + 0.85 * bright);
+  let aspect_ratio = 0.64 + 0.34 * fract(m0 * 11.7 + bright * 5.3);
 
   var out: BeltOut;
   out.position = scene.view_proj * vec4f(world, 1.0);
   out.uv = corner;
-  out.color = vec4f(color_alpha.rgb * bright * phase * 1.25, color_alpha.a * lod_fade * near_fade);
+  out.color = vec4f(color_alpha.rgb * bright * phase * 1.30, color_alpha.a * lod_fade * near_fade);
+  out.rock_info = vec4f(spin_angle, aspect_ratio, sun_2d.x, sun_2d.y);
   return out;
 }
 
 @fragment
 fn fs_belt(in: BeltOut) -> @location(0) vec4f {
-  let d = length(in.uv);
-  if (d > 1.0 || in.color.a <= 0.005) {
+  if (in.color.a <= 0.005) {
     discard;
   }
-  let shape = smoothstep(1.0, 0.15, d);
-  return vec4f(in.color.rgb, in.color.a * shape);
+  let cs = cos(in.rock_info.x);
+  let sn = sin(in.rock_info.x);
+  let rot_uv = vec2f(cs * in.uv.x - sn * in.uv.y, sn * in.uv.x + cs * in.uv.y);
+  let stretched = vec2f(rot_uv.x, rot_uv.y / max(in.rock_info.y, 0.45));
+  let d = length(stretched);
+  let ang = atan2(stretched.y, stretched.x);
+  let poly_r = 0.82 + 0.10 * cos(ang * 3.0 + in.rock_info.y * 9.0) + 0.06 * sin(ang * 5.0 - in.rock_info.y * 5.0);
+  if (d > poly_r) {
+    discard;
+  }
+
+  // 2.5D faceted rock normal + phase shading + subtle mineral glint
+  let r_norm = d / poly_r;
+  let nz = sqrt(max(0.0, 1.0 - r_norm * r_norm));
+  let facet = 0.18 * vec2f(cos(ang * 3.0), sin(ang * 5.0));
+  let n2d = stretched / max(poly_r, 1e-4) + facet;
+  let n3 = normalize(vec3f(n2d, max(nz, 0.25)));
+  let l3 = normalize(vec3f(in.rock_info.z, in.rock_info.w, 0.55));
+  let lit = 0.28 + 0.92 * max(dot(n3, l3), 0.0);
+  let glint = pow(max(dot(n3, normalize(l3 + vec3f(0.0, 0.0, 1.0))), 0.0), 16.0) * 0.28;
+  let edge = smoothstep(poly_r, poly_r * 0.85, d);
+
+  return vec4f(in.color.rgb * lit + vec3f(glint), in.color.a * edge);
 }
 
-// --- Comet Coma & Anti-Solar Ion/Dust Tails ----------------------------------------------
+// --- Comet Coma, Active Geyser Jets & Filamented Anti-Solar Ion/Dust Tails ----------------
 
 struct CometOut {
   @builtin(position) position: vec4f,
@@ -711,6 +1340,7 @@ struct CometOut {
   @location(2) dust_tint: vec3f,
   // x: comaRadius, y: tailLength, z: intensity, w: fade
   @location(3) comet_info: vec4f,
+  @location(4) seed: f32,
 };
 
 @vertex
@@ -719,7 +1349,7 @@ fn vs_comet(
   @location(0) center_coma: vec4f,
   @location(1) tail_dir_len: vec4f,
   @location(2) tail_tint_intensity: vec4f,
-  @location(3) dust_tint_pad: vec4f,
+  @location(3) dust_tint_seed: vec4f,
 ) -> CometOut {
   var corners = array<vec2f, 6>(
     vec2f(-1.0, -1.0), vec2f(1.0, -1.0), vec2f(-1.0, 1.0),
@@ -733,7 +1363,7 @@ fn vs_comet(
   let tail_len = tail_dir_len.w;
 
   let view_dir = normalize(-center);
-  var raw_perp = cross(view_dir, tail_dir);
+  let raw_perp = cross(view_dir, tail_dir);
   let perp_len = length(raw_perp);
   let axis_x = select(
     tail_dir,
@@ -743,11 +1373,11 @@ fn vs_comet(
   let raw_axis_y = cross(view_dir, axis_x);
   let axis_y = select(scene.camera_right.xyz, normalize(raw_axis_y), length(raw_axis_y) > 1e-4);
 
-  let back_ext = coma_r * 3.0;
-  let front_ext = max(coma_r * 3.0, tail_len);
+  let back_ext = coma_r * 2.2;
+  let front_ext = max(coma_r * 4.0, tail_len * 1.22);
   let half_len = 0.5 * (front_ext + back_ext);
   let center_off = 0.5 * (front_ext - back_ext);
-  let half_w = max(coma_r * 3.0, tail_len * 0.22);
+  let half_w = max(coma_r * 4.2, tail_len * 0.48);
 
   let along = center_off + corner.x * half_len;
   let perp = corner.y * half_w;
@@ -757,13 +1387,14 @@ fn vs_comet(
   out.position = scene.view_proj * vec4f(world, 1.0);
   out.local_pos = vec4f(along, perp, corner.x, corner.y);
   out.tail_tint = tail_tint_intensity.rgb;
-  out.dust_tint = dust_tint_pad.rgb;
+  out.dust_tint = dust_tint_seed.rgb;
   out.comet_info = vec4f(
     coma_r,
     tail_len,
     tail_tint_intensity.w,
     1.0 - smoothstep(0.12, 0.60, scene.lod_meta.x),
   );
+  out.seed = dust_tint_seed.w;
   return out;
 }
 
@@ -775,28 +1406,41 @@ fn fs_comet(in: CometOut) -> @location(0) vec4f {
   }
   let along = in.local_pos.x;
   let perp = in.local_pos.y;
-  let quad_edge = smoothstep(1.0, 0.62, abs(in.local_pos.z)) * smoothstep(1.0, 0.58, abs(in.local_pos.w));
+  let quad_edge = smoothstep(1.0, 0.45, abs(in.local_pos.z)) * smoothstep(1.0, 0.45, abs(in.local_pos.w));
   if (quad_edge <= 0.002) {
     discard;
   }
+
   let coma_r = max(in.comet_info.x, 1e-6);
   let tail_len = max(in.comet_info.y, 1e-6);
   let intensity = in.comet_info.z;
+  let anim = fract(scene.star_info.y * 0.05) * 4.0;
 
-  let r_coma = length(in.local_pos.xy) / coma_r;
-  let coma = exp(-r_coma * r_coma * 1.45) * 0.85;
+  // Compact sunward coma + short sunlit outgassing fan jets (strictly localized, never bidirectional).
+  let coma_xy = vec2f(along / (coma_r * select(0.72, 1.35, along > 0.0)), perp / (coma_r * 0.85));
+  let r_coma = length(coma_xy);
+  let coma = exp(-r_coma * r_coma * 1.75) * 0.78;
 
+  let jet_ang = atan2(perp, -along);
+  let jet_mask = exp(-r_coma * 2.4) * smoothstep(-0.1, 0.9, -along / coma_r) * smoothstep(2.0, 0.3, -along / coma_r);
+  let jets = pow(max(0.0, cos(jet_ang * 3.0 + in.seed * 6.28)), 4.0) * jet_mask * 0.45;
+
+  // Striated plasma ion tail flowing strictly anti-solar.
   let t = clamp(along / tail_len, 0.0, 1.0);
-  let tail_gate = smoothstep(-coma_r * 0.4, coma_r * 0.7, along);
-  let w_ion = coma_r * (0.45 + 1.5 * t);
-  let ion = exp(-(perp * perp) / (w_ion * w_ion)) * pow(1.0 - t, 1.7) * tail_gate * 0.65;
+  let tail_gate = smoothstep(-coma_r * 0.08, coma_r * 0.45, along) * (1.0 - smoothstep(0.72, 1.0, t));
+  let w_ion = coma_r * (0.22 + 0.75 * t);
+  let ion_noise = sample_lut(vec3f(t * 2.1 - anim, (perp / max(w_ion, 1e-5)) * 0.28, in.seed));
+  let rays = 0.55 + 0.72 * ion_noise.b + 0.28 * ion_noise.r;
+  let ion = exp(-(perp * perp) / (w_ion * w_ion)) * pow(max(0.0, 1.0 - t), 1.45) * tail_gate * rays * 1.12;
 
-  let perp_dust = perp - 0.16 * tail_len * t * t;
-  let w_dust = coma_r * (0.85 + 3.0 * t);
-  let dust = exp(-(perp_dust * perp_dust) / (w_dust * w_dust)) * pow(1.0 - t, 1.45) * tail_gate * 0.42;
+  // Broad curved golden dust tail with soft striated wisps.
+  let perp_dust = perp - 0.24 * tail_len * t * t;
+  let w_dust = coma_r * (0.68 + 2.8 * t);
+  let dust_wisp = 0.70 + 0.42 * sample_lut(vec3f(t * 1.3 - anim * 0.45, (perp_dust / max(w_dust, 1e-5)) * 0.18, in.seed + 0.41)).r;
+  let dust = exp(-(perp_dust * perp_dust) / (w_dust * w_dust)) * pow(max(0.0, 1.0 - t), 1.32) * tail_gate * dust_wisp * 0.76;
 
-  let col = (in.tail_tint * (coma + ion) + in.dust_tint * dust) * intensity * fade * quad_edge;
-  let alpha = clamp((coma + ion + dust) * intensity * fade * quad_edge, 0.0, 1.0);
+  let col = (in.tail_tint * (coma + jets + ion) + in.dust_tint * dust) * intensity * fade * quad_edge;
+  let alpha = clamp((coma + jets + ion + dust) * intensity * fade * quad_edge, 0.0, 1.0);
   if (alpha <= 0.004) {
     discard;
   }

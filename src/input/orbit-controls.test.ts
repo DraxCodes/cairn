@@ -5,6 +5,7 @@ import {
   MIN_DISTANCE_FACTOR,
   PITCH_LIMIT,
   dragOrbit,
+  dragFreeLook,
   orbitDistance,
   orbitParams,
   orbitTo,
@@ -279,5 +280,31 @@ describe('zoom clamp feedback', () => {
     expect(orbitDistance(camera)).toBeCloseTo(MIN_DISTANCE_FACTOR * SCALE, 0);
     expect(zoomEdge(camera, 0.7, SCALE)).toBe('min');
     expect(zoomEdge(camera, 1.3, SCALE)).toBeNull();
+  });
+});
+
+describe('dragFreeLook', () => {
+  it('turns camera angles in place without orbiting the departing origin', () => {
+    const ly = 9.460_730_472_580_8e15;
+    const distant = {
+      x: 19_161 * ly,
+      y: -10_423 * ly,
+      z: -17_863 * ly,
+      yaw: -0.82,
+      pitch: -0.38,
+      target: { x: 0, y: 0, z: 0 },
+    };
+    const turned = dragFreeLook(distant, 120, -60);
+    expect(turned.x).toBe(distant.x);
+    expect(turned.y).toBe(distant.y);
+    expect(turned.z).toBe(distant.z);
+    expect(turned.target).toEqual(distant.target);
+    expect(turned.yaw).toBeCloseTo(distant.yaw - 120 * DRAG_SENSITIVITY, 12);
+    expect(turned.pitch).toBeCloseTo(distant.pitch - 60 * DRAG_SENSITIVITY, 12);
+
+    const clampedUp = dragFreeLook(distant, 0, -5000);
+    expect(clampedUp.pitch).toBeCloseTo(-PITCH_LIMIT, 12);
+    const clampedDown = dragFreeLook(distant, 0, 5000);
+    expect(clampedDown.pitch).toBeCloseTo(PITCH_LIMIT, 12);
   });
 });

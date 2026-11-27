@@ -23,6 +23,7 @@ import {
   galaxyLod,
   galaxyMaxDistanceM,
   galaxyResolve,
+  galaxyTransitionWeights,
   nextQualityTier,
   writeGalaxyFrame,
 } from './galaxy-scene';
@@ -542,6 +543,25 @@ describe('the frame-time watchdog', () => {
       const px = (radius / distUnits) * focalPx;
       expect(px).toBeGreaterThanOrEqual(0.7);
       expect(px).toBeLessThanOrEqual(2.4);
+    }
+  });
+
+  it('crossfades homeBody and sky-dust continuously across oblique and polar galaxy approaches without a blackout trough', () => {
+    const sol = galaxyTransitionWeights(0.55, 0, false);
+    expect(sol.homeBodyOpacity).toBe(0);
+    expect(sol.bandIntensity).toBe(1);
+
+    const overview = galaxyTransitionWeights(2.5, 1.8, false);
+    expect(overview.homeBodyOpacity).toBe(1.05);
+    expect(overview.bandIntensity).toBe(0);
+
+    // Oblique approach including Reike screenshots 4/5/6 (distNorm 1.39/0.41 -> 1.23/0.36 -> 0.97/0.29)
+    for (let distNorm = 2.0; distNorm >= 0.3; distNorm -= 0.05) {
+      const oblique = galaxyTransitionWeights(distNorm, distNorm * 0.295, false);
+      expect(oblique.homeBodyOpacity + oblique.bandIntensity).toBeGreaterThanOrEqual(0.85);
+
+      const polar = galaxyTransitionWeights(distNorm, distNorm, false);
+      expect(polar.homeBodyOpacity + polar.bandIntensity).toBeGreaterThanOrEqual(0.85);
     }
   });
 });
