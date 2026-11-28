@@ -102,17 +102,19 @@
     "nodeIndex": 100005,
     "kind": "nebula",
     "name": "Horsehead Nebula (B33 / IC 434)",
-    "subtitle": "dark absorption nebula · Orion",
+    "subtitle": "IC 434 ionization wall & dark headland · Orion",
     "coord": { "galactic": { "lDeg": 206.95, "bDeg": -16.79, "distanceLy": 1375 } },
-    "radiusLy": 3.5,
+    "radiusLy": 28,
     "nebulaRecipe": {
       "morphology": "horsehead",
       "cavityRadius": 0.16,
-      "gasDensity": 1.15,
-      "dustDensity": 1.5,
-      "innerColor": [1.0, 0.34, 0.42],
-      "midColor": [0.85, 0.18, 0.26],
-      "outerColor": [0.35, 0.08, 0.14]
+      "gasDensity": 1.38,
+      "dustDensity": 1.55,
+      "noiseScale": 2.35,
+      "warpStrength": 0.88,
+      "innerColor": [0.98, 0.36, 0.48],
+      "midColor": [0.88, 0.16, 0.32],
+      "outerColor": [0.36, 0.08, 0.16]
     },
     "meta": { "catalogIds": ["Barnard 33", "IC 434"], "constellation": "Orion", "distanceLy": 1375 }
   },

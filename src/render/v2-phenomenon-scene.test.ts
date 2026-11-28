@@ -1,10 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import type { Address } from '../frame/address';
 import {
+  ACTIVE_WORLD_CACHE,
+  type WorldEntity,
+} from '../universe/persistence';
+import {
   V2_HOME_GALAXY_ADDRESS,
   V2_SOL_ADDRESS,
   classifyIntergalactic,
   classifyNode,
+  nebulaRecipe,
+  supernovaRecipe,
   v2NodeAddress,
   v2ObjectAddress,
   v2SmbhAddress,
@@ -260,5 +266,101 @@ describe('v2-phenomenon-scene', () => {
     expect(parentBudgeted.length).toBe(2);
     expect(parentBudgeted[0]!.opacity).toBe(1.0);
     expect(parentBudgeted[1]!.opacity).toBeCloseTo((1.5 - 1.0) / 0.8, 4);
+  });
+
+  it('honors Layer 2 payload.radiusLy for OpenNGC nebulae and SNRs and diversifies templates', () => {
+    const makeEntity = (
+      id: string,
+      address: string,
+      kind: 'nebula' | 'supernova',
+      payload: Record<string, unknown>,
+    ): WorldEntity => ({
+      id,
+      address,
+      scope: 'node',
+      galaxyAddress: 'v2/0.0.0.0',
+      cellKey: null,
+      regionId: 'local-group',
+      packId: 'openngc',
+      kind,
+      name: id,
+      payload,
+      meta: {},
+      createdAt: '2026-11-28T00:00:00Z',
+      updatedAt: '2026-11-28T00:00:00Z',
+    });
+
+    const pnAddr = v2NodeAddress(V2_HOME_GALAXY_ADDRESS, 0, 400_901);
+    const diffAddrA = v2NodeAddress(V2_HOME_GALAXY_ADDRESS, 1, 400_902);
+    const diffAddrB = v2NodeAddress(V2_HOME_GALAXY_ADDRESS, 2, 400_903);
+    const snrAddr = v2NodeAddress(V2_HOME_GALAXY_ADDRESS, 3, 400_904);
+
+    try {
+      ACTIVE_WORLD_CACHE.setGalaxyEntities('v2/0.0.0.0', [
+        makeEntity('openngc-pn-test', 'v2/0.0.0.0.0.400901', 'nebula', {
+          radiusLy: 0.3,
+          nebulaRecipe: { morphology: 'planetary', cavityRadius: 0.38, gasDensity: 1.25, dustDensity: 0.25 },
+        }),
+        makeEntity('openngc-diff-a', 'v2/0.0.0.0.1.400902', 'nebula', {
+          radiusLy: 84.6,
+          nebulaRecipe: { morphology: 'diffuse', cavityRadius: 0.24, gasDensity: 1.35, dustDensity: 0.95 },
+        }),
+        makeEntity('openngc-diff-b', 'v2/0.0.0.0.2.400903', 'nebula', {
+          radiusLy: 18.2,
+          nebulaRecipe: { morphology: 'diffuse', cavityRadius: 0.24, gasDensity: 1.35, dustDensity: 0.95 },
+        }),
+        makeEntity('openngc-snr-test', 'v2/0.0.0.0.3.400904', 'supernova', {
+          radiusLy: 37.76,
+          supernovaRecipe: { phase: 0.58, coreColor: [0.82, 0.94, 1], shellColor: [0.38, 0.84, 1] },
+        }),
+      ]);
+
+      const pnRec = nebulaRecipe('ugb-0', pnAddr);
+      const diffA = nebulaRecipe('ugb-0', diffAddrA);
+      const diffB = nebulaRecipe('ugb-0', diffAddrB);
+      const snrRec = supernovaRecipe('ugb-0', snrAddr);
+
+      expect(pnRec.radiusM / LY_M).toBeCloseTo(0.3, 4);
+      expect(diffA.radiusM / LY_M).toBeCloseTo(84.6, 4);
+      expect(diffB.radiusM / LY_M).toBeCloseTo(18.2, 4);
+      expect(snrRec.radiusM / LY_M).toBeCloseTo(37.76, 4);
+      expect(diffA.innerColor).not.toEqual(diffB.innerColor);
+
+      const desc = resolveV2Phenomenon('ugb-0', diffAddrA)!;
+      const buf = new Float32Array(PHENOMENON_FLOATS);
+      writePhenomenonUniform(buf, desc, defaultPhenomenonCamera(desc), 16 / 9, 0);
+      expect(buf[39]).toBeCloseTo(84.6, 2);
+    } finally {
+      ACTIVE_WORLD_CACHE.clear();
+    }
+  });
+
+  it('scales visibility horizon for giant complexes/SNRs and suppresses non-curated duplicates over curated landmarks', () => {
+    const velaMax = phenomenonMaxVisibleDistM({
+      kind: 'supernova',
+      subkindCode: 0,
+      radiusM: 50 * LY_M,
+    });
+    const carinaMax = phenomenonMaxVisibleDistM({
+      kind: 'nebula',
+      subkindCode: 0,
+      radiusM: 110 * LY_M,
+    });
+    const ngc206Max = phenomenonMaxVisibleDistM({
+      kind: 'nebula',
+      subkindCode: 0,
+      radiusM: 2000 * LY_M,
+    });
+    expect(velaMax).toBeCloseTo(2100 * LY_M, -15);
+    expect(carinaMax).toBeCloseTo(3960 * LY_M, -15);
+    expect(ngc206Max).toBeGreaterThan(6000 * LY_M);
+
+    const items = [
+      { id: 'openngc-rosette', kind: 'nebula', x: 108 * LY_M, y: 0, z: 0, landmark: true, curated: false, radiusM: 59.3 * LY_M },
+      { id: 'curated-rosette', kind: 'nebula', x: 0, y: 0, z: 0, landmark: true, curated: true, radiusM: 65 * LY_M },
+      { id: 'openngc-far', kind: 'nebula', x: 400 * LY_M, y: 0, z: 0, landmark: true, curated: false, radiusM: 20 * LY_M },
+    ];
+    const kept = deduplicateStaticNebulae(items, 260 * LY_M).map((x) => x.id);
+    expect(kept).toEqual(['curated-rosette', 'openngc-far']);
   });
 });

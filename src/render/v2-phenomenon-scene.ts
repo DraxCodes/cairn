@@ -344,6 +344,19 @@ export function defaultPhenomenonCamera(desc: V2PhenomenonDescriptor): Camera {
   if (desc.kind === 'rogue-planet') {
     return orbitTo(0.4, -0.22, desc.radiusM * 4.4);
   }
+  if (desc.kind === 'nebula') {
+    if (
+      desc.subkindCode === NEBULA_MORPHOLOGY_CODE.planetary ||
+      desc.subkindCode === NEBULA_MORPHOLOGY_CODE['cats-eye'] ||
+      desc.subkindCode === NEBULA_MORPHOLOGY_CODE.bipolar
+    ) {
+      return orbitTo(0.45, -0.30, desc.radiusM * 2.85);
+    }
+    if (desc.subkindCode === NEBULA_MORPHOLOGY_CODE.horsehead) {
+      return orbitTo(0.14, -0.08, desc.radiusM * 2.85);
+    }
+    return orbitTo(0.42, -0.26, desc.radiusM * 3.0);
+  }
   return orbitTo(0.45, -0.35, desc.radiusM * 3.2);
 }
 
@@ -395,11 +408,15 @@ export function writePhenomenonUniform(
   out[34] = desc.param5;
   out[35] = Math.max(0, Math.min(1, opacity));
 
-  // color_a, color_b, color_c
+  // color_a, color_b, color_c (color_a.w carries scale extent in light-years for nebula/SN detail scaling)
+  const radiusLy =
+    desc.kind === 'nebula' || desc.kind === 'supernova'
+      ? Math.max(0.05, scaleM / LY_M)
+      : 1;
   out[36] = desc.colorA[0];
   out[37] = desc.colorA[1];
   out[38] = desc.colorA[2];
-  out[39] = 1;
+  out[39] = radiusLy;
 
   out[40] = desc.colorB[0];
   out[41] = desc.colorB[1];
@@ -415,7 +432,9 @@ export function writePhenomenonUniform(
 /**
  * Deduplicate overlapping procedural nebulae once statically in galaxy coordinates using an O(N)
  * 3D spatial hash grid, so nearby procedural nebulae never swap suppression order as the camera
- * moves. Non-nebula phenomena and `landmark` catalog nebulae are always preserved.
+ * moves. Non-nebula phenomena and curated `landmark` catalog nebulae are always preserved, while
+ * non-curated landmarks (e.g. OpenNGC entries) are suppressed when overlapping an existing curated
+ * landmark.
  */
 export function deduplicateStaticNebulae<
   T extends {
@@ -424,6 +443,8 @@ export function deduplicateStaticNebulae<
     readonly y: number;
     readonly z: number;
     readonly landmark?: boolean;
+    readonly curated?: boolean;
+    readonly radiusM?: number;
   },
 >(items: readonly T[], minSepM: number): T[] {
   if (minSepM <= 0 || items.length === 0) return [...items];
@@ -431,6 +452,7 @@ export function deduplicateStaticNebulae<
   const invCell = 1 / minSepM;
   const minSepSq = minSepM * minSepM;
   const grid = new Map<string, T[]>();
+  const curatedLandmarks: T[] = [];
   const kept = new Uint8Array(items.length);
 
   const cellKey = (cx: number, cy: number, cz: number): string => `${cx},${cy},${cz}`;
@@ -448,7 +470,36 @@ export function deduplicateStaticNebulae<
     const item = items[i]!;
     if (item.kind !== 'nebula') {
       kept[i] = 1;
-    } else if (item.landmark) {
+    } else if (item.landmark && item.curated !== false) {
+      kept[i] = 1;
+      curatedLandmarks.push(item);
+      insert(item);
+    }
+  }
+
+  const curatedOverlapSq = (a: T, b: T): number => {
+    const combined = ((a.radiusM ?? 0) + (b.radiusM ?? 0)) * 0.95;
+    const thr = Math.max(120 * LY_M, combined);
+    return thr * thr;
+  };
+
+  for (let i = 0; i < items.length; i += 1) {
+    const item = items[i]!;
+    if (item.kind !== 'nebula' || !item.landmark || item.curated !== false) continue;
+
+    let overlapsCurated = false;
+    for (let k = 0; k < curatedLandmarks.length; k += 1) {
+      const other = curatedLandmarks[k]!;
+      const ox = item.x - other.x;
+      const oy = item.y - other.y;
+      const oz = item.z - other.z;
+      if (ox * ox + oy * oy + oz * oz < curatedOverlapSq(item, other)) {
+        overlapsCurated = true;
+        break;
+      }
+    }
+
+    if (!overlapsCurated) {
       kept[i] = 1;
       insert(item);
     }
@@ -528,20 +579,26 @@ const COMPACT_NEBULA_SUBKINDS = new Set<number>([
 
 /**
  * Maximum world distance at which a phenomenon is resolved as a volumetric 3D pass.
- * Compact planetary/SN remnants remain sub-resolution beyond ~480 ly; diffuse/filamentary
- * nebulae resolve within local arm range (<= 2200 ly).
+ * Compact planetary/SN remnants remain sub-resolution beyond ~480 ly; giant SNRs (Vela, IC0443)
+ * and giant diffuse/molecular complexes (Carina 110 ly, NGC 206 2000 ly) scale proportionally.
  */
 export function phenomenonMaxVisibleDistM(
   desc: Pick<V2PhenomenonDescriptor, 'kind' | 'subkindCode' | 'radiusM'>,
 ): number {
-  if (
-    desc.kind === 'supernova' ||
-    (desc.kind === 'nebula' && COMPACT_NEBULA_SUBKINDS.has(desc.subkindCode))
-  ) {
+  if (desc.kind === 'nebula' && COMPACT_NEBULA_SUBKINDS.has(desc.subkindCode)) {
     return Math.min(desc.radiusM * 85, 480 * LY_M);
   }
+  if (desc.kind === 'supernova') {
+    if (desc.radiusM <= 10 * LY_M) {
+      return Math.min(desc.radiusM * 85, 480 * LY_M);
+    }
+    return Math.min(desc.radiusM * 42, 2_200 * LY_M);
+  }
   if (desc.kind === 'nebula') {
-    return Math.min(desc.radiusM * 110, 2_200 * LY_M);
+    if (desc.radiusM <= 55 * LY_M) {
+      return Math.min(desc.radiusM * 88, 2_200 * LY_M);
+    }
+    return Math.max(2_200 * LY_M, Math.min(desc.radiusM * 36, 32_000 * LY_M));
   }
   return Math.min(desc.radiusM * 500, 3_500 * LY_M);
 }

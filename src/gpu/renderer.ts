@@ -293,6 +293,10 @@ const GALAXY_FLOATS = 36;
 const GALAXY_BYTES = GALAXY_FLOATS * 4;
 const MAX_NEARBY_PHENOMENA = 8;
 
+function isVolumetricPhenomenonKind(kind: V2PhenomenonDescriptor['kind']): boolean {
+  return kind === 'nebula' || kind === 'supernova';
+}
+
 /** 20 floats: viewport (4), timing (4), envelope (4), focus (4), star_color (4). */
 const MASK_FLOATS = 20;
 const MASK_BYTES = MASK_FLOATS * 4;
@@ -824,6 +828,12 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     noiseSource + phenomenonSource,
     phenomenonPipelineLayout,
   );
+  let volPhenomenonPipeline = await buildVolPhenomenonPipeline(
+    device,
+    SCENE_HDR_FORMAT,
+    noiseSource + phenomenonSource,
+    phenomenonPipelineLayout,
+  );
   const postProcess: PostProcessHandle = await createPostProcessPipeline(device, format);
 
   // ---- Tier mask (HDR effect + departure/destination composite) -------------
@@ -955,7 +965,9 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
   const v2DiscNormal = options.v2GalaxyRecipe
     ? galaxyDiscBasis(options.v2GalaxyRecipe.orientation).normal
     : null;
-  const phenomDrawBindGroups: GPUBindGroup[] = [];
+  const volPhenomDrawBindGroups: GPUBindGroup[] = [];
+  const sharpBehindVolBindGroups: GPUBindGroup[] = [];
+  const sharpPhenomDrawBindGroups: GPUBindGroup[] = [];
   const phenomVisibleScratch: Array<{
     target: ApproachPhenomenon;
     dist: number;
@@ -964,7 +976,12 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     alwaysVisible?: boolean;
     areaFrac?: number;
   }> = [];
-  const phenomDrawListScratch: Array<{ bindGroup: GPUBindGroup; dist: number }> = [];
+  const phenomDrawPool = Array.from({ length: MAX_NEARBY_PHENOMENA + 1 }, () => ({
+    bindGroup: null as unknown as GPUBindGroup,
+    dist: 0,
+    volumetric: false,
+  }));
+  const phenomDrawListScratch: typeof phenomDrawPool = [];
   let approachSystem: ApproachSystem | null = null;
   let approachOrbitBuffer: GPUBuffer | null = null;
   let approachOrbitVertexCount = 0;
@@ -1612,7 +1629,9 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     height: number,
     frameSpinTime?: number,
   ): void {
-    phenomDrawBindGroups.length = 0;
+    volPhenomDrawBindGroups.length = 0;
+    sharpBehindVolBindGroups.length = 0;
+    sharpPhenomDrawBindGroups.length = 0;
     if (options.precision) return;
     const phenom = options.phenomenon ?? null;
     if (!phenom && nearbyPhenomena.length === 0) return;
@@ -1638,6 +1657,18 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     const nodeOffZ = options.nodeOffsetM?.z ?? 0;
     const drawList = phenomDrawListScratch;
     drawList.length = 0;
+    const pushDrawEntry = (
+      bindGroup: GPUBindGroup,
+      dist: number,
+      volumetric: boolean,
+    ): void => {
+      const slot = phenomDrawPool[drawList.length];
+      if (!slot) return;
+      slot.bindGroup = bindGroup;
+      slot.dist = dist;
+      slot.volumetric = volumetric;
+      drawList.push(slot);
+    };
 
     if (phenom) {
       writePhenomenonUniform(
@@ -1651,10 +1682,11 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
         sharedView,
       );
       device.queue.writeBuffer(phenomenonUniform, 0, phenomenonParams);
-      drawList.push({
-        bindGroup: phenomenonBindGroup,
-        dist: Math.sqrt(camera.x * camera.x + camera.y * camera.y + camera.z * camera.z),
-      });
+      pushDrawEntry(
+        phenomenonBindGroup,
+        Math.sqrt(camera.x * camera.x + camera.y * camera.y + camera.z * camera.z),
+        isVolumetricPhenomenonKind(phenom.kind),
+      );
     }
     if (nearbyPhenomena.length > 0) {
       const visible = phenomVisibleScratch;
@@ -1709,8 +1741,10 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
           continue;
         }
         let distFade: number;
-        if (dist >= maxDist) {
-          distFade = target.alwaysVisible ? 1 : 0;
+        if (target.alwaysVisible) {
+          distFade = 1;
+        } else if (dist >= maxDist) {
+          distFade = 0;
         } else if (target.maxVisibleDistM !== undefined) {
           const fullDist = Math.max(1, maxDist * 0.08);
           if (dist <= fullDist) {
@@ -1725,10 +1759,10 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
         } else {
           distFade = Math.min(1, (maxDist - dist) / Math.max(1, maxDist * 0.25));
         }
-        const isImmersedNebula = target.desc.kind === 'nebula' && dist < target.desc.radiusM * 1.75;
+        const isImmersedNebula = target.desc.kind === 'nebula' && dist < target.desc.radiusM * 2.25;
         const outsideBackT =
           target.desc.kind === 'nebula'
-            ? Math.max(0, Math.min(1, (dist / Math.max(target.desc.radiusM, 1) - 1.55) / 0.45))
+            ? Math.max(0, Math.min(1, (dist / Math.max(target.desc.radiusM, 1) - 2.05) / 0.55))
             : 1;
         const rawBackFade =
           forwardDot < 0 ? Math.max(0, 1 + forwardDot / (target.desc.radiusM * 3)) : 1;
@@ -1781,13 +1815,31 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
           sharedView,
         );
         device.queue.writeBuffer(slot.uniform, 0, slot.params);
-        drawList.push({ bindGroup: slot.bindGroup, dist: entry.dist });
+        pushDrawEntry(
+          slot.bindGroup,
+          entry.dist,
+          isVolumetricPhenomenonKind(entry.target.desc.kind),
+        );
       }
     }
 
     drawList.sort((a, b) => b.dist - a.dist);
+    let nearestVolDist = Infinity;
     for (let i = 0; i < drawList.length; i += 1) {
-      phenomDrawBindGroups.push(drawList[i]!.bindGroup);
+      const entry = drawList[i]!;
+      if (entry.volumetric) {
+        volPhenomDrawBindGroups.push(entry.bindGroup);
+        if (entry.dist < nearestVolDist) nearestVolDist = entry.dist;
+      }
+    }
+    for (let i = 0; i < drawList.length; i += 1) {
+      const entry = drawList[i]!;
+      if (entry.volumetric) continue;
+      if (volPhenomDrawBindGroups.length > 0 && entry.dist > nearestVolDist) {
+        sharpBehindVolBindGroups.push(entry.bindGroup);
+      } else {
+        sharpPhenomDrawBindGroups.push(entry.bindGroup);
+      }
     }
   }
 
@@ -2404,7 +2456,8 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
       hdrPass.end();
     }
 
-    const pass = encoder.beginRenderPass({
+    const hasVolPhenom = volPhenomDrawBindGroups.length > 0 && !options.precision;
+    let pass = encoder.beginRenderPass({
       label: 'stage0 pass',
       colorAttachments: [
         {
@@ -2423,11 +2476,16 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
       },
       ...(useTimestamps && timestampQuerySet
         ? {
-            timestampWrites: {
-              querySet: timestampQuerySet,
-              beginningOfPassWriteIndex: 2,
-              endOfPassWriteIndex: 3,
-            },
+            timestampWrites: hasVolPhenom
+              ? {
+                  querySet: timestampQuerySet,
+                  beginningOfPassWriteIndex: 2,
+                }
+              : {
+                  querySet: timestampQuerySet,
+                  beginningOfPassWriteIndex: 2,
+                  endOfPassWriteIndex: 3,
+                },
           }
         : {}),
     });
@@ -2452,10 +2510,68 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
       frameDrawCalls += 1;
     }
 
-    if (phenomDrawBindGroups.length > 0 && !options.precision) {
+    if (sharpBehindVolBindGroups.length > 0 && !options.precision) {
       pass.setPipeline(phenomenonPipeline);
       pass.setBindGroup(1, phenomenonLutBindGroup);
-      for (const bindGroup of phenomDrawBindGroups) {
+      for (const bindGroup of sharpBehindVolBindGroups) {
+        pass.setBindGroup(0, bindGroup);
+        pass.draw(6);
+        frameDrawCalls += 1;
+      }
+    }
+
+    if (hasVolPhenom) {
+      pass.end();
+
+      const { pass: volPass } = volumetricPass.beginHalfResPass(encoder, width, height);
+      volPass.setPipeline(volPhenomenonPipeline);
+      volPass.setBindGroup(1, phenomenonLutBindGroup);
+      for (const bindGroup of volPhenomDrawBindGroups) {
+        volPass.setBindGroup(0, bindGroup);
+        volPass.draw(6);
+        frameDrawCalls += 1;
+      }
+      volPass.end();
+
+      volumetricPass.encodeBilateralUpsample(
+        encoder,
+        sceneHdrView,
+        depthView,
+        width,
+        height,
+        NEAR_UNITS,
+      );
+      frameDrawCalls += 1;
+
+      pass = encoder.beginRenderPass({
+        label: 'stage0 pass post-vol',
+        colorAttachments: [
+          {
+            view: sceneHdrView,
+            loadOp: 'load',
+            storeOp: 'store',
+          },
+        ],
+        depthStencilAttachment: {
+          view: depthView,
+          depthLoadOp: 'load',
+          depthStoreOp: 'store',
+        },
+        ...(useTimestamps && timestampQuerySet
+          ? {
+              timestampWrites: {
+                querySet: timestampQuerySet,
+                endOfPassWriteIndex: 3,
+              },
+            }
+          : {}),
+      });
+    }
+
+    if (sharpPhenomDrawBindGroups.length > 0 && !options.precision) {
+      pass.setPipeline(phenomenonPipeline);
+      pass.setBindGroup(1, phenomenonLutBindGroup);
+      for (const bindGroup of sharpPhenomDrawBindGroups) {
         pass.setBindGroup(0, bindGroup);
         pass.draw(6);
         frameDrawCalls += 1;
@@ -2777,14 +2893,14 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
   async function reloadPhenomenon(source: string): Promise<void> {
     const token = ++reloadToken;
     try {
-      const next = await buildPhenomenonPipeline(
-        device,
-        SCENE_HDR_FORMAT,
-        noiseSource + source,
-        phenomenonPipelineLayout,
-      );
+      const fullSource = noiseSource + source;
+      const [nextSharp, nextVol] = await Promise.all([
+        buildPhenomenonPipeline(device, SCENE_HDR_FORMAT, fullSource, phenomenonPipelineLayout),
+        buildVolPhenomenonPipeline(device, SCENE_HDR_FORMAT, fullSource, phenomenonPipelineLayout),
+      ]);
       if (disposed || token !== reloadToken) return;
-      phenomenonPipeline = next;
+      phenomenonPipeline = nextSharp;
+      volPhenomenonPipeline = nextVol;
       generation += 1;
       options.onPipeline(generation, null);
       console.info(`[ugb] phenomenon rebuilt → pipeline generation ${generation}`);
@@ -3080,7 +3196,11 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
       galaxyInstances: galaxyFrame?.count ?? 0,
       fieldInstances: fieldFrame?.count ?? 0,
       v2BodyInstances: v2Bodies?.count ?? 0,
-      phenomenaDrawn: options.precision ? 0 : phenomDrawBindGroups.length,
+      phenomenaDrawn: options.precision
+        ? 0
+        : volPhenomDrawBindGroups.length +
+          sharpBehindVolBindGroups.length +
+          sharpPhenomDrawBindGroups.length,
       drawCalls: frameDrawCalls,
       viewportWidth: canvas.width,
       viewportHeight: canvas.height,
@@ -3901,6 +4021,36 @@ async function buildPhenomenonPipeline(
       },
       primitive: { topology: 'triangle-list', cullMode: 'none' },
       depthStencil: { format: DEPTH_FORMAT, depthWriteEnabled: false, depthCompare: 'always' },
+    }),
+  );
+}
+
+async function buildVolPhenomenonPipeline(
+  device: GPUDevice,
+  format: GPUTextureFormat,
+  source: string,
+  layout: GPUPipelineLayout,
+): Promise<GPURenderPipeline> {
+  const module = await compileModule(device, 'phenomenon-vol', source);
+  return guardPipeline(device, 'phenomenon-vol', () =>
+    device.createRenderPipelineAsync({
+      label: 'v2 volumetric phenomenon half-res',
+      layout,
+      vertex: { module, entryPoint: 'vs_phenomenon' },
+      fragment: {
+        module,
+        entryPoint: 'fs_phenomenon_vol',
+        targets: [
+          {
+            format,
+            blend: {
+              color: { srcFactor: 'one', dstFactor: 'src-alpha', operation: 'add' },
+              alpha: { srcFactor: 'zero', dstFactor: 'src-alpha', operation: 'add' },
+            },
+          },
+        ],
+      },
+      primitive: { topology: 'triangle-list', cullMode: 'none' },
     }),
   );
 }

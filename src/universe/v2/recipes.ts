@@ -288,13 +288,126 @@ function applyRecipeOverrides<T extends object>(
   };
 }
 
-function authoredPayloadFor(address: Address): Record<string, unknown> | null {
-  const entity =
-    address.levels.length <= 4
-      ? ACTIVE_WORLD_CACHE.intergalacticByAddress(address)
-      : ACTIVE_WORLD_CACHE.nodeByAddr(address);
-  return (entity?.payload as Record<string, unknown> | undefined) ?? null;
+function authoredEntityFor(address: Address) {
+  return address.levels.length <= 4
+    ? ACTIVE_WORLD_CACHE.intergalacticByAddress(address)
+    : ACTIVE_WORLD_CACHE.nodeByAddr(address);
 }
+
+function authoredPayloadFor(address: Address): Record<string, unknown> | null {
+  return (authoredEntityFor(address)?.payload as Record<string, unknown> | undefined) ?? null;
+}
+
+function authoredRadiusM(
+  payload: Record<string, unknown> | null,
+  recipeRadiusM?: number,
+): number | undefined {
+  if (typeof recipeRadiusM === 'number' && Number.isFinite(recipeRadiusM) && recipeRadiusM > 0) {
+    return recipeRadiusM;
+  }
+  if (!payload) return undefined;
+  const radiusM = payload.radiusM;
+  if (typeof radiusM === 'number' && Number.isFinite(radiusM) && radiusM > 0) {
+    return radiusM;
+  }
+  const radiusLy = payload.radiusLy;
+  if (typeof radiusLy === 'number' && Number.isFinite(radiusLy) && radiusLy > 0) {
+    return radiusLy * LY_M;
+  }
+  return undefined;
+}
+
+function resolveRecipePatchWithRadius<T extends { readonly radiusM?: number }>(
+  payload: Record<string, unknown> | null,
+  rawPatch: Partial<T> | null,
+): Partial<T> | null {
+  const resolvedRadiusM = authoredRadiusM(payload, rawPatch?.radiusM);
+  if (!rawPatch && resolvedRadiusM === undefined) return null;
+  return {
+    ...(rawPatch ?? {}),
+    ...(resolvedRadiusM !== undefined ? { radiusM: resolvedRadiusM } : {}),
+  } as Partial<T>;
+}
+
+function diversifyOpenNgcNebula(
+  rng: Rng,
+  rawAuthPatch: Partial<NebulaRecipe>,
+  authPatch: Partial<NebulaRecipe>,
+  radLy: number,
+): Partial<NebulaRecipe> {
+  const baseMorph = rawAuthPatch.morphology ?? 'diffuse';
+  let morphology: NebulaMorphology = baseMorph;
+  let palettes = OPENNGC_DIFFUSE_PALETTES;
+  let cavityRange: readonly [number, number] = [0.16, 0.34];
+  let noiseRange: readonly [number, number] = [1.8, 3.2];
+  let warpRange: readonly [number, number] = [0.55, 1.1];
+  let gasRange: readonly [number, number] = [1.1, 1.55];
+  let dustRange: readonly [number, number] = [0.75, 1.45];
+
+  if (baseMorph === 'planetary') {
+    const roll = rng.next();
+    morphology = roll < 0.58 ? 'planetary' : roll < 0.82 ? 'cats-eye' : 'bipolar';
+    palettes = OPENNGC_PLANETARY_PALETTES;
+    cavityRange = [0.26, 0.48];
+    noiseRange = [2.1, 3.4];
+    warpRange = [0.45, 0.95];
+    gasRange = [1.1, 1.45];
+    dustRange = morphology === 'bipolar' ? [0.65, 1.15] : [0.18, 0.42];
+  } else if (baseMorph === 'reflection') {
+    morphology = rng.chance(0.68) ? 'reflection' : 'witch-head';
+    palettes = OPENNGC_REFLECTION_PALETTES;
+    cavityRange = [0.14, 0.28];
+    noiseRange = [1.9, 3.1];
+    warpRange = [0.55, 1.05];
+    gasRange = [1.0, 1.35];
+    dustRange = [0.65, 1.15];
+  } else if (baseMorph === 'diffuse') {
+    const roll = rng.next();
+    if (roll >= 0.62 && roll < 0.82 && radLy >= 6) {
+      morphology = 'pillars';
+    } else if (roll >= 0.82 && radLy >= 8) {
+      morphology = 'rosette';
+      cavityRange = [0.32, 0.44];
+    }
+  } else {
+    return authPatch;
+  }
+
+  const [cA, cB, cC] = rng.pick(palettes);
+  return {
+    ...authPatch,
+    morphology,
+    cavityRadius: rng.range(cavityRange[0], cavityRange[1]),
+    noiseScale: rng.range(noiseRange[0], noiseRange[1]),
+    warpStrength: rng.range(warpRange[0], warpRange[1]),
+    gasDensity: rng.range(gasRange[0], gasRange[1]),
+    dustDensity: rng.range(dustRange[0], dustRange[1]),
+    innerColor: jitterRgb(rng, cA, 0.04),
+    midColor: jitterRgb(rng, cB, 0.04),
+    outerColor: jitterRgb(rng, cC, 0.04),
+  };
+}
+
+const OPENNGC_PLANETARY_PALETTES: readonly [Rgb, Rgb, Rgb][] = [
+  [hexLinear('#3de0ff'), hexLinear('#f2b85c'), hexLinear('#f54752')],
+  [hexLinear('#47f2e1'), hexLinear('#4ea8ff'), hexLinear('#e6457a')],
+  [hexLinear('#8cd4ff'), hexLinear('#a86eff'), hexLinear('#ff528f')],
+  [hexLinear('#3cf0c5'), hexLinear('#ffd166'), hexLinear('#d6384f')],
+];
+
+const OPENNGC_REFLECTION_PALETTES: readonly [Rgb, Rgb, Rgb][] = [
+  [hexLinear('#8fd6ff'), hexLinear('#4d94f5'), hexLinear('#24428a')],
+  [hexLinear('#a8e0ff'), hexLinear('#6688cc'), hexLinear('#2d3359')],
+  [hexLinear('#7cc2ff'), hexLinear('#e6b366'), hexLinear('#45527a')],
+];
+
+const OPENNGC_DIFFUSE_PALETTES: readonly [Rgb, Rgb, Rgb][] = [
+  [hexLinear('#61d6ff'), hexLinear('#ff5c99'), hexLinear('#ad2942')],
+  [hexLinear('#40d1ff'), hexLinear('#ff8538'), hexLinear('#ad2e24')],
+  [hexLinear('#f2a6d1'), hexLinear('#ff527a'), hexLinear('#a32447')],
+  [hexLinear('#3bd9eb'), hexLinear('#eb9938'), hexLinear('#8a2b1c')],
+  [hexLinear('#ff668a'), hexLinear('#d9384d'), hexLinear('#6b1729')],
+];
 
 export function galaxyRecipe(seed: string, objectAddress: Address): GalaxyRecipe {
   const obj = v2ObjectOf(objectAddress) ?? objectAddress;
@@ -479,7 +592,21 @@ export function nebulaRecipe(seed: string, address: Address): NebulaRecipe {
     : cat
       ? { radiusM: cat.radiusM }
       : null;
-  const authPatch = (authoredPayloadFor(address)?.nebulaRecipe as Partial<NebulaRecipe> | undefined) ?? null;
+
+  const authoredEntity = authoredEntityFor(address);
+  const authPayload = (authoredEntity?.payload as Record<string, unknown> | undefined) ?? null;
+  const rawAuthPatch = (authPayload?.nebulaRecipe as Partial<NebulaRecipe> | undefined) ?? null;
+  let authPatch = resolveRecipePatchWithRadius<NebulaRecipe>(authPayload, rawAuthPatch);
+
+  if (authoredEntity?.packId === 'openngc' && rawAuthPatch && authPatch) {
+    const radLy = (authPatch.radiusM ?? base.radiusM) / LY_M;
+    authPatch = diversifyOpenNgcNebula(rng, rawAuthPatch, authPatch, radLy);
+  }
+
+  // `cairn-real-world` DB rows are an ingested cache of `public/catalog/` Layer 1 JSON; prefer live Layer 1 edits when present.
+  if (authoredEntity?.packId === 'cairn-real-world' && catPatch) {
+    return applyRecipeOverrides(base, authPatch, catPatch);
+  }
   return applyRecipeOverrides(base, catPatch, authPatch);
 }
 
@@ -555,7 +682,13 @@ export function supernovaRecipe(seed: string, address: Address): SupernovaRecipe
     : cat
       ? { radiusM: cat.radiusM }
       : null;
-  const authPatch = (authoredPayloadFor(address)?.supernovaRecipe as Partial<SupernovaRecipe> | undefined) ?? null;
+  const authoredEntity = authoredEntityFor(address);
+  const authPayload = (authoredEntity?.payload as Record<string, unknown> | undefined) ?? null;
+  const rawAuthPatch = (authPayload?.supernovaRecipe as Partial<SupernovaRecipe> | undefined) ?? null;
+  const authPatch = resolveRecipePatchWithRadius<SupernovaRecipe>(authPayload, rawAuthPatch);
+  if (authoredEntity?.packId === 'cairn-real-world' && catPatch) {
+    return applyRecipeOverrides(base, authPatch, catPatch);
+  }
   return applyRecipeOverrides(base, catPatch, authPatch);
 }
 

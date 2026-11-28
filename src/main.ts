@@ -77,6 +77,7 @@ import {
   isSmbhAddress,
   isV2Address,
   mergeGalaxyExternalNodes,
+  nebulaRecipe,
   objectPositionV2,
   queryLocalField,
   resolveNebulaPoi,
@@ -2095,6 +2096,8 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
       readonly y: number;
       readonly z: number;
       readonly landmark?: boolean;
+      readonly curated?: boolean;
+      readonly radiusM?: number;
       desc?: V2PhenomenonDescriptor | null;
     }
     const rawGalaxyPhenomena: IndexedPhenomenon[] = [];
@@ -2115,6 +2118,10 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
         const isLandmark =
           Boolean(star.landmark) ||
           Boolean(activeParentNebula && sameAddress(star.address, activeParentNebula));
+        const authoredMeta = isLandmark ? ACTIVE_WORLD_CACHE.nodeByAddr(star.address) : null;
+        const isCurated = isLandmark && authoredMeta?.packId !== 'openngc';
+        const landmarkRadiusM =
+          isLandmark && kind === 'nebula' ? nebulaRecipe(state.seed, star.address).radiusM : undefined;
 
         // Gate procedural nebulae to spiral-arm / ring dust corridors outside the central bulge
         // so galaxies never show scattered polka-dot nebula blobs across cores or halos.
@@ -2154,6 +2161,8 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
           y: star.y,
           z: star.z,
           landmark: isLandmark,
+          curated: isCurated,
+          radiusM: landmarkRadiusM,
         });
       }
     }
@@ -2267,7 +2276,7 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
       }
 
       const syncStart = performance.now();
-      const maxFlybyM = 2_600 * LY_M;
+      const maxFlybyM = 4_200 * LY_M;
       const maxFlybySq = maxFlybyM * maxFlybyM;
       const spinActive = Boolean(v2Recipe && phenomDiscNormal && spinTimeS !== 0 && phenomOmega);
 
@@ -2873,7 +2882,9 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
                   getEffectiveClockSeconds(state),
                   { orbitScaleMode },
                 )
-              : 0.08 * frameScaleM,
+              : phenomenon && (phenomenon.kind === 'nebula' || phenomenon.kind === 'supernova')
+                ? 0.006 * frameScaleM
+                : 0.08 * frameScaleM,
           onPan: () => {
             if (focusedBodyId !== null || focusFly !== null) {
               focusFly = null;
