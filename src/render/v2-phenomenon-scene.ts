@@ -445,7 +445,7 @@ export function defaultPhenomenonCamera(desc: V2PhenomenonDescriptor): Camera {
       return orbitTo(0.45, -0.30, desc.radiusM * 2.85);
     }
     if (desc.subkindCode === NEBULA_MORPHOLOGY_CODE.horsehead) {
-      return orbitTo(0.14, -0.08, desc.radiusM * 2.85);
+      return orbitTo(0.14, -0.08, desc.radiusM * 2.5);
     }
     return orbitTo(0.42, -0.26, desc.radiusM * 3.0);
   }

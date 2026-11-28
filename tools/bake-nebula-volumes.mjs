@@ -22,8 +22,12 @@ import { chromium } from 'playwright-core';
 
 const CVOL_MAGIC = 0x4c4f5643;
 const CVOL_VERSION = 2;
+const CVOL_VERSION_V3 = 3;
 const CVOL_HEADER_BYTES = 52;
+const CVOL_HEADER_BYTES_V3 = 140;
+const CVOL_HERO_STRIDE_BYTES = 36;
 const CVOL_FLAG_TINT_VOLUME = 1;
+const CVOL_FLAG_HERO_ATLAS = 2;
 const CVOL_FLAG_GZIP_PAYLOAD = 4;
 
 const SOURCE_CACHE_DIR = path.resolve('.scratch/nebula-sources');
@@ -186,6 +190,129 @@ function buildPeriodicWorleyLut(period = 32) {
 }
 
 const sampleWorleyLUT = buildPeriodicWorleyLut(32);
+
+function buildPeriodicNoiseLuts(period = 32) {
+  const fbmLut = new Float32Array(period * period * period);
+  const ridgedLut = new Float32Array(period * period * period);
+
+  const periodicVal = (x, y, z, cellP, salt) => {
+    const px = x * cellP;
+    const py = y * cellP;
+    const pz = z * cellP;
+    const ix = Math.floor(px);
+    const iy = Math.floor(py);
+    const iz = Math.floor(pz);
+    const fx = px - ix;
+    const fy = py - iy;
+    const fz = pz - iz;
+    const ux = fx * fx * (3 - 2 * fx);
+    const uy = fy * fy * (3 - 2 * fy);
+    const uz = fz * fz * (3 - 2 * fz);
+    const h = (cx, cy, cz) => {
+      const wx = ((cx % cellP) + cellP) % cellP;
+      const wy = ((cy % cellP) + cellP) % cellP;
+      const wz = ((cz % cellP) + cellP) % cellP;
+      return hash3(wx + salt * 19, wy + salt * 37, wz + salt * 53);
+    };
+    const n000 = h(ix, iy, iz);
+    const n100 = h(ix + 1, iy, iz);
+    const n010 = h(ix, iy + 1, iz);
+    const n110 = h(ix + 1, iy + 1, iz);
+    const n001 = h(ix, iy, iz + 1);
+    const n101 = h(ix + 1, iy, iz + 1);
+    const n011 = h(ix, iy + 1, iz + 1);
+    const n111 = h(ix + 1, iy + 1, iz + 1);
+    const nx00 = n000 + (n100 - n000) * ux;
+    const nx10 = n010 + (n110 - n010) * ux;
+    const nx01 = n001 + (n101 - n001) * ux;
+    const nx11 = n011 + (n111 - n011) * ux;
+    return (nx00 + (nx10 - nx00) * uy) * (1 - uz) + (nx01 + (nx11 - nx01) * uy) * uz;
+  };
+
+  const invP = 1 / period;
+  for (let z = 0; z < period; z += 1) {
+    for (let y = 0; y < period; y += 1) {
+      for (let x = 0; x < period; x += 1) {
+        const u = x * invP;
+        const v = y * invP;
+        const w = z * invP;
+        const f0 = periodicVal(u, v, w, 4, 1);
+        const f1 = periodicVal(u + 0.17, v + 0.31, w + 0.13, 8, 2);
+        const f2 = periodicVal(u + 0.41, v + 0.09, w + 0.29, 16, 3);
+        const idx = (z * period + y) * period + x;
+        fbmLut[idx] = clamp(f0 * 0.54 + f1 * 0.30 + f2 * 0.16, 0, 1);
+
+        const warpU = (f0 - 0.5) * 0.14;
+        const warpV = (f1 - 0.5) * 0.14;
+        const r0 = 1 - Math.abs(2 * periodicVal(u + warpU, v + warpV, w, 5, 5) - 1);
+        const r1 = 1 - Math.abs(2 * periodicVal(u + 0.23, v + warpU, w + warpV, 10, 7) - 1);
+        ridgedLut[idx] = clamp((r0 * r0 * 0.62 + r1 * r1 * 0.38) * 1.15, 0, 1);
+      }
+    }
+  }
+
+  const makeSampler = (lut) => (nx, ny, nz) => {
+    const ux = ((((nx * 0.5 + 0.5) * period) % period) + period) % period;
+    const uy = ((((ny * 0.5 + 0.5) * period) % period) + period) % period;
+    const uz = ((((nz * 0.5 + 0.5) * period) % period) + period) % period;
+    const x0 = Math.floor(ux);
+    const y0 = Math.floor(uy);
+    const z0 = Math.floor(uz);
+    const x1 = (x0 + 1) % period;
+    const y1 = (y0 + 1) % period;
+    const z1 = (z0 + 1) % period;
+    const tx = ux - x0;
+    const ty = uy - y0;
+    const tz = uz - z0;
+    const at = (ax, ay, az) => lut[(az * period + ay) * period + ax];
+    const c00 = at(x0, y0, z0) * (1 - tx) + at(x1, y0, z0) * tx;
+    const c10 = at(x0, y1, z0) * (1 - tx) + at(x1, y1, z0) * tx;
+    const c01 = at(x0, y0, z1) * (1 - tx) + at(x1, y0, z1) * tx;
+    const c11 = at(x0, y1, z1) * (1 - tx) + at(x1, y1, z1) * tx;
+    return (c00 * (1 - ty) + c10 * ty) * (1 - tz) + (c01 * (1 - ty) + c11 * ty) * tz;
+  };
+
+  return {
+    sampleFbmLUT: makeSampler(fbmLut),
+    sampleRidgedLUT: makeSampler(ridgedLut),
+  };
+}
+
+const { sampleFbmLUT, sampleRidgedLUT } = buildPeriodicNoiseLuts(32);
+
+function smin(a, b, k) {
+  const h = clamp(0.5 + (0.5 * (b - a)) / k, 0, 1);
+  return b * (1 - h) + a * h - k * h * (1 - h);
+}
+
+function smax(a, b, k) {
+  return -smin(-a, -b, k);
+}
+
+function sdCapsuleTapered(px, py, pz, ax, ay, az, bx, by, bz, rA, rB) {
+  const pax = px - ax;
+  const pay = py - ay;
+  const paz = pz - az;
+  const bax = bx - ax;
+  const bay = by - ay;
+  const baz = bz - az;
+  const ba2 = bax * bax + bay * bay + baz * baz;
+  const h = clamp((pax * bax + pay * bay + paz * baz) / Math.max(ba2, 1e-8), 0, 1);
+  const dx = pax - bax * h;
+  const dy = pay - bay * h;
+  const dz = paz - baz * h;
+  return Math.hypot(dx, dy, dz) - (rA + (rB - rA) * h);
+}
+
+function sdEllipsoid(px, py, pz, cx, cy, cz, rx, ry, rz) {
+  const qx = (px - cx) / rx;
+  const qy = (py - cy) / ry;
+  const qz = (pz - cz) / rz;
+  const k0 = Math.hypot(qx, qy, qz);
+  if (k0 < 1e-6) return -Math.min(rx, ry, rz);
+  const k1 = Math.hypot(qx / rx, qy / ry, qz / rz);
+  return (k0 * (k0 - 1)) / Math.max(k1, 1e-6);
+}
 
 async function resolveSourceFile(entry, redownload) {
   if (entry.sourcePath) {
@@ -645,7 +772,7 @@ function sculptPhysicalFields3D(prep, volW, volH, volD, depthProfile) {
 /**
  * Offline 3D multi-source raytraced self-shadowing + central-difference dust ionization rim bake.
  */
-function bakeLightTransport3D(dust3d, gas3d, volW, volH, volD, lights) {
+function bakeLightTransport3D(dust3d, gas3d, volW, volH, volD, lights, shadowSteps = 28) {
   const n = volW * volH * volD;
   const volRgba = new Uint8Array(n * 4);
   const lightFloat = new Float32Array(n);
@@ -706,7 +833,6 @@ function bakeLightTransport3D(dust3d, gas3d, volW, volH, volD, lights) {
         let irrSum = 0;
         let rimSum = 0;
         const jitSeed = hash3(vx, vy, vz);
-        const shadowSteps = 28;
 
         for (let li = 0; li < lights.length; li += 1) {
           const lPos = lights[li].pos;
@@ -883,31 +1009,537 @@ function buildTintVolume3D(prep, dust3d, gas3d, lightFloat, volW, volH, volD, ti
   return tintRgba;
 }
 
-function packCvolFile(header, volumeData, tintData) {
+function packCvolFile(header, volumeData, tintData, heroData = null) {
   const hasTint = header.tintW > 0 && header.tintH > 0 && header.tintD > 0 && tintData !== null;
+  const heroes = header.heroes ?? [];
+  const hasHero =
+    header.version === CVOL_VERSION_V3 &&
+    (header.heroW ?? 0) > 0 &&
+    (header.heroH ?? 0) > 0 &&
+    (header.heroD ?? 0) > 0 &&
+    heroes.length > 0 &&
+    heroData !== null;
+  const version = header.version === CVOL_VERSION_V3 || hasHero ? CVOL_VERSION_V3 : CVOL_VERSION;
+  const headerBytes = version === CVOL_VERSION_V3 ? CVOL_HEADER_BYTES_V3 : CVOL_HEADER_BYTES;
+
   const tintBytes = hasTint ? tintData.byteLength : 0;
-  const rawPayload = new Uint8Array(volumeData.byteLength + tintBytes);
+  const heroBytes = hasHero ? heroData.byteLength : 0;
+  const rawPayload = new Uint8Array(volumeData.byteLength + tintBytes + heroBytes);
   rawPayload.set(volumeData, 0);
   if (hasTint) rawPayload.set(tintData, volumeData.byteLength);
+  if (hasHero) rawPayload.set(heroData, volumeData.byteLength + tintBytes);
   const gzPayload = new Uint8Array(gzipSync(rawPayload, { level: 9 }));
 
-  const out = new Uint8Array(CVOL_HEADER_BYTES + gzPayload.byteLength);
-  const view = new DataView(out.buffer, out.byteOffset, CVOL_HEADER_BYTES);
+  let flags = CVOL_FLAG_GZIP_PAYLOAD;
+  if (hasTint) flags |= CVOL_FLAG_TINT_VOLUME;
+  if (hasHero) flags |= CVOL_FLAG_HERO_ATLAS;
+
+  const out = new Uint8Array(headerBytes + gzPayload.byteLength);
+  const view = new DataView(out.buffer, out.byteOffset, headerBytes);
   view.setUint32(0, CVOL_MAGIC, true);
-  view.setUint32(4, CVOL_VERSION, true);
+  view.setUint32(4, version, true);
   view.setUint32(8, header.volW >>> 0, true);
   view.setUint32(12, header.volH >>> 0, true);
   view.setUint32(16, header.volD >>> 0, true);
   view.setUint32(20, (hasTint ? header.tintW : 0) >>> 0, true);
   view.setUint32(24, (hasTint ? header.tintH : 0) >>> 0, true);
   view.setUint32(28, (hasTint ? header.tintD : 0) >>> 0, true);
-  view.setUint32(32, (hasTint ? CVOL_FLAG_TINT_VOLUME : 0) | CVOL_FLAG_GZIP_PAYLOAD, true);
+  view.setUint32(32, flags >>> 0, true);
   view.setFloat32(36, header.aspectX, true);
   view.setFloat32(40, header.aspectY, true);
   view.setFloat32(44, header.aspectZ, true);
   view.setFloat32(48, header.emissionGain, true);
-  out.set(gzPayload, CVOL_HEADER_BYTES);
+
+  if (version === CVOL_VERSION_V3) {
+    view.setUint32(52, (hasHero ? header.heroW : 0) >>> 0, true);
+    view.setUint32(56, (hasHero ? header.heroH : 0) >>> 0, true);
+    view.setUint32(60, (hasHero ? header.heroD : 0) >>> 0, true);
+    view.setUint32(64, (hasHero ? heroes.length : 0) >>> 0, true);
+    for (let i = 0; i < 2; i += 1) {
+      const base = 68 + i * CVOL_HERO_STRIDE_BYTES;
+      const h = hasHero ? heroes[i] : null;
+      if (h) {
+        view.setFloat32(base, h.centerX, true);
+        view.setFloat32(base + 4, h.centerY, true);
+        view.setFloat32(base + 8, h.centerZ, true);
+        view.setFloat32(base + 12, h.halfExtentX, true);
+        view.setFloat32(base + 16, h.halfExtentY, true);
+        view.setFloat32(base + 20, h.halfExtentZ, true);
+        view.setFloat32(base + 24, h.tileUMin, true);
+        view.setFloat32(base + 28, h.tileUMax, true);
+        view.setFloat32(base + 32, h.gain, true);
+      } else {
+        for (let b = 0; b < CVOL_HERO_STRIDE_BYTES; b += 4) {
+          view.setFloat32(base + b, 0, true);
+        }
+      }
+    }
+  }
+  out.set(gzPayload, headerBytes);
   return out;
+}
+
+/**
+ * Evaluate composable manifest-driven 3D macro primitives at world-normalized `p_l` = (px, py, pz).
+ */
+function evaluateMacroBlocks(px, py, pz, blocks, aspect, heroes) {
+  const f0 = sampleFbmLUT(px * 0.48 + 0.13, py * 0.48 - 0.21, pz * 0.48 + 0.37);
+  const f1 = sampleFbmLUT(px * 1.15 - 0.31, py * 1.15 + 0.19, pz * 1.15 - 0.27);
+  const worl = sampleWorleyLUT(px * 0.72 + (f0 - 0.5) * 0.18, py * 0.72, pz * 0.72);
+  const worlFine = sampleWorleyLUT(px * 1.85 + 0.23, py * 1.85 - 0.17, pz * 1.85 + 0.41);
+  const ridg = sampleRidgedLUT(px * 0.85 + (f0 - 0.5) * 0.22, py * 0.85, pz * 0.85);
+  const ridgFine = sampleRidgedLUT(px * 2.1 + 0.41, py * 2.1, pz * 2.1 - 0.19);
+  const billow = clamp(worl * 0.50 + f0 * 0.32 + f1 * 0.18, 0, 1);
+
+  // Soft elliptical outer envelope so the complex fades organically before box walls at every angle.
+  const boxEdge = Math.hypot(
+    px / (aspect[0] * 0.94),
+    py / (aspect[1] * 0.94),
+    pz / (aspect[2] * 0.94),
+  ) + (f0 - 0.5) * 0.18 + (worl - 0.5) * 0.12;
+  const outerEnv = smoothstep(1.06, 0.72, boxEdge);
+  if (outerEnv <= 0.002) {
+    return { dust: 0, gas: 0, tintR: 0.85, tintG: 0.32, tintB: 0.44 };
+  }
+
+  let dust = 0;
+  let gas = 0;
+  let wTintSum = 0;
+  let tR = 0;
+  let tG = 0;
+  let tB = 0;
+  const addTint = (col, weight) => {
+    if (weight <= 1e-4) return;
+    tR += col[0] * weight;
+    tG += col[1] * weight;
+    tB += col[2] * weight;
+    wTintSum += weight;
+  };
+
+  let reflClear = 0;
+
+  for (let bi = 0; bi < blocks.length; bi += 1) {
+    const blk = blocks[bi];
+    if (blk.type === 'overarching-arch') {
+      const [cx, cy, cz] = blk.center;
+      const rx = blk.archRadiusX;
+      const ry = blk.archRadiusY;
+      const wx = px - cx + (f0 - 0.5) * 0.24 + (ridg - 0.5) * 0.14;
+      const wy = py - cy + (f1 - 0.5) * 0.20;
+      const wz = pz - cz + (f0 - 0.5) * 0.22;
+
+      const rEll = Math.hypot(wx / rx, wy / ry);
+      const ring = Math.exp(-Math.pow((rEll - 1.0) / blk.archThickness, 2));
+      const upperVault = smoothstep(-0.10, 0.34, wy / ry);
+      // Asymmetric sweeping right spire curling overhead from (+0.26, +0.20) to crown.
+      const plumeX = wx - (0.24 - 0.28 * smoothstep(0.1, 1.05, wy));
+      const rightPillar = Math.exp(-(plumeX * plumeX) / 0.09) * smoothstep(-0.08, 0.35, wy) * smoothstep(1.18, 0.62, wy);
+      // Left diagonal flare sweeping up-left from Alnitak/IC434 toward upper left.
+      const diagD = (wx + 0.38) * 0.68 + (wy - 0.34) * 0.72;
+      const leftPlume = Math.exp(-(diagD * diagD) / 0.06) * smoothstep(-0.15, 0.35, wy) * smoothstep(1.05, 0.45, wy);
+
+      const zLayer =
+        Math.exp(-(wz * wz) / (blk.zThickness * blk.zThickness)) * 0.85 +
+        Math.exp(-Math.pow((wz + 0.36) / (blk.zThickness * 0.85), 2)) * 0.55;
+      const str = 0.14 + 0.92 * Math.pow(smoothstep(0.38, 0.86, ridg * 0.62 + billow * 0.38), 1.75);
+      const archShape = Math.max(ring * upperVault * 1.10, Math.max(rightPillar * 0.92, leftPlume * 0.78)) * zLayer * str;
+      const gVal = archShape * (blk.gasGain ?? 0.38);
+      const dVal = archShape * smoothstep(0.44, 0.82, f1 * 0.55 + worlFine * 0.45) * (blk.dustGain ?? 0.14);
+      gas = Math.max(gas, gVal);
+      dust = Math.max(dust, dVal);
+      const crownMix = smoothstep(0.25, 0.95, wy);
+      const cCore = blk.tintCore ?? [0.92, 0.30, 0.44];
+      const cOuter = blk.tintOuter ?? [0.58, 0.24, 0.32];
+      addTint(
+        [
+          cCore[0] * (1 - crownMix) + cOuter[0] * crownMix,
+          cCore[1] * (1 - crownMix) + cOuter[1] * crownMix,
+          cCore[2] * (1 - crownMix) + cOuter[2] * crownMix,
+        ],
+        (gVal + dVal * 0.6) * 0.9,
+      );
+    } else if (blk.type === 'ionization-wall') {
+      const ridgeY =
+        blk.ridgeBaseY +
+        blk.ridgeSlopeX * px +
+        0.07 * Math.sin(px * 2.1 + 0.4) +
+        0.05 * Math.cos(pz * 2.4 - 0.3) +
+        (f0 - 0.5) * 0.08 +
+        (worl - 0.5) * 0.05;
+      const dy = py - ridgeY;
+      const above = smoothstep(-0.04, 0.09, dy) * smoothstep(blk.wallHeight, 0.18, dy);
+      const crestBand = Math.exp(-Math.pow((dy - 0.04) / 0.055, 2));
+      const wz = pz - blk.zCenter + (f0 - 0.5) * 0.12;
+      // Keep glowing wall cleanly behind Barnard 33 around px ≈ 0 so deep zoom has crystal-clear dark silhouette.
+      const centerFrontGuard = Math.exp(-(px * px) / 0.12);
+      const zFrontFade = smoothstep(0.14 - 0.14 * centerFrontGuard, -0.06, pz);
+      const zCurtain = Math.exp(-(wz * wz) / (blk.zThickness * blk.zThickness)) * zFrontFade;
+      const latFade = smoothstep(aspect[0] * 0.96, 0.35, Math.abs(px));
+      const stream = 0.38 + 0.88 * Math.pow(smoothstep(0.28, 0.86, ridg * 0.55 + ridgFine * 0.45), 1.35);
+      const gWall = (above * 0.56 + crestBand * (blk.crestBoost ?? 1.15)) * zCurtain * latFade * stream * (blk.gasGain ?? 0.72);
+      gas = Math.max(gas, gWall);
+
+      const cCrest = blk.tintCrest ?? [1.0, 0.30, 0.42];
+      const cWall = blk.tintWall ?? [0.88, 0.10, 0.30];
+      const crestT = clamp(crestBand * 1.1, 0, 1);
+      addTint(
+        [
+          cWall[0] * (1 - crestT) + cCrest[0] * crestT,
+          cWall[1] * (1 - crestT) + cCrest[1] * crestT,
+          cWall[2] * (1 - crestT) + cCrest[2] * crestT,
+        ],
+        gWall * 1.45,
+      );
+    } else if (blk.type === 'molecular-ridge') {
+      const ridgeY =
+        blk.ridgeBaseY +
+        blk.ridgeSlopeX * px +
+        0.07 * Math.sin(px * 2.1 + 0.4) +
+        0.05 * Math.cos(pz * 2.4 - 0.3) +
+        (f0 - 0.5) * 0.08 +
+        (worl - 0.5) * 0.05;
+      const below = smoothstep(ridgeY + 0.05, ridgeY - 0.16, py);
+      const zBack = blk.zBack ?? -0.62;
+      const zFront = blk.zFront ?? 0.34;
+      const zShelf = smoothstep(zBack - 0.22, zBack + 0.18, pz) * smoothstep(zFront + 0.22, zFront - 0.10, pz);
+      const shelfBillow = smoothstep(0.18, 0.74, billow * 0.65 + worlFine * 0.35);
+      let ridgeDust = below * zShelf * mixVal(0.62, 1.0, shelfBillow) * (blk.dustGain ?? 0.88);
+
+      // Secondary coastal peaks & mini-pillars along the ionization cliff.
+      if (Array.isArray(blk.peaks)) {
+        for (let pi = 0; pi < blk.peaks.length; pi += 1) {
+          const pk = blk.peaks[pi];
+          const dPk = sdEllipsoid(
+            px + (f1 - 0.5) * 0.06,
+            py + (worlFine - 0.5) * 0.05,
+            pz + (f0 - 0.5) * 0.06,
+            pk.x,
+            pk.y,
+            pk.z,
+            pk.rx,
+            pk.ry,
+            pk.rz,
+          );
+          const pkDensity = smoothstep(0.28, -0.18, dPk) * mixVal(0.75, 1.0, worlFine) * (pk.dustGain ?? 0.95);
+          ridgeDust = Math.max(ridgeDust, pkDensity);
+        }
+      }
+
+      // Sweeping translucent brown/ochre foreground dust veils in the lower half.
+      const veilZ = Math.exp(-Math.pow((pz - 0.24 + (f0 - 0.5) * 0.14) / 0.26, 2));
+      const veilY = smoothstep(0.05, -0.35, py) * smoothstep(-1.35, -0.45, py);
+      const veilTex = Math.pow(smoothstep(0.32, 0.84, ridg * 0.52 + worl * 0.48), 1.35);
+      const fgVeil = veilZ * veilY * veilTex * (blk.foregroundVeilGain ?? 0.42);
+      const dTotal = Math.max(ridgeDust, fgVeil);
+      dust = Math.max(dust, dTotal);
+
+      const cRidge = blk.tintRidge ?? [0.56, 0.32, 0.24];
+      const cVeil = blk.tintVeil ?? [0.76, 0.48, 0.30];
+      const vMix = clamp(fgVeil / Math.max(dTotal, 0.05), 0, 1);
+      addTint(
+        [
+          cRidge[0] * (1 - vMix) + cVeil[0] * vMix,
+          cRidge[1] * (1 - vMix) + cVeil[1] * vMix,
+          cRidge[2] * (1 - vMix) + cVeil[2] * vMix,
+        ],
+        dTotal * 0.95,
+      );
+    } else if (blk.type === 'reflection-cavity') {
+      const [cx, cy, cz] = blk.center;
+      const dx = px - cx;
+      const dy = py - cy;
+      const dz = pz - cz;
+      const r = Math.hypot(dx * 0.95, dy * 1.05, dz * 1.15);
+      const rad = blk.radius ?? 0.21;
+      const nr = r / rad;
+      if (nr < 1.65) {
+        const wisp = 0.42 + 0.90 * Math.pow(smoothstep(0.28, 0.84, ridgFine * 0.60 + worl * 0.40), 1.3);
+        const core = Math.exp(-nr * nr * 2.6) * wisp * (blk.gasGain ?? 1.15);
+        gas = Math.max(gas, core);
+        // Carve a pocket in the surrounding dark molecular shelf so NGC 2023 glows vividly!
+        reflClear = Math.max(reflClear, smoothstep(1.15, 0.25, nr) * 0.82);
+        const cCore = blk.tintCore ?? [0.72, 0.88, 1.0];
+        const cEdge = blk.tintEdge ?? [0.24, 0.56, 0.98];
+        const et = smoothstep(0.15, 0.95, nr);
+        addTint(
+          [
+            cCore[0] * (1 - et) + cEdge[0] * et,
+            cCore[1] * (1 - et) + cEdge[1] * et,
+            cCore[2] * (1 - et) + cEdge[2] * et,
+          ],
+          core * 2.2,
+        );
+      }
+    } else if (blk.type === 'star-halo-cloud') {
+      const [cx, cy, cz] = blk.center;
+      const r = Math.hypot((px - cx) * 0.9, (py - cy) * 0.9, (pz - cz) * 1.1);
+      const rad = blk.radius ?? 0.34;
+      const nr = r / rad;
+      if (nr < 1.6) {
+        const halo = Math.exp(-nr * nr * 2.2) * (0.58 + 0.48 * billow) * (blk.gasGain ?? 0.52);
+        gas = Math.max(gas, halo);
+        addTint(blk.tint ?? [0.46, 0.68, 1.0], halo * 1.65);
+      }
+    } else if (blk.type === 'branching-dust-tree-macro') {
+      const [cx, cy, cz] = blk.center;
+      const r = Math.hypot((px - cx) * 0.95, (py - cy) * 0.90, (pz - cz) * 1.15);
+      const rad = blk.radius ?? 0.46;
+      const nr = r / rad;
+      if (nr < 1.55) {
+        const glow = Math.exp(-nr * nr * 2.0) * (0.42 + 0.72 * worl) * (blk.gasGain ?? 0.55);
+        gas = Math.max(gas, glow);
+        const cCore = blk.tintCore ?? [1.0, 0.64, 0.32];
+        const cOut = blk.tintOuter ?? [0.92, 0.34, 0.28];
+        const rt = smoothstep(0.15, 0.95, nr);
+        addTint(
+          [
+            cCore[0] * (1 - rt) + cOut[0] * rt,
+            cCore[1] * (1 - rt) + cOut[1] * rt,
+            cCore[2] * (1 - rt) + cOut[2] * rt,
+          ],
+          glow * 2.6,
+        );
+      }
+    }
+  }
+
+  // Apply NGC 2023 / reflection cavity carving on macro dust.
+  if (reflClear > 0) {
+    dust *= 1 - reflClear;
+  }
+
+  const invW = wTintSum > 1e-4 ? 1 / wTintSum : 0;
+  return {
+    dust: clamp(dust * outerEnv, 0, 1),
+    gas: clamp(gas * outerEnv, 0, 1),
+    tintR: invW > 0 ? clamp(tR * invW, 0, 1) : 0.85,
+    tintG: invW > 0 ? clamp(tG * invW, 0, 1) : 0.32,
+    tintB: invW > 0 ? clamp(tB * invW, 0, 1) : 0.44,
+  };
+}
+
+function mixVal(a, b, t) {
+  return a + (b - a) * clamp(t, 0, 1);
+}
+
+/**
+ * Evaluate a composable high-resolution 128³ Hero tile at local normalized `[-1, 1]³` coordinates.
+ */
+function evaluateHeroSample(lx, ly, lz, heroSpec) {
+  const rLocal = Math.hypot(lx, ly, lz);
+  const feather =
+    heroSpec.type === 'branching-dust-tree'
+      ? smoothstep(0.96, 0.56, rLocal)
+      : smoothstep(0.96, 0.62, rLocal);
+  if (feather <= 0.001) return { dust: 0, gas: 0 };
+
+  const f0 = sampleFbmLUT(lx * 1.1 + 0.19, ly * 1.1 - 0.31, lz * 1.1 + 0.43);
+  const f1 = sampleFbmLUT(lx * 2.5 - 0.13, ly * 2.5 + 0.27, lz * 2.5 - 0.19);
+  const worl = sampleWorleyLUT(lx * 1.55 + 0.07, ly * 1.55 + 0.21, lz * 1.55 - 0.11);
+  const worlFine = sampleWorleyLUT(lx * 3.4 - 0.29, ly * 3.4 + 0.11, lz * 3.4 + 0.37);
+  const ridg = sampleRidgedLUT(lx * 1.85 + (f0 - 0.5) * 0.18, ly * 1.85, lz * 1.85);
+
+  if (heroSpec.type === 'hero-pillar-sculpture') {
+    // Sculpted 3D Barnard 33 Horsehead headland facing left (-X) with arched neck, overhanging muzzle,
+    // throat undercut, nostril fold, ear crest, and solid 3D flank buttresses.
+    const wx = lx + (f0 - 0.5) * 0.042 + (worl - 0.5) * 0.034 + (worlFine - 0.5) * 0.026 + (ridg - 0.5) * 0.020;
+    const wy = ly + (f0 - 0.5) * 0.040 + (worlFine - 0.5) * 0.032 + (ridg - 0.5) * 0.020;
+    const wz = lz + (f1 - 0.5) * 0.042 + (worl - 0.5) * 0.034 + (worlFine - 0.5) * 0.026;
+
+    // 1. Sloping molecular ridge base seamlessly connecting into macro ridge
+    let d = wy - (-0.36 - 0.16 * wx);
+    // 2. Arched muscular neck & mane
+    d = smin(d, sdCapsuleTapered(wx, wy, wz, 0.07, -0.62, 0.00, 0.11, -0.06, 0.00, 0.28, 0.195), 0.09);
+    d = smin(d, sdCapsuleTapered(wx, wy, wz, 0.11, -0.06, 0.00, 0.04, 0.36, 0.00, 0.195, 0.165), 0.07);
+    d = smin(d, sdCapsuleTapered(wx, wy, wz, 0.15, 0.26, -0.04, 0.22, -0.14, -0.06, 0.13, 0.18), 0.08);
+    // 3. Crown, ear crest, overhanging left-pointing muzzle & jaw
+    d = smin(d, sdEllipsoid(wx, wy, wz, -0.02, 0.44, 0.01, 0.155, 0.145, 0.145), 0.055);
+    d = smin(d, sdEllipsoid(wx, wy, wz, 0.07, 0.56, -0.02, 0.075, 0.095, 0.085), 0.035);
+    d = smin(d, sdEllipsoid(wx, wy, wz, -0.06, 0.54, 0.02, 0.075, 0.09, 0.08), 0.035);
+    d = smin(d, sdCapsuleTapered(wx, wy, wz, -0.02, 0.44, 0.02, -0.28, 0.36, 0.04, 0.14, 0.115), 0.045);
+    d = smin(d, sdCapsuleTapered(wx, wy, wz, -0.28, 0.36, 0.04, -0.49, 0.19, 0.04, 0.115, 0.078), 0.038);
+    d = smin(d, sdCapsuleTapered(wx, wy, wz, -0.37, 0.15, 0.03, -0.18, 0.22, 0.02, 0.068, 0.082), 0.032);
+    // 4. 3D flanking mountain buttresses for 45° / 90° / 165° solid volume coherence
+    d = smin(d, sdEllipsoid(wx, wy, wz, 0.26, -0.36, -0.18, 0.26, 0.24, 0.24), 0.10);
+    d = smin(d, sdEllipsoid(wx, wy, wz, -0.32, -0.45, 0.14, 0.24, 0.22, 0.22), 0.10);
+
+    // 5. Deep concave throat/chin arch & nostril crease
+    d = smax(d, -sdEllipsoid(wx, wy, wz, -0.22, 0.02, 0.02, 0.205, 0.185, 0.24), 0.035);
+    d = smax(d, -sdEllipsoid(wx, wy, wz, -0.28, 0.23, 0.10, 0.075, 0.065, 0.08), 0.03);
+
+    const coreMask = smoothstep(0.042, -0.042, d);
+    const skinBillow = mixVal(0.76, 1.0, smoothstep(0.18, 0.72, worl * 0.56 + worlFine * 0.44));
+    const coreKeep = smoothstep(-0.04, -0.18, d);
+    const dust = clamp(coreMask * mixVal(skinBillow, 1.0, coreKeep) * feather, 0, 1);
+
+    // Razor-thin grazing backlit rim band only (zero broad glowing box halo around Hero 0).
+    const rimBand = smoothstep(-0.02, 0.015, d) * smoothstep(0.08, 0.02, d) * smoothstep(-0.34, -0.14, ly);
+    const gas = clamp(rimBand * (0.35 + 0.65 * ridg) * smoothstep(0.04, -0.18, lz) * 0.22 * feather, 0, 0.22);
+
+    return { dust, gas };
+  }
+
+  if (heroSpec.type === 'branching-dust-tree') {
+    // Fiery NGC 2024 Flame Nebula emission cavity carved by a razor-sharp 3D dendritic dark dust tree.
+    const wx = lx + (f0 - 0.5) * 0.08 + (ridg - 0.5) * 0.045;
+    const wy = ly + (f1 - 0.5) * 0.08 + (worl - 0.5) * 0.04;
+    const wz = lz + (f0 - 0.5) * 0.08;
+
+    // 1. Multi-lobe turbulent fiery core (brightest around core & fanned left/top/bottom wings)
+    const rMain = Math.hypot(wx * 0.92, wy * 0.88, wz * 1.15);
+    const lobeUp = Math.exp(-Math.pow(Math.hypot(wx + 0.12, wy - 0.34, wz) / 0.48, 2));
+    const lobeLeft = Math.exp(-Math.pow(Math.hypot(wx + 0.34, wy + 0.04, wz) / 0.46, 2));
+    const lobeDown = Math.exp(-Math.pow(Math.hypot(wx + 0.06, wy + 0.38, wz) / 0.46, 2));
+    const wisp = 0.30 + 0.85 * Math.pow(smoothstep(0.28, 0.86, ridg * 0.54 + worl * 0.46), 1.3);
+    const rawGas = (Math.exp(-rMain * rMain * 2.1) * 1.15 + (lobeUp + lobeLeft + lobeDown) * 0.44) * wisp;
+
+    // 2. Bold 3D Dendritic dark absorption dust tree (trunk from right bridge splitting into primary + secondary twigs)
+    let dt = sdCapsuleTapered(wx, wy, wz, 0.86, -0.02, 0.04, 0.22, -0.04, 0.06, 0.24, 0.14);
+    dt = smin(dt, sdCapsuleTapered(wx, wy, wz, 0.22, -0.04, 0.06, -0.10, 0.00, 0.05, 0.14, 0.075), 0.045);
+    // Primary & secondary boughs
+    const branches = [
+      [0.18, -0.02, 0.04, -0.08, 0.34, 0.08, 0.105, 0.055],
+      [-0.08, 0.34, 0.08, -0.32, 0.64, 0.06, 0.055, 0.026],
+      [-0.08, 0.34, 0.08, 0.12, 0.62, 0.02, 0.046, 0.022],
+      [-0.02, 0.02, 0.05, -0.36, 0.26, 0.04, 0.086, 0.046],
+      [-0.36, 0.26, 0.04, -0.66, 0.42, 0.02, 0.046, 0.024],
+      [-0.36, 0.26, 0.04, -0.58, 0.12, 0.06, 0.040, 0.020],
+      [-0.08, 0.00, 0.05, -0.44, -0.02, 0.03, 0.076, 0.040],
+      [-0.44, -0.02, 0.03, -0.74, 0.04, 0.00, 0.040, 0.020],
+      [0.04, -0.06, 0.04, -0.28, -0.32, 0.05, 0.092, 0.050],
+      [-0.28, -0.32, 0.05, -0.56, -0.58, 0.03, 0.050, 0.024],
+      [-0.28, -0.32, 0.05, -0.54, -0.20, 0.01, 0.038, 0.020],
+      [0.24, -0.08, 0.03, 0.08, -0.44, 0.02, 0.125, 0.068],
+      [0.08, -0.44, 0.02, -0.08, -0.74, -0.02, 0.068, 0.030],
+      [0.08, -0.44, 0.02, 0.28, -0.66, -0.02, 0.058, 0.028],
+    ];
+    for (let i = 0; i < branches.length; i += 1) {
+      const b = branches[i];
+      dt = smin(dt, sdCapsuleTapered(wx, wy, wz, b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]), 0.032);
+    }
+
+    const branchCarve = smoothstep(0.058, -0.025, dt);
+    const filamentDust = branchCarve * mixVal(0.86, 1.0, worlFine * 0.65 + ridg * 0.35);
+    const dust = clamp(filamentDust * feather, 0, 1);
+    const gas = clamp(rawGas * (1 - smoothstep(0.08, 0.36, dust)) * feather, 0, 1.05);
+
+    return { dust, gas };
+  }
+
+  return { dust: 0, gas: 0 };
+}
+
+function buildMacroSceneVolumes(entry) {
+  const [volW, volH, volD] = entry.volSize;
+  const [tintW, tintH, tintD] = entry.tintSize ?? [64, 64, 64];
+  const aspect = entry.aspect;
+  const blocks = entry.macroBlocks ?? [];
+  const heroes = (entry.heroes ?? []).map((h, i, arr) => ({
+    ...h,
+    centerX: h.center[0],
+    centerY: h.center[1],
+    centerZ: h.center[2],
+    halfExtentX: h.halfExtents[0],
+    halfExtentY: h.halfExtents[1],
+    halfExtentZ: h.halfExtents[2],
+    tileUMin: i / arr.length,
+    tileUMax: (i + 1) / arr.length,
+  }));
+
+  const n = volW * volH * volD;
+  const dust3d = new Float32Array(n);
+  const gas3d = new Float32Array(n);
+  for (let vz = 0; vz < volD; vz += 1) {
+    const nz = ((vz + 0.5) / volD) * 2 - 1;
+    const pz = nz * aspect[2];
+    for (let vy = 0; vy < volH; vy += 1) {
+      const ny = 1 - ((vy + 0.5) / volH) * 2;
+      const py = ny * aspect[1];
+      for (let vx = 0; vx < volW; vx += 1) {
+        const nx = ((vx + 0.5) / volW) * 2 - 1;
+        const px = nx * aspect[0];
+        const s = evaluateMacroBlocks(px, py, pz, blocks, aspect, heroes);
+        const idx = (vz * volH + vy) * volW + vx;
+        dust3d[idx] = s.dust;
+        gas3d[idx] = s.gas;
+      }
+    }
+  }
+
+  const lights = entry.lights ?? [{ pos: [0.05, 0.90, 0.30], intensity: 2.6 }];
+  const { volRgba, lightFloat } = bakeLightTransport3D(dust3d, gas3d, volW, volH, volD, lights);
+
+  // Build 64^3 macro spectral tint + multi-scattering ambient bounce volume directly in 3D space.
+  const tn = tintW * tintH * tintD;
+  const bounceRaw = new Float32Array(tn);
+  const tintRgba = new Uint8Array(tn * 4);
+  const invGamma = 1 / 1.85;
+  for (let tz = 0; tz < tintD; tz += 1) {
+    const nz = ((tz + 0.5) / tintD) * 2 - 1;
+    const pz = nz * aspect[2];
+    const vz = clamp(Math.floor(((tz + 0.5) / tintD) * volD), 0, volD - 1);
+    for (let ty = 0; ty < tintH; ty += 1) {
+      const ny = 1 - ((ty + 0.5) / tintH) * 2;
+      const py = ny * aspect[1];
+      const vy = clamp(Math.floor(((ty + 0.5) / tintH) * volH), 0, volH - 1);
+      for (let tx = 0; tx < tintW; tx += 1) {
+        const nx = ((tx + 0.5) / tintW) * 2 - 1;
+        const px = nx * aspect[0];
+        const vx = clamp(Math.floor(((tx + 0.5) / tintW) * volW), 0, volW - 1);
+        const s = evaluateMacroBlocks(px, py, pz, blocks, aspect, null);
+        const tIdx = (tz * tintH + ty) * tintW + tx;
+        const vIdx = (vz * volH + vy) * volW + vx;
+        tintRgba[tIdx * 4] = Math.round(Math.pow(clamp(s.tintR, 0, 1), invGamma) * 255);
+        tintRgba[tIdx * 4 + 1] = Math.round(Math.pow(clamp(s.tintG, 0, 1), invGamma) * 255);
+        tintRgba[tIdx * 4 + 2] = Math.round(Math.pow(clamp(s.tintB, 0, 1), invGamma) * 255);
+        bounceRaw[tIdx] = (dust3d[vIdx] * 0.35 + gas3d[vIdx] * 0.90) * (0.25 + 0.75 * lightFloat[vIdx]);
+      }
+    }
+  }
+  const bounceBlur = boxBlur3DScalar(bounceRaw, tintW, tintH, tintD, 3);
+  for (let i = 0; i < tn; i += 1) {
+    tintRgba[i * 4 + 3] = Math.round(clamp(bounceBlur[i] * 1.45, 0, 1) * 255);
+  }
+
+  // Bake each 128^3 Hero tile and pack side-by-side into a (128 * heroCount) x 128 x 128 RGBA8 atlas.
+  const tileSize = entry.heroTileSize ?? 128;
+  const heroCount = heroes.length;
+  const heroW = tileSize * heroCount;
+  const heroH = tileSize;
+  const heroD = tileSize;
+  const heroAtlas = heroCount > 0 ? new Uint8Array(heroW * heroH * heroD * 4) : null;
+
+  for (let hi = 0; hi < heroCount; hi += 1) {
+    const hSpec = heroes[hi];
+    const tnHero = tileSize * tileSize * tileSize;
+    const hDust = new Float32Array(tnHero);
+    const hGas = new Float32Array(tnHero);
+    for (let vz = 0; vz < tileSize; vz += 1) {
+      const lz = ((vz + 0.5) / tileSize) * 2 - 1;
+      for (let vy = 0; vy < tileSize; vy += 1) {
+        const ly = 1 - ((vy + 0.5) / tileSize) * 2;
+        for (let vx = 0; vx < tileSize; vx += 1) {
+          const lx = ((vx + 0.5) / tileSize) * 2 - 1;
+          const hs = evaluateHeroSample(lx, ly, lz, hSpec);
+          const idx = (vz * tileSize + vy) * tileSize + vx;
+          hDust[idx] = hs.dust;
+          hGas[idx] = hs.gas;
+        }
+      }
+    }
+    const heroLights = hSpec.lights ?? [{ pos: [-0.15, 0.92, 0.15], intensity: 2.8 }];
+    const { volRgba: tileRgba } = bakeLightTransport3D(hDust, hGas, tileSize, tileSize, tileSize, heroLights, 14);
+    const xOffset = hi * tileSize;
+    for (let vz = 0; vz < tileSize; vz += 1) {
+      for (let vy = 0; vy < tileSize; vy += 1) {
+        const srcRow = (vz * tileSize + vy) * tileSize * 4;
+        const dstRow = ((vz * heroH + vy) * heroW + xOffset) * 4;
+        heroAtlas.set(tileRgba.subarray(srcRow, srcRow + tileSize * 4), dstRow);
+      }
+    }
+  }
+
+  return { volRgba, tintRgba, heroAtlas, heroW, heroH, heroD, heroes };
 }
 
 async function main() {
@@ -922,21 +1554,60 @@ async function main() {
     throw new Error(`No matching entries found in ${opts.manifest}`);
   }
 
-  const browser = await chromium.launch({
-    channel: 'chrome',
-    headless: true,
-  });
+  const needsBrowser = entries.some((e) => e.version !== 3 && !e.macroBlocks);
+  const browser = needsBrowser
+    ? await chromium.launch({
+        channel: 'chrome',
+        headless: true,
+      })
+    : null;
 
   try {
     for (const entry of entries) {
       const [volW, volH, volD] = entry.volSize;
       const [tintW, tintH, tintD] = entry.tintSize ?? [64, 64, 64];
       const [aspectX, aspectY, aspectZ] = entry.aspect;
+      const outPath = path.resolve(entry.output);
+      await fs.mkdir(path.dirname(outPath), { recursive: true });
+
+      const t0 = performance.now();
+      if (entry.version === 3 || entry.macroBlocks) {
+        const { volRgba, tintRgba, heroAtlas, heroW, heroH, heroD, heroes } = buildMacroSceneVolumes(entry);
+        const packed = packCvolFile(
+          {
+            version: CVOL_VERSION_V3,
+            volW,
+            volH,
+            volD,
+            tintW,
+            tintH,
+            tintD,
+            aspectX,
+            aspectY,
+            aspectZ,
+            emissionGain: entry.emissionGain ?? 2.4,
+            heroW,
+            heroH,
+            heroD,
+            heroes,
+          },
+          volRgba,
+          tintRgba,
+          heroAtlas,
+        );
+        await fs.writeFile(outPath, packed);
+        const elapsedMs = (performance.now() - t0).toFixed(0);
+        console.log(
+          `[bake] ${entry.id} (v3): wrote ${(packed.byteLength / 1024).toFixed(1)} KB -> ${entry.output} ` +
+          `(macro ${volW}x${volH}x${volD}, tint ${tintW}x${tintH}x${tintD}, hero ${heroW}x${heroH}x${heroD} [${heroes.length} tiles], ${elapsedMs} ms)`,
+        );
+        continue;
+      }
+
       const fallbackTint = entry.fallbackTint ?? [0.78, 0.38, 0.48];
       const lights = entry.lights ?? [{ pos: [0.05, 0.90, 0.30], intensity: 2.6 }];
       const srcPath = await resolveSourceFile(entry, opts.redownload);
 
-      const t0 = performance.now();
       const lin = await decodeImageLinear(browser, srcPath, PREP_RES, PREP_RES, entry);
       const starFree = entry.starSuppression !== false ? suppressPointStars(lin, PREP_RES, PREP_RES) : lin;
       const profile = entry.depthProfile || 'cavity-shell';
@@ -945,8 +1616,6 @@ async function main() {
       const { volRgba, lightFloat } = bakeLightTransport3D(dust3d, gas3d, volW, volH, volD, lights);
       const tintRgba = buildTintVolume3D(prep, dust3d, gas3d, lightFloat, volW, volH, volD, tintW, tintH, tintD, fallbackTint);
 
-      const outPath = path.resolve(entry.output);
-      await fs.mkdir(path.dirname(outPath), { recursive: true });
       const packed = packCvolFile(
         {
           volW,
@@ -971,7 +1640,7 @@ async function main() {
       );
     }
   } finally {
-    await browser.close();
+    if (browser) await browser.close();
   }
 }
 

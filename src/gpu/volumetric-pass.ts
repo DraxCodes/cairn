@@ -36,8 +36,8 @@ export function computeVolumetricTargetSize(
     return { width: safeW, height: safeH };
   }
   return {
-    width: Math.max(1, Math.round(safeW * 0.7)),
-    height: Math.max(1, Math.round(safeH * 0.7)),
+    width: Math.max(1, Math.round(safeW * 0.65)),
+    height: Math.max(1, Math.round(safeH * 0.65)),
   };
 }
 

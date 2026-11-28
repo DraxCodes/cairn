@@ -1651,25 +1651,34 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
   }
 
   function computeLocalLightDir(desc: V2PhenomenonDescriptor): void {
-    const l0 = desc.lights?.[0];
-    if (!l0) {
-      volLightDirScratch[0] = 0.18;
-      volLightDirScratch[1] = 0.86;
-      volLightDirScratch[2] = 0.48;
+    const lights = desc.lights;
+    let best = lights?.[0];
+    if (lights && lights.length > 1) {
+      for (let i = 1; i < lights.length; i += 1) {
+        const cand = lights[i]!;
+        if (cand.pos.y > (best?.pos.y ?? -Infinity)) {
+          best = cand;
+        }
+      }
+    }
+    if (!best || best.pos.y <= 0.05) {
+      volLightDirScratch[0] = -0.16;
+      volLightDirScratch[1] = 0.92;
+      volLightDirScratch[2] = 0.34;
       volLightDirScratch[3] = 1.0;
       return;
     }
-    const len = Math.hypot(l0.pos.x, l0.pos.y, l0.pos.z);
+    const len = Math.hypot(best.pos.x, best.pos.y, best.pos.z);
     if (len < 1e-6) {
-      volLightDirScratch[0] = 0.18;
-      volLightDirScratch[1] = 0.86;
-      volLightDirScratch[2] = 0.48;
+      volLightDirScratch[0] = -0.16;
+      volLightDirScratch[1] = 0.92;
+      volLightDirScratch[2] = 0.34;
       volLightDirScratch[3] = 1.0;
       return;
     }
-    const wx = l0.pos.x / len;
-    const wy = l0.pos.y / len;
-    const wz = l0.pos.z / len;
+    const wx = best.pos.x / len;
+    const wy = best.pos.y / len;
+    const wz = best.pos.z / len;
     const heroYaw = desc.subkindCode === 7 ? 0.14 : 0.42;
     const heroPitch = desc.subkindCode === 7 ? -0.08 : -0.26;
     const fzX = Math.sin(heroYaw) * Math.cos(heroPitch);
