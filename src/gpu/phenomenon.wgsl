@@ -616,7 +616,7 @@ fn render_baked_nebula(
   let t_end = hit.y;
   let cam_dist = length(ro);
   // Interleaved Gradient Noise eliminates diagonal R2 stipple patterns across full-res & adaptive passes.
-  let jitter = ign_jitter(frag_xy);
+  let jitter = 0.15 + 0.70 * ign_jitter(frag_xy);
 
   let star_vis = smoothstep(6.0, 1.8, cam_dist) * smoothstep(0.18, 0.45, opacity);
   let scatter_vis = smoothstep(6.0, 2.0, cam_dist) * smoothstep(0.18, 0.45, opacity);
@@ -722,16 +722,16 @@ fn render_baked_nebula(
     }
     var in_hero = false;
     if (h0_has_hit && t >= h0_hit.x && t <= h0_hit.y) {
-      let hero_dt = max(0.0045, min((h0_hit.y - h0_hit.x) / 16.0, max(t, 0.05) * 0.036));
+      let hero_dt = max(0.0022, min((h0_hit.y - h0_hit.x) / 26.0, max(t, 0.03) * 0.028));
       dt = min(dt, hero_dt);
       in_hero = true;
     }
     if (h1_has_hit && t >= h1_hit.x && t <= h1_hit.y) {
-      let hero_dt = max(0.006, min((h1_hit.y - h1_hit.x) / 16.0, max(t, 0.06) * 0.042));
+      let hero_dt = max(0.0045, min((h1_hit.y - h1_hit.x) / 22.0, max(t, 0.05) * 0.035));
       dt = min(dt, hero_dt);
       in_hero = true;
     }
-    dt = clamp(dt, select(floor_dt * 0.82, floor_dt * 0.50, in_hero), rem_span);
+    dt = clamp(dt, select(floor_dt * 0.82, floor_dt * 0.36, in_hero), rem_span);
     let t1 = t + dt;
     let t_s = t + dt * jitter;
 
@@ -809,22 +809,22 @@ fn render_baked_nebula(
     }
 
     if (w_h0 > 0.001) {
-      let h0_phys = sample_hero_atlas(h0_local, h0_umin, h0_umax, half_tex, fine_warp * 0.12);
-      let h0_d = min(h0_phys.r * h0_gain, 1.45) * w_h0;
+      let h0_phys = sample_hero_atlas(h0_local, h0_umin, h0_umax, half_tex, fine_warp * 0.04);
+      let h0_d = min(h0_phys.r * h0_gain, 1.55) * w_h0;
       let h0_g = min(h0_phys.g * h0_gain, 1.45) * w_h0;
       let h0_r = min(h0_phys.a * h0_gain, 1.45) * w_h0;
       phys.r = max(phys.r, h0_d);
-      phys.g = max(phys.g, h0_g) * (1.0 - 0.90 * smoothstep(0.16, 0.62, h0_d));
-      phys.b = mix(phys.b, h0_phys.b, smoothstep(0.06, 0.42, h0_d));
+      phys.g = max(phys.g * (1.0 - 0.96 * smoothstep(0.08, 0.35, h0_d)), h0_g);
+      phys.b = mix(phys.b, h0_phys.b, smoothstep(0.05, 0.35, h0_d));
       phys.a = max(phys.a, h0_r);
     }
     if (w_h1 > 0.001) {
-      let h1_phys = sample_hero_atlas(h1_local, h1_umin, h1_umax, half_tex, fine_warp * 0.12);
-      let h1_d = min(h1_phys.r * h1_gain, 1.45) * w_h1;
+      let h1_phys = sample_hero_atlas(h1_local, h1_umin, h1_umax, half_tex, fine_warp * 0.04);
+      let h1_d = min(h1_phys.r * h1_gain, 1.55) * w_h1;
       let h1_g = min(h1_phys.g * h1_gain, 1.45) * w_h1;
       let h1_r = min(h1_phys.a * h1_gain, 1.45) * w_h1;
-      phys.r = max(phys.r * (1.0 - 0.82 * w_h1), h1_d);
-      phys.g = max(phys.g * (1.0 - 0.50 * w_h1), h1_g) * (1.0 - 0.94 * smoothstep(0.12, 0.52, h1_d));
+      phys.r = max(phys.r * (1.0 - 0.85 * w_h1), h1_d);
+      phys.g = max(phys.g * (1.0 - 0.55 * w_h1), h1_g) * (1.0 - 0.98 * smoothstep(0.06, 0.28, h1_d));
       phys.b = mix(phys.b, h1_phys.b, w_h1);
       phys.a = max(phys.a, h1_r);
     }
@@ -842,7 +842,7 @@ fn render_baked_nebula(
     let tint = calibrate_nebula_swatch(tint_s.rgb);
     let bounce = tint_s.a;
 
-    let dust_skin = smoothstep(0.02, 0.42, dust) * (1.0 - smoothstep(0.55, 0.92, dust));
+    let dust_skin = smoothstep(0.02, 0.14, dust) * (1.0 - smoothstep(0.18, 0.40, dust));
     let erode_k = 0.58 * max(w_meso * 0.50, max(w_micro, w_ultra));
     let dust_core_keep = smoothstep(0.58, 0.96, dust);
     let dust_ek = erode_k * (1.0 - 0.60 * dust_core_keep);
@@ -857,10 +857,11 @@ fn render_baked_nebula(
       0.0,
       1.55,
     );
-    let edge_band = smoothstep(0.02, 0.30, gas_eroded + dust_e) * (1.0 - smoothstep(0.42, 0.98, dust_e));
-    let ridge_tendril = pow(w_fil, 2.2) * max(w_micro, w_ultra) * 0.58 * edge_band;
+    // Synthesize wispy gas tendrils ONLY on actual ionized gas, never on pure dark molecular dust.
+    let gas_edge = smoothstep(0.03, 0.24, gas_eroded) * (1.0 - smoothstep(0.14, 0.45, dust_e));
+    let ridge_tendril = pow(w_fil, 2.2) * max(w_micro, w_ultra) * 0.46 * gas_edge;
     let gas_e = gas_eroded + ridge_tendril * (0.28 + 0.72 * light);
-    let rim_e = (rim * (0.50 + 0.95 * pow(w_fil, 1.35)) + ridge_tendril * 0.65) * (0.45 + 0.75 * dust_skin);
+    let rim_e = rim * (0.42 + 0.85 * pow(w_fil, 1.35)) * (0.35 + 0.65 * dust_skin) * (1.0 - smoothstep(0.32, 0.68, dust_e));
 
     // Fast 2-tap single-volume directional light-marching (v3 Hero/macro) for mountainous dust relief.
     var live_lit = light;
@@ -876,8 +877,9 @@ fn render_baked_nebula(
       let h_gain = select(h1_gain, h0_gain, use_h0);
       let d1 = sample_dust_shadow_fast(p_l + l_dir * (s_base * 1.2), inv_box, s_mode, hc, hh, h_umin, h_umax, h_gain, half_tex);
       let d2 = sample_dust_shadow_fast(p_l + l_dir * (s_base * 3.8), inv_box, s_mode, hc, hh, h_umin, h_umax, h_gain, half_tex);
-      let tau_l = (d1 * 1.2 + d2 * 2.6) * s_base * 1.85 * mix(0.74, 1.16, w_billow);
-      live_lit = 0.62 * exp(-tau_l * 3.6) + 0.38 * exp(-tau_l * 0.72);
+      let shadow_k = select(select(1.85, 3.2, use_h1), 6.5, use_h0);
+      let tau_l = (d1 * 1.2 + d2 * 2.6) * s_base * shadow_k * mix(0.70, 1.22, w_billow);
+      live_lit = 0.65 * exp(-tau_l * 3.8) + 0.35 * exp(-tau_l * 0.65);
     }
     let total_lit = live_lit * (0.35 + 0.65 * light);
 
@@ -896,22 +898,22 @@ fn render_baked_nebula(
     let gas_col = tint_rich * gas_e * (0.24 + 1.05 * light + 0.22 * bounce) * vol_gain;
 
     // Razor-thin grazing sunlit rim only on thin dust edges (never washing broad dark fronts beige/gray).
-    let grazing = smoothstep(0.04, 0.16, dust_e) * (1.0 - smoothstep(0.19, 0.38, dust_e));
-    let live_rim = select(0.0, grazing * pow(live_lit, 2.2) * (0.30 + 0.85 * pow(w_fil, 1.5)), has_hero_vol);
-    let optical_rim_tint = mix(tint_rich * 1.25 + vec3f(0.08, 0.03, 0.02), vec3f(1.0, 0.68, 0.60), 0.20);
-    let ir_silver_tint = vec3f(0.58, 0.84, 1.0);
-    let ir_rim_w = closeup_t * 0.72 * smoothstep(0.03, 0.16, dust_e) * (1.0 - smoothstep(0.20, 0.42, dust_e));
+    let grazing = smoothstep(0.03, 0.14, dust_e) * (1.0 - smoothstep(0.18, 0.36, dust_e));
+    let live_rim = select(0.0, grazing * pow(live_lit, 1.9) * (0.38 + 0.92 * pow(w_fil, 1.35)), has_hero_vol);
+    let optical_rim_tint = mix(tint_rich * 1.28 + vec3f(0.08, 0.03, 0.02), vec3f(1.0, 0.68, 0.60), 0.22);
+    let ir_silver_tint = vec3f(0.64, 0.88, 1.0);
+    let ir_rim_w = closeup_t * 0.82 * smoothstep(0.02, 0.14, dust_e) * (1.0 - smoothstep(0.18, 0.36, dust_e));
     let rim_tint = mix(optical_rim_tint, ir_silver_tint, ir_rim_w);
-    let rim_col = rim_tint * (rim_e * 0.42 + live_rim * 0.48) * (0.20 + 0.62 * total_lit) * (0.82 + 0.55 * hg) * vol_gain;
+    let rim_col = rim_tint * (rim_e * 0.34 + live_rim * 0.68) * (0.18 + 0.72 * total_lit) * (0.82 + 0.58 * hg) * vol_gain;
 
-    // Velvety ink-black molecular silhouettes in wide/mid views; warm burnt-ochre sunlit crags on deep zoom.
-    let base_dust_albedo = mix(tint_rich * vec3f(0.042, 0.020, 0.016), vec3f(0.026, 0.012, 0.008), 0.65);
-    let peak_mask = smoothstep(0.22, 0.72, total_lit) * smoothstep(0.32, 0.78, w_billow);
-    let ochre_peak_albedo = vec3f(0.34, 0.115, 0.035);
+    // Velvety ink-black molecular silhouettes in wide/mid views; rich Hubble IR burnt-ochre sunlit crags on deep zoom.
+    let base_dust_albedo = mix(tint_rich * vec3f(0.018, 0.008, 0.007), vec3f(0.012, 0.006, 0.004), 0.72);
+    let peak_mask = smoothstep(0.14, 0.62, total_lit) * smoothstep(0.24, 0.72, w_billow);
+    let ochre_peak_albedo = vec3f(0.48, 0.165, 0.045);
     let dust_albedo = mix(base_dust_albedo, ochre_peak_albedo, closeup_t * peak_mask);
-    let dust_scatter = 0.0008
-      + (0.016 + 0.048 * closeup_t * peak_mask) * total_lit * powder * (0.45 + 0.75 * hg)
-      + 0.002 * bounce;
+    let dust_scatter = 0.0004
+      + (0.010 + 0.16 * closeup_t * peak_mask) * total_lit * powder * (0.45 + 0.75 * hg)
+      + 0.0010 * bounce;
     let dust_col = dust_albedo * dust_e * dust_scatter * vol_gain;
 
     var pocket_col = vec3f(0.0);
@@ -924,8 +926,9 @@ fn render_baked_nebula(
       pocket_col = pocket_col * scatter_vis;
     }
 
-    let step_col = (gas_col + rim_col + dust_col + pocket_col * (0.04 + 0.014 * dust_e)) * (interior_density * near_fade);
-    let sigma_ext = (dust_e * 8.2 * interior_dust + gas_e * 0.46) * near_fade;
+    let step_col = (gas_col + rim_col + dust_col + pocket_col * (0.04 + 0.008 * dust_e)) * (interior_density * near_fade);
+    let dust_ext_scale = select(select(8.5, 32.0, w_h1 > 0.02), 68.0, w_h0 > 0.02);
+    let sigma_ext = (dust_e * dust_ext_scale * interior_dust + gas_e * 0.44) * near_fade;
     accum = accum + transmit * step_col * dt;
     transmit = transmit * exp(-sigma_ext * dt);
     t = t1;

@@ -1097,7 +1097,7 @@ function evaluateMacroBlocks(px, py, pz, blocks, aspect, heroes) {
     py / (aspect[1] * 0.94),
     pz / (aspect[2] * 0.94),
   ) + (f0 - 0.5) * 0.18 + (worl - 0.5) * 0.12;
-  const outerEnv = smoothstep(1.06, 0.72, boxEdge);
+  const outerEnv = smoothstep(0.98, 0.62, boxEdge);
   if (outerEnv <= 0.002) {
     return { dust: 0, gas: 0, tintR: 0.85, tintG: 0.32, tintB: 0.44 };
   }
@@ -1162,17 +1162,18 @@ function evaluateMacroBlocks(px, py, pz, blocks, aspect, heroes) {
       const ridgeY =
         blk.ridgeBaseY +
         blk.ridgeSlopeX * px +
-        0.07 * Math.sin(px * 2.1 + 0.4) +
-        0.05 * Math.cos(pz * 2.4 - 0.3) +
-        (f0 - 0.5) * 0.08 +
-        (worl - 0.5) * 0.05;
+        0.08 * Math.sin(px * 2.1 + 0.4) +
+        0.038 * Math.sin(px * 5.3 - 0.7) +
+        0.045 * Math.cos(pz * 2.4 - 0.3) +
+        (f0 - 0.5) * 0.11 +
+        (worl - 0.5) * 0.075 +
+        (ridg - 0.5) * 0.04;
       const dy = py - ridgeY;
       const above = smoothstep(-0.04, 0.09, dy) * smoothstep(blk.wallHeight, 0.18, dy);
       const crestBand = Math.exp(-Math.pow((dy - 0.04) / 0.055, 2));
       const wz = pz - blk.zCenter + (f0 - 0.5) * 0.12;
       // Keep glowing wall cleanly behind Barnard 33 around px ≈ 0 so deep zoom has crystal-clear dark silhouette.
-      const centerFrontGuard = Math.exp(-(px * px) / 0.12);
-      const zFrontFade = smoothstep(0.14 - 0.14 * centerFrontGuard, -0.06, pz);
+      const zFrontFade = smoothstep(-0.02, -0.14, pz);
       const zCurtain = Math.exp(-(wz * wz) / (blk.zThickness * blk.zThickness)) * zFrontFade;
       const latFade = smoothstep(aspect[0] * 0.96, 0.35, Math.abs(px));
       const stream = 0.38 + 0.88 * Math.pow(smoothstep(0.28, 0.86, ridg * 0.55 + ridgFine * 0.45), 1.35);
@@ -1194,14 +1195,16 @@ function evaluateMacroBlocks(px, py, pz, blocks, aspect, heroes) {
       const ridgeY =
         blk.ridgeBaseY +
         blk.ridgeSlopeX * px +
-        0.07 * Math.sin(px * 2.1 + 0.4) +
-        0.05 * Math.cos(pz * 2.4 - 0.3) +
-        (f0 - 0.5) * 0.08 +
-        (worl - 0.5) * 0.05;
+        0.08 * Math.sin(px * 2.1 + 0.4) +
+        0.038 * Math.sin(px * 5.3 - 0.7) +
+        0.045 * Math.cos(pz * 2.4 - 0.3) +
+        (f0 - 0.5) * 0.11 +
+        (worl - 0.5) * 0.075 +
+        (ridg - 0.5) * 0.04;
       const below = smoothstep(ridgeY + 0.05, ridgeY - 0.16, py);
       const zBack = blk.zBack ?? -0.62;
       const zFront = blk.zFront ?? 0.34;
-      const zShelf = smoothstep(zBack - 0.22, zBack + 0.18, pz) * smoothstep(zFront + 0.22, zFront - 0.10, pz);
+      const zShelf = smoothstep(zBack - 0.22, zBack + 0.18, pz) * smoothstep(zFront + 0.06, zFront - 0.06, pz);
       const shelfBillow = smoothstep(0.18, 0.74, billow * 0.65 + worlFine * 0.35);
       let ridgeDust = below * zShelf * mixVal(0.62, 1.0, shelfBillow) * (blk.dustGain ?? 0.88);
 
@@ -1225,11 +1228,12 @@ function evaluateMacroBlocks(px, py, pz, blocks, aspect, heroes) {
         }
       }
 
-      // Sweeping translucent brown/ochre foreground dust veils in the lower half.
-      const veilZ = Math.exp(-Math.pow((pz - 0.24 + (f0 - 0.5) * 0.14) / 0.26, 2));
-      const veilY = smoothstep(0.05, -0.35, py) * smoothstep(-1.35, -0.45, py);
+      // Sweeping translucent brown/ochre foreground dust veils in the lower flanks only (clear of Barnard 33 & Flame).
+      const veilZ = Math.exp(-Math.pow((pz - 0.02 + (f0 - 0.5) * 0.08) / 0.14, 2)) * smoothstep(0.10, -0.02, pz);
+      const veilY = smoothstep(-0.20, -0.45, py) * smoothstep(-1.35, -0.50, py);
+      const veilClear = smoothstep(0.22, 0.42, Math.hypot(px, py)) * smoothstep(0.36, 0.54, Math.hypot(px + 0.74, py + 0.08));
       const veilTex = Math.pow(smoothstep(0.32, 0.84, ridg * 0.52 + worl * 0.48), 1.35);
-      const fgVeil = veilZ * veilY * veilTex * (blk.foregroundVeilGain ?? 0.42);
+      const fgVeil = veilZ * veilY * veilClear * veilTex * (blk.foregroundVeilGain ?? 0.12);
       const dTotal = Math.max(ridgeDust, fgVeil);
       dust = Math.max(dust, dTotal);
 
@@ -1282,23 +1286,29 @@ function evaluateMacroBlocks(px, py, pz, blocks, aspect, heroes) {
       }
     } else if (blk.type === 'branching-dust-tree-macro') {
       const [cx, cy, cz] = blk.center;
-      const r = Math.hypot((px - cx) * 0.95, (py - cy) * 0.90, (pz - cz) * 1.15);
+      const r = Math.hypot((px - cx) * 0.92, (py - cy) * 0.88, (pz - cz) * 1.12);
       const rad = blk.radius ?? 0.46;
       const nr = r / rad;
-      if (nr < 1.55) {
-        const glow = Math.exp(-nr * nr * 2.0) * (0.42 + 0.72 * worl) * (blk.gasGain ?? 0.55);
-        gas = Math.max(gas, glow);
-        const cCore = blk.tintCore ?? [1.0, 0.64, 0.32];
-        const cOut = blk.tintOuter ?? [0.92, 0.34, 0.28];
-        const rt = smoothstep(0.15, 0.95, nr);
+      if (nr < 1.48) {
+        const cCore = blk.tintCore ?? [1.0, 0.62, 0.18];
+        const cOut = blk.tintOuter ?? [0.95, 0.24, 0.08];
+        const rt = smoothstep(0.14, 0.92, nr);
+        // Dominant fiery golden-orange tint across the entire 3D Flame sphere so Alnitak's blue halo never bleeds in.
+        const tintW = Math.exp(-nr * nr * 1.45) * 6.5;
         addTint(
           [
             cCore[0] * (1 - rt) + cOut[0] * rt,
             cCore[1] * (1 - rt) + cOut[1] * rt,
             cCore[2] * (1 - rt) + cOut[2] * rt,
           ],
-          glow * 2.6,
+          tintW,
         );
+        const zBackFlame = smoothstep(0.08, -0.14, pz - cz);
+        if (zBackFlame > 0.002) {
+          const ragged = Math.pow(smoothstep(0.28, 0.84, worl * 0.55 + ridg * 0.45), 1.35);
+          const glow = Math.exp(-nr * nr * 1.9) * (0.28 + 0.92 * ragged) * zBackFlame * (blk.gasGain ?? 0.46);
+          gas = Math.max(gas, glow);
+        }
       }
     }
   }
@@ -1340,88 +1350,93 @@ function evaluateHeroSample(lx, ly, lz, heroSpec) {
   const ridg = sampleRidgedLUT(lx * 1.85 + (f0 - 0.5) * 0.18, ly * 1.85, lz * 1.85);
 
   if (heroSpec.type === 'hero-pillar-sculpture') {
-    // Sculpted 3D Barnard 33 Horsehead headland facing left (-X) with arched neck, overhanging muzzle,
-    // throat undercut, nostril fold, ear crest, and solid 3D flank buttresses.
-    const wx = lx + (f0 - 0.5) * 0.042 + (worl - 0.5) * 0.034 + (worlFine - 0.5) * 0.026 + (ridg - 0.5) * 0.020;
-    const wy = ly + (f0 - 0.5) * 0.040 + (worlFine - 0.5) * 0.032 + (ridg - 0.5) * 0.020;
-    const wz = lz + (f1 - 0.5) * 0.042 + (worl - 0.5) * 0.034 + (worlFine - 0.5) * 0.026;
+    const wx = lx + (f0 - 0.5) * 0.055 + (worl - 0.5) * 0.042 + (worlFine - 0.5) * 0.032 + (ridg - 0.5) * 0.024;
+    const wy = ly + (f0 - 0.5) * 0.050 + (worlFine - 0.5) * 0.036 + (ridg - 0.5) * 0.022;
+    const wz = lz + (f1 - 0.5) * 0.055 + (worl - 0.5) * 0.042 + (worlFine - 0.5) * 0.030;
 
     // 1. Sloping molecular ridge base seamlessly connecting into macro ridge
-    let d = wy - (-0.36 - 0.16 * wx);
-    // 2. Arched muscular neck & mane
-    d = smin(d, sdCapsuleTapered(wx, wy, wz, 0.07, -0.62, 0.00, 0.11, -0.06, 0.00, 0.28, 0.195), 0.09);
-    d = smin(d, sdCapsuleTapered(wx, wy, wz, 0.11, -0.06, 0.00, 0.04, 0.36, 0.00, 0.195, 0.165), 0.07);
-    d = smin(d, sdCapsuleTapered(wx, wy, wz, 0.15, 0.26, -0.04, 0.22, -0.14, -0.06, 0.13, 0.18), 0.08);
-    // 3. Crown, ear crest, overhanging left-pointing muzzle & jaw
-    d = smin(d, sdEllipsoid(wx, wy, wz, -0.02, 0.44, 0.01, 0.155, 0.145, 0.145), 0.055);
-    d = smin(d, sdEllipsoid(wx, wy, wz, 0.07, 0.56, -0.02, 0.075, 0.095, 0.085), 0.035);
-    d = smin(d, sdEllipsoid(wx, wy, wz, -0.06, 0.54, 0.02, 0.075, 0.09, 0.08), 0.035);
-    d = smin(d, sdCapsuleTapered(wx, wy, wz, -0.02, 0.44, 0.02, -0.28, 0.36, 0.04, 0.14, 0.115), 0.045);
-    d = smin(d, sdCapsuleTapered(wx, wy, wz, -0.28, 0.36, 0.04, -0.49, 0.19, 0.04, 0.115, 0.078), 0.038);
-    d = smin(d, sdCapsuleTapered(wx, wy, wz, -0.37, 0.15, 0.03, -0.18, 0.22, 0.02, 0.068, 0.082), 0.032);
+    let d = wy - (-0.52 - 0.14 * wx);
+    // 2. Bold arched muscular equine neck & mane rising cleanly through y = 0
+    d = smin(d, sdCapsuleTapered(wx, wy, wz, 0.12, -0.74, 0.00, 0.16, -0.22, 0.00, 0.32, 0.225), 0.09);
+    d = smin(d, sdCapsuleTapered(wx, wy, wz, 0.16, -0.22, 0.00, 0.07, 0.20, 0.00, 0.225, 0.185), 0.07);
+    d = smin(d, sdCapsuleTapered(wx, wy, wz, 0.21, 0.12, -0.04, 0.28, -0.32, -0.06, 0.15, 0.21), 0.08);
+    // 3. Crown, proud ear tuft, overhanging downward-angled left-facing muzzle & jaw
+    d = smin(d, sdEllipsoid(wx, wy, wz, -0.01, 0.27, 0.01, 0.19, 0.175, 0.185), 0.055);
+    d = smin(d, sdEllipsoid(wx, wy, wz, 0.09, 0.43, -0.02, 0.082, 0.115, 0.095), 0.035);
+    d = smin(d, sdEllipsoid(wx, wy, wz, -0.05, 0.39, 0.02, 0.080, 0.100, 0.090), 0.035);
+    d = smin(d, sdCapsuleTapered(wx, wy, wz, -0.01, 0.27, 0.02, -0.31, 0.17, 0.04, 0.165, 0.130), 0.045);
+    d = smin(d, sdCapsuleTapered(wx, wy, wz, -0.31, 0.17, 0.04, -0.54, -0.03, 0.04, 0.130, 0.095), 0.040);
+    d = smin(d, sdCapsuleTapered(wx, wy, wz, -0.40, -0.07, 0.03, -0.18, 0.01, 0.02, 0.080, 0.095), 0.032);
     // 4. 3D flanking mountain buttresses for 45° / 90° / 165° solid volume coherence
-    d = smin(d, sdEllipsoid(wx, wy, wz, 0.26, -0.36, -0.18, 0.26, 0.24, 0.24), 0.10);
-    d = smin(d, sdEllipsoid(wx, wy, wz, -0.32, -0.45, 0.14, 0.24, 0.22, 0.22), 0.10);
+    d = smin(d, sdEllipsoid(wx, wy, wz, 0.28, -0.50, -0.18, 0.28, 0.26, 0.24), 0.09);
+    d = smin(d, sdEllipsoid(wx, wy, wz, -0.30, -0.58, 0.14, 0.25, 0.24, 0.22), 0.09);
 
-    // 5. Deep concave throat/chin arch & nostril crease
-    d = smax(d, -sdEllipsoid(wx, wy, wz, -0.22, 0.02, 0.02, 0.205, 0.185, 0.24), 0.035);
-    d = smax(d, -sdEllipsoid(wx, wy, wz, -0.28, 0.23, 0.10, 0.075, 0.065, 0.08), 0.03);
+    // 5. Deep crisp concave equine throat bay undercut & nostril/cheek sculptural cleft
+    d = smax(d, -sdEllipsoid(wx, wy, wz, -0.23, -0.22, 0.02, 0.215, 0.195, 0.28), 0.032);
+    d = smax(d, -sdEllipsoid(wx, wy, wz, -0.30, 0.02, 0.14, 0.080, 0.070, 0.09), 0.028);
 
-    const coreMask = smoothstep(0.042, -0.042, d);
-    const skinBillow = mixVal(0.76, 1.0, smoothstep(0.18, 0.72, worl * 0.56 + worlFine * 0.44));
-    const coreKeep = smoothstep(-0.04, -0.18, d);
+    // 6. Sculpt billowing Hubble-IR Worley mountain crags directly into the outer dust surface!
+    const crag = (0.5 - worl) * 0.068 + (0.5 - worlFine) * 0.045 + (0.5 - ridg) * 0.030;
+    const dSculpt = d + crag;
+
+    const coreMask = smoothstep(0.035, -0.038, dSculpt);
+    const skinBillow = mixVal(0.80, 1.0, smoothstep(0.16, 0.72, worl * 0.54 + worlFine * 0.46));
+    const coreKeep = smoothstep(-0.04, -0.16, dSculpt);
     const dust = clamp(coreMask * mixVal(skinBillow, 1.0, coreKeep) * feather, 0, 1);
 
-    // Razor-thin grazing backlit rim band only (zero broad glowing box halo around Hero 0).
-    const rimBand = smoothstep(-0.02, 0.015, d) * smoothstep(0.08, 0.02, d) * smoothstep(-0.34, -0.14, ly);
-    const gas = clamp(rimBand * (0.35 + 0.65 * ridg) * smoothstep(0.04, -0.18, lz) * 0.22 * feather, 0, 0.22);
-
-    return { dust, gas };
+    // Zero floating box-halo gas inside Hero 0 (IC 434 wall behind + shader grazing rim provide pure optical backlighting).
+    return { dust, gas: 0 };
   }
 
   if (heroSpec.type === 'branching-dust-tree') {
-    // Fiery NGC 2024 Flame Nebula emission cavity carved by a razor-sharp 3D dendritic dark dust tree.
-    const wx = lx + (f0 - 0.5) * 0.08 + (ridg - 0.5) * 0.045;
-    const wy = ly + (f1 - 0.5) * 0.08 + (worl - 0.5) * 0.04;
-    const wz = lz + (f0 - 0.5) * 0.08;
+    // Heavy multi-octave 3D turbulence so both the fiery outer silhouette and dark dust lanes look like real ragged cosmic clouds.
+    const wx = lx + (f0 - 0.5) * 0.22 + (worl - 0.5) * 0.14 + (ridg - 0.5) * 0.09;
+    const wy = ly + (f1 - 0.5) * 0.22 + (worlFine - 0.5) * 0.13 + (ridg - 0.5) * 0.08;
+    const wz = lz + (f0 - 0.5) * 0.20 + (worl - 0.5) * 0.12;
 
-    // 1. Multi-lobe turbulent fiery core (brightest around core & fanned left/top/bottom wings)
-    const rMain = Math.hypot(wx * 0.92, wy * 0.88, wz * 1.15);
-    const lobeUp = Math.exp(-Math.pow(Math.hypot(wx + 0.12, wy - 0.34, wz) / 0.48, 2));
-    const lobeLeft = Math.exp(-Math.pow(Math.hypot(wx + 0.34, wy + 0.04, wz) / 0.46, 2));
-    const lobeDown = Math.exp(-Math.pow(Math.hypot(wx + 0.06, wy + 0.38, wz) / 0.46, 2));
-    const wisp = 0.30 + 0.85 * Math.pow(smoothstep(0.28, 0.86, ridg * 0.54 + worl * 0.46), 1.3);
-    const rawGas = (Math.exp(-rMain * rMain * 2.1) * 1.15 + (lobeUp + lobeLeft + lobeDown) * 0.44) * wisp;
+    // 1. Asymmetric, ragged, turbulent fiery golden-orange nebula lobes (NO smooth round ball!)
+    const wzGas = wz + 0.14;
+    const rWarp = Math.hypot(wx * 0.95, wy * 0.88, wzGas * 1.15) + (f0 - 0.5) * 0.34 + (worl - 0.5) * 0.24;
+    const lobeNE = Math.exp(-Math.pow(Math.hypot(wx - 0.24, wy - 0.22, wzGas) / 0.46, 2));
+    const lobeNW = Math.exp(-Math.pow(Math.hypot(wx + 0.30, wy - 0.18, wzGas) / 0.50, 2));
+    const lobeSW = Math.exp(-Math.pow(Math.hypot(wx + 0.28, wy + 0.26, wzGas) / 0.48, 2));
+    const lobeSE = Math.exp(-Math.pow(Math.hypot(wx - 0.18, wy + 0.28, wzGas) / 0.42, 2));
+    const cloudTex = Math.pow(smoothstep(0.22, 0.84, ridg * 0.50 + worl * 0.32 + f1 * 0.18), 1.30);
+    const outerRagged = smoothstep(0.98, 0.44, rWarp);
+    const rawGas =
+      (Math.exp(-rWarp * rWarp * 1.9) * 1.25 + (lobeNE * 0.70 + lobeNW * 0.85 + lobeSW * 0.72 + lobeSE * 0.55)) *
+      (0.28 + 0.95 * cloudTex) *
+      outerRagged;
 
-    // 2. Bold 3D Dendritic dark absorption dust tree (trunk from right bridge splitting into primary + secondary twigs)
-    let dt = sdCapsuleTapered(wx, wy, wz, 0.86, -0.02, 0.04, 0.22, -0.04, 0.06, 0.24, 0.14);
-    dt = smin(dt, sdCapsuleTapered(wx, wy, wz, 0.22, -0.04, 0.06, -0.10, 0.00, 0.05, 0.14, 0.075), 0.045);
-    // Primary & secondary boughs
-    const branches = [
-      [0.18, -0.02, 0.04, -0.08, 0.34, 0.08, 0.105, 0.055],
-      [-0.08, 0.34, 0.08, -0.32, 0.64, 0.06, 0.055, 0.026],
-      [-0.08, 0.34, 0.08, 0.12, 0.62, 0.02, 0.046, 0.022],
-      [-0.02, 0.02, 0.05, -0.36, 0.26, 0.04, 0.086, 0.046],
-      [-0.36, 0.26, 0.04, -0.66, 0.42, 0.02, 0.046, 0.024],
-      [-0.36, 0.26, 0.04, -0.58, 0.12, 0.06, 0.040, 0.020],
-      [-0.08, 0.00, 0.05, -0.44, -0.02, 0.03, 0.076, 0.040],
-      [-0.44, -0.02, 0.03, -0.74, 0.04, 0.00, 0.040, 0.020],
-      [0.04, -0.06, 0.04, -0.28, -0.32, 0.05, 0.092, 0.050],
-      [-0.28, -0.32, 0.05, -0.56, -0.58, 0.03, 0.050, 0.024],
-      [-0.28, -0.32, 0.05, -0.54, -0.20, 0.01, 0.038, 0.020],
-      [0.24, -0.08, 0.03, 0.08, -0.44, 0.02, 0.125, 0.068],
-      [0.08, -0.44, 0.02, -0.08, -0.74, -0.02, 0.068, 0.030],
-      [0.08, -0.44, 0.02, 0.28, -0.66, -0.02, 0.058, 0.028],
+    // 2. Iconic gnarled S-curved central vertical-diagonal dark molecular canyon + irregular jagged branching dust veins
+    const wzDust = wz - 0.10;
+    // Main central canyon splitting NGC 2024 top-right to bottom-left
+    let dt = sdCapsuleTapered(wx, wy, wzDust, 0.24, 0.78, 0.02, 0.08, 0.20, 0.05, 0.16, 0.14);
+    dt = smin(dt, sdCapsuleTapered(wx, wy, wzDust, 0.08, 0.20, 0.05, -0.04, -0.18, 0.06, 0.14, 0.13), 0.06);
+    dt = smin(dt, sdCapsuleTapered(wx, wy, wzDust, -0.04, -0.18, 0.06, -0.22, -0.82, 0.02, 0.13, 0.19), 0.06);
+    // Horizontal bridge entering from the dark Orion B continent on the right
+    dt = smin(dt, sdCapsuleTapered(wx, wy, wzDust, 0.88, -0.10, 0.02, 0.04, -0.04, 0.05, 0.22, 0.12), 0.06);
+    // Irregular organic offshoots veining into the fiery glowing lobes
+    const veins = [
+      [0.06, 0.18, 0.05, -0.34, 0.46, 0.04, 0.085, 0.035],
+      [-0.34, 0.46, 0.04, -0.62, 0.62, 0.02, 0.038, 0.018],
+      [0.02, 0.02, 0.06, -0.44, 0.12, 0.04, 0.090, 0.038],
+      [-0.44, 0.12, 0.04, -0.74, -0.02, 0.02, 0.040, 0.018],
+      [-0.04, -0.20, 0.05, -0.46, -0.38, 0.04, 0.088, 0.036],
+      [0.10, 0.24, 0.04, 0.46, 0.36, 0.02, 0.075, 0.032],
+      [0.02, -0.14, 0.04, 0.44, -0.46, 0.01, 0.085, 0.036],
     ];
-    for (let i = 0; i < branches.length; i += 1) {
-      const b = branches[i];
-      dt = smin(dt, sdCapsuleTapered(wx, wy, wz, b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]), 0.032);
+    for (let i = 0; i < veins.length; i += 1) {
+      const b = veins[i];
+      dt = smin(dt, sdCapsuleTapered(wx, wy, wzDust, b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]), 0.042);
     }
 
-    const branchCarve = smoothstep(0.058, -0.025, dt);
-    const filamentDust = branchCarve * mixVal(0.86, 1.0, worlFine * 0.65 + ridg * 0.35);
+    // Erode dust vein edges with fine Worley crags so branches look genuinely cloudy & irregular
+    const dtCrag = dt + (0.5 - worlFine) * 0.055 + (0.5 - ridg) * 0.035;
+    const branchCarve = smoothstep(0.048, -0.028, dtCrag);
+    const filamentDust = branchCarve * mixVal(0.88, 1.0, worlFine * 0.65 + ridg * 0.35);
     const dust = clamp(filamentDust * feather, 0, 1);
-    const gas = clamp(rawGas * (1 - smoothstep(0.08, 0.36, dust)) * feather, 0, 1.05);
+    const gas = clamp(rawGas * (1 - smoothstep(0.05, 0.22, dust)) * feather, 0, 1.25);
 
     return { dust, gas };
   }

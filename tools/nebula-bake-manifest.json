@@ -22,43 +22,38 @@
         {
           "type": "overarching-arch",
           "center": [0.02, 0.22, -0.32],
-          "archRadiusX": 1.05,
-          "archRadiusY": 0.94,
+          "archRadiusX": 1.10,
+          "archRadiusY": 1.00,
           "archThickness": 0.26,
           "zThickness": 0.36,
-          "gasGain": 0.52,
-          "dustGain": 0.10,
+          "gasGain": 0.56,
+          "dustGain": 0.08,
           "tintCore": [0.96, 0.30, 0.46],
           "tintOuter": [0.64, 0.24, 0.36]
         },
         {
           "type": "ionization-wall",
-          "ridgeBaseY": -0.06,
+          "ridgeBaseY": -0.10,
           "ridgeSlopeX": -0.18,
           "wallHeight": 0.92,
-          "zCenter": -0.24,
-          "zThickness": 0.30,
-          "gasGain": 0.80,
-          "crestBoost": 1.32,
-          "tintCrest": [1.0, 0.34, 0.46],
-          "tintWall": [0.88, 0.10, 0.30]
+          "zCenter": -0.26,
+          "zThickness": 0.24,
+          "gasGain": 0.88,
+          "crestBoost": 1.42,
+          "tintCrest": [1.0, 0.36, 0.48],
+          "tintWall": [0.90, 0.10, 0.30]
         },
         {
           "type": "molecular-ridge",
-          "ridgeBaseY": -0.06,
+          "ridgeBaseY": -0.10,
           "ridgeSlopeX": -0.18,
-          "zFront": 0.34,
-          "zBack": -0.64,
-          "dustGain": 0.96,
-          "foregroundVeilGain": 0.16,
+          "zFront": 0.05,
+          "zBack": -0.68,
+          "dustGain": 0.98,
+          "foregroundVeilGain": 0.12,
           "tintRidge": [0.36, 0.16, 0.12],
           "tintVeil": [0.64, 0.32, 0.18],
-          "peaks": [
-            { "x": -0.34, "y": 0.08, "z": 0.02, "rx": 0.16, "ry": 0.20, "rz": 0.17, "dustGain": 0.96 },
-            { "x": -0.48, "y": 0.04, "z": 0.02, "rx": 0.10, "ry": 0.14, "rz": 0.12, "dustGain": 0.92 },
-            { "x": -0.18, "y": 0.00, "z": 0.01, "rx": 0.09, "ry": 0.12, "rz": 0.11, "dustGain": 0.92 },
-            { "x": 0.44, "y": -0.13, "z": -0.02, "rx": 0.18, "ry": 0.16, "rz": 0.18, "dustGain": 0.94 }
-          ]
+          "peaks": []
         },
         {
           "type": "reflection-cavity",
@@ -71,26 +66,26 @@
         {
           "type": "star-halo-cloud",
           "center": [-0.52, 0.24, 0.12],
-          "radius": 0.32,
-          "gasGain": 0.44,
+          "radius": 0.19,
+          "gasGain": 0.36,
           "tint": [0.42, 0.68, 1.0]
         },
         {
           "type": "branching-dust-tree-macro",
-          "center": [-0.74, -0.10, 0.04],
+          "center": [-0.74, -0.08, -0.04],
           "radius": 0.46,
-          "gasGain": 0.38,
-          "tintCore": [1.0, 0.56, 0.16],
-          "tintOuter": [0.92, 0.22, 0.18]
+          "gasGain": 0.48,
+          "tintCore": [1.0, 0.62, 0.18],
+          "tintOuter": [0.95, 0.24, 0.08]
         }
       ],
       "heroes": [
         {
           "id": "barnard-33",
           "type": "hero-pillar-sculpture",
-          "center": [0.0, -0.01, 0.0],
-          "halfExtents": [0.16, 0.18, 0.16],
-          "gain": 1.30,
+          "center": [0.0, -0.02, -0.05],
+          "halfExtents": [0.16, 0.17, 0.14],
+          "gain": 1.50,
           "lights": [
             { "pos": [-0.18, 0.94, 0.22], "intensity": 2.9 },
             { "pos": [0.15, 0.88, -0.36], "intensity": 1.8 }
@@ -99,9 +94,9 @@
         {
           "id": "ngc2024-flame",
           "type": "branching-dust-tree",
-          "center": [-0.74, -0.10, 0.04],
-          "halfExtents": [0.42, 0.44, 0.36],
-          "gain": 1.38,
+          "center": [-0.74, -0.08, 0.02],
+          "halfExtents": [0.44, 0.46, 0.36],
+          "gain": 1.48,
           "lights": [
             { "pos": [0.02, 0.04, 0.02], "intensity": 3.2 },
             { "pos": [0.55, 0.82, 0.24], "intensity": 1.7 }
