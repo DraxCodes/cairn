@@ -1,8 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
   CVOL_FLAG_GZIP_PAYLOAD,
+  CVOL_FLAG_HERO_ATLAS,
   CVOL_FLAG_TINT_VOLUME,
   CVOL_HEADER_BYTES,
+  CVOL_HEADER_BYTES_V3,
+  CVOL_VERSION_V3,
+  clampHeroTileUvw,
   decodeCvol,
   encodeCvolUncompressed,
   packCvolWithPayload,
@@ -37,7 +41,7 @@ function sampleHeader(withTint: boolean): NebulaVolumeHeader {
   };
 }
 
-describe('nebula-volume-format (.cvol v2)', () => {
+describe('nebula-volume-format (.cvol v2 and v3)', () => {
   it('round-trips uncompressed physical + tint 3D buffers cleanly', async () => {
     const hdr = sampleHeader(true);
     const vol = new Uint8Array(hdr.volW * hdr.volH * hdr.volD * 4);
@@ -72,6 +76,188 @@ describe('nebula-volume-format (.cvol v2)', () => {
     const decoded = await decodeCvol(toArrayBuffer(packed));
     expect(decoded.volumeData).toEqual(vol);
     expect(decoded.tintData).toBeNull();
+  });
+
+  it('round-trips uncompressed and gzip-compressed v3 containers with 1 and 2 heroes', async () => {
+    for (const compressed of [false, true]) {
+      for (const heroCount of [1, 2]) {
+        const hdr: NebulaVolumeHeader = {
+          version: CVOL_VERSION_V3,
+          volW: 4,
+          volH: 4,
+          volD: 4,
+          tintW: 0,
+          tintH: 0,
+          tintD: 0,
+          flags: CVOL_FLAG_HERO_ATLAS,
+          aspectX: 1,
+          aspectY: 1,
+          aspectZ: 1,
+          emissionGain: 1,
+          heroW: 8,
+          heroH: 8,
+          heroD: 8,
+          heroes: [
+            {
+              centerX: 0.1,
+              centerY: 0.2,
+              centerZ: 0.3,
+              halfExtentX: 0.5,
+              halfExtentY: 0.5,
+              halfExtentZ: 0.5,
+              tileUMin: 0.0,
+              tileUMax: 0.5,
+              gain: 1.2,
+            },
+            ...(heroCount === 2
+              ? [
+                  {
+                    centerX: -0.1,
+                    centerY: -0.2,
+                    centerZ: -0.3,
+                    halfExtentX: 0.4,
+                    halfExtentY: 0.4,
+                    halfExtentZ: 0.4,
+                    tileUMin: 0.5,
+                    tileUMax: 1.0,
+                    gain: 1.5,
+                  },
+                ]
+              : []),
+          ],
+        };
+
+        const vol = new Uint8Array(hdr.volW * hdr.volH * hdr.volD * 4);
+        const heroData = new Uint8Array((hdr.heroW ?? 0) * (hdr.heroH ?? 0) * (hdr.heroD ?? 0) * 4);
+        for (let i = 0; i < vol.length; i++) vol[i] = (i + 3) & 255;
+        for (let i = 0; i < heroData.length; i++) heroData[i] = (i * 7) & 255;
+
+        let packed: Uint8Array;
+        if (compressed) {
+          const payload = new Uint8Array(vol.length + heroData.length);
+          payload.set(vol, 0);
+          payload.set(heroData, vol.length);
+          const gzipped = await gzipBytes(payload);
+          packed = packCvolWithPayload(hdr, gzipped, true);
+        } else {
+          packed = encodeCvolUncompressed(hdr, vol, null, heroData);
+        }
+
+        expect(packed.byteLength).toBeGreaterThanOrEqual(CVOL_HEADER_BYTES_V3);
+        const decoded = await decodeCvol(toArrayBuffer(packed));
+        expect(decoded.header.version).toBe(3);
+        expect(decoded.header.flags & CVOL_FLAG_HERO_ATLAS).toBe(CVOL_FLAG_HERO_ATLAS);
+        expect(decoded.header.heroes?.length).toBe(heroCount);
+        expect(decoded.header.heroes?.[0]?.centerX).toBeCloseTo(0.1, 5);
+        expect(decoded.header.heroes?.[0]?.gain).toBeCloseTo(1.2, 5);
+        if (heroCount === 2) {
+          expect(decoded.header.heroes?.[1]?.tileUMin).toBeCloseTo(0.5, 5);
+          expect(decoded.header.heroes?.[1]?.gain).toBeCloseTo(1.5, 5);
+        }
+        expect(decoded.volumeData).toEqual(vol);
+        expect(decoded.heroData).toEqual(heroData);
+      }
+    }
+  });
+
+  it('validates v3 constraints and throws correctly', () => {
+    // v2 with hero atlas flag set throws.
+    const v2Hdr: NebulaVolumeHeader = sampleHeader(false);
+    const v2Bytes = encodeCvolUncompressed(v2Hdr, new Uint8Array(4 * 3 * 2 * 4));
+    const viewV2 = new DataView(v2Bytes.buffer);
+    viewV2.setUint32(32, CVOL_FLAG_HERO_ATLAS, true);
+    expect(() => parseCvolHeader(toArrayBuffer(v2Bytes))).toThrow();
+
+    // Truncated v3 buffer (< CVOL_HEADER_BYTES_V3) throws.
+    const trunc = new Uint8Array(CVOL_HEADER_BYTES_V3 - 10);
+    expect(() => parseCvolHeader(trunc.buffer)).toThrow();
+
+    // Invalid heroCount (0 or > 2 with hero flag set) throws.
+    const v3BaseHdr: NebulaVolumeHeader = {
+      version: CVOL_VERSION_V3,
+      volW: 4,
+      volH: 4,
+      volD: 4,
+      tintW: 0,
+      tintH: 0,
+      tintD: 0,
+      flags: CVOL_FLAG_HERO_ATLAS,
+      aspectX: 1,
+      aspectY: 1,
+      aspectZ: 1,
+      emissionGain: 1,
+      heroW: 8,
+      heroH: 8,
+      heroD: 8,
+      heroes: [],
+    };
+    expect(() => encodeCvolUncompressed(v3BaseHdr, new Uint8Array(4 * 4 * 4 * 4), null, new Uint8Array(8 * 8 * 8 * 4))).toThrow();
+
+    // Invalid hero bounds / gain / tile ranges throw.
+    const badHeroHdr: NebulaVolumeHeader = {
+      ...v3BaseHdr,
+      heroes: [
+        {
+          centerX: 0,
+          centerY: 0,
+          centerZ: 0,
+          halfExtentX: -0.1,
+          halfExtentY: 0.5,
+          halfExtentZ: 0.5,
+          tileUMin: 0,
+          tileUMax: 0.5,
+          gain: 1.0,
+        },
+      ],
+    };
+    expect(() => encodeCvolUncompressed(badHeroHdr, new Uint8Array(4 * 4 * 4 * 4), null, new Uint8Array(8 * 8 * 8 * 4))).toThrow();
+
+    const badTileHdr: NebulaVolumeHeader = {
+      ...v3BaseHdr,
+      heroes: [
+        {
+          centerX: 0,
+          centerY: 0,
+          centerZ: 0,
+          halfExtentX: 0.5,
+          halfExtentY: 0.5,
+          halfExtentZ: 0.5,
+          tileUMin: 0.6,
+          tileUMax: 0.4,
+          gain: 1.0,
+        },
+      ],
+    };
+    expect(() => encodeCvolUncompressed(badTileHdr, new Uint8Array(4 * 4 * 4 * 4), null, new Uint8Array(8 * 8 * 8 * 4))).toThrow();
+  });
+
+  it('clamps hero tile UVW to maintain boundary isolation on a 256x128x128 atlas', () => {
+    const tileSize = 128;
+    const tileUMin0 = 0.0;
+    const tileUMax0 = 0.5;
+    const tileUMin1 = 0.5;
+    const tileUMax1 = 1.0;
+
+    const [u0_min, v0_min, w0_min] = clampHeroTileUvw(0, 0, 0, tileUMin0, tileUMax0, tileSize);
+    const [u0_max, v0_max, w0_max] = clampHeroTileUvw(1, 1, 1, tileUMin0, tileUMax0, tileSize);
+
+    const [u1_min] = clampHeroTileUvw(0, 0, 0, tileUMin1, tileUMax1, tileSize);
+    const [u1_max] = clampHeroTileUvw(1, 1, 1, tileUMin1, tileUMax1, tileSize);
+
+    const expectedMin0 = 0.5 / 256;
+    const expectedMax0 = 127.5 / 256;
+    const expectedMin1 = 128.5 / 256;
+    const expectedMax1 = 255.5 / 256;
+
+    expect(u0_min).toBeCloseTo(expectedMin0, 5);
+    expect(u0_max).toBeCloseTo(expectedMax0, 5);
+    expect(u1_min).toBeCloseTo(expectedMin1, 5);
+    expect(u1_max).toBeCloseTo(expectedMax1, 5);
+
+    expect(v0_min).toBeCloseTo(0.5 / 128, 5);
+    expect(v0_max).toBeCloseTo(127.5 / 128, 5);
+    expect(w0_min).toBeCloseTo(0.5 / 128, 5);
+    expect(w0_max).toBeCloseTo(127.5 / 128, 5);
   });
 
   it('rejects invalid magic, version, or tint dimensions', () => {

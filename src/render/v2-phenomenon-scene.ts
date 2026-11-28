@@ -36,6 +36,7 @@ import {
   type NebulaMorphology,
   type Rgb,
 } from '../universe/v2';
+import type { NebulaHeroDescriptor } from '../gpu/nebula-volume-format';
 import { cameraBasis, multiply, reverseZProjection, viewFromBasis, type CameraBasis, type Vec3 } from './camera';
 import { STAR_CORE_RADIUS, displayScaleM } from './system-scene';
 
@@ -47,9 +48,15 @@ export type PhenomenonKind =
   | 'megastructure'
   | 'rogue-planet';
 
-/** 76 floats (304 bytes): mat4 + 15 vec4f. */
-export const PHENOMENON_FLOATS = 76;
+/** 100 floats (400 bytes): mat4 + 21 vec4f. */
+export const PHENOMENON_FLOATS = 100;
 export const PHENOMENON_BYTES = PHENOMENON_FLOATS * 4;
+
+export interface NebulaVolumeHeroUniforms {
+  readonly heroes: readonly NebulaHeroDescriptor[];
+  readonly heroTileSize: number;
+  readonly primaryLightDir: readonly [number, number, number, number];
+}
 
 const NEAR_UNITS = 0.002;
 
@@ -455,6 +462,7 @@ export function writePhenomenonUniform(
   centerOffsetM: Vec3 = { x: 0, y: 0, z: 0 },
   sharedView?: { readonly basis: CameraBasis; readonly viewProj: Float32Array },
   volumeBoxGain?: readonly [number, number, number, number],
+  volumeHeroMeta?: NebulaVolumeHeroUniforms,
 ): void {
   const scaleM = Math.max(desc.radiusM, 1);
   const basis = sharedView?.basis ?? cameraBasis(camera.yaw, camera.pitch);
@@ -543,6 +551,46 @@ export function writePhenomenonUniform(
   out[73] = volumeBoxGain?.[1] ?? 0;
   out[74] = volumeBoxGain?.[2] ?? 0;
   out[75] = volumeBoxGain?.[3] ?? 0;
+
+  const h0 = volumeHeroMeta?.heroes[0];
+  const h1 = volumeHeroMeta?.heroes[1];
+  if (h0) {
+    out[76] = h0.centerX;
+    out[77] = h0.centerY;
+    out[78] = h0.centerZ;
+    out[79] = h0.gain;
+    out[80] = h0.halfExtentX;
+    out[81] = h0.halfExtentY;
+    out[82] = h0.halfExtentZ;
+    out[83] = h0.tileUMin;
+  } else {
+    out.fill(0, 76, 84);
+  }
+  if (h1) {
+    out[84] = h1.centerX;
+    out[85] = h1.centerY;
+    out[86] = h1.centerZ;
+    out[87] = h1.gain;
+    out[88] = h1.halfExtentX;
+    out[89] = h1.halfExtentY;
+    out[90] = h1.halfExtentZ;
+    out[91] = h1.tileUMin;
+  } else {
+    out.fill(0, 84, 92);
+  }
+
+  const heroCount = Math.min(2, volumeHeroMeta?.heroes.length ?? 0);
+  const tileSize = Math.max(1, volumeHeroMeta?.heroTileSize ?? 128);
+  out[92] = h0?.tileUMax ?? 0;
+  out[93] = h1?.tileUMax ?? 0;
+  out[94] = heroCount;
+  out[95] = heroCount > 0 ? 0.5 / tileSize : 0;
+
+  const ld = volumeHeroMeta?.primaryLightDir;
+  out[96] = ld?.[0] ?? 0.18;
+  out[97] = ld?.[1] ?? 0.86;
+  out[98] = ld?.[2] ?? 0.48;
+  out[99] = ld?.[3] ?? 1.0;
 }
 
 /**

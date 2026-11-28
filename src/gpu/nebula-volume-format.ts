@@ -1,7 +1,7 @@
 /**
- * Binary `.cvol` v2 physical dual-3D volumetric nebula container format.
+ * Binary `.cvol` v2 / v3 physical dual-3D + nested hero atlas volumetric nebula container format.
  *
- * Layout (52-byte little-endian header + optional gzip-compressed payload):
+ * v2 Layout (52-byte little-endian header + optional gzip-compressed payload):
  *   0..3   u32  magic ('CVOL' = 0x4c4f5643)
  *   4..7   u32  version (2)
  *   8..11  u32  volW (1..512)
@@ -16,19 +16,48 @@
  *  44..47  f32  aspectZ
  *  48..51  f32  emissionGain
  *
+ * v3 Extension (140-byte little-endian header):
+ *  52..55  u32  heroW (0 or 1..512)
+ *  56..59  u32  heroH (0 or 1..512)
+ *  60..63  u32  heroD (0 or 1..512)
+ *  64..67  u32  heroCount (0..2)
+ *  68..103      Hero 0 descriptor (9 × f32: centerXYZ, halfExtentXYZ, tileUMin, tileUMax, gain)
+ * 104..139      Hero 1 descriptor (9 × f32: centerXYZ, halfExtentXYZ, tileUMin, tileUMax, gain)
+ *  flags bit 1 (`CVOL_FLAG_HERO_ATLAS`): has nested Hero 3D Atlas payload after tint volume.
+ *
  * Payload:
  *   volW * volH * volD * 4 bytes (RGBA8: [dust, gas, light, rim])
  *   + (if tint flag & dims > 0) tintW * tintH * tintD * 4 bytes (RGBA8: [tintR, tintG, tintB, bounce])
+ *   + (if v3 & hero flag & dims > 0) heroW * heroH * heroD * 4 bytes (RGBA8: [dust, gas, light, rim])
  */
 
 export const CVOL_MAGIC = 0x4c4f5643;
-export const CVOL_VERSION = 2;
+export const CVOL_VERSION_V2 = 2;
+export const CVOL_VERSION_V3 = 3;
+export const CVOL_VERSION = CVOL_VERSION_V2;
 export const CVOL_HEADER_BYTES = 52;
+export const CVOL_HEADER_BYTES_V3 = 140;
+export const CVOL_MAX_HEROES = 2;
+const CVOL_HERO_STRIDE_BYTES = 36;
 
 export const CVOL_FLAG_TINT_VOLUME = 1;
+export const CVOL_FLAG_HERO_ATLAS = 2;
 export const CVOL_FLAG_GZIP_PAYLOAD = 4;
 
+export interface NebulaHeroDescriptor {
+  readonly centerX: number;
+  readonly centerY: number;
+  readonly centerZ: number;
+  readonly halfExtentX: number;
+  readonly halfExtentY: number;
+  readonly halfExtentZ: number;
+  readonly tileUMin: number;
+  readonly tileUMax: number;
+  readonly gain: number;
+}
+
 export interface NebulaVolumeHeader {
+  readonly version?: 2 | 3;
   readonly volW: number;
   readonly volH: number;
   readonly volD: number;
@@ -40,17 +69,77 @@ export interface NebulaVolumeHeader {
   readonly aspectY: number;
   readonly aspectZ: number;
   readonly emissionGain: number;
+  readonly heroW?: number;
+  readonly heroH?: number;
+  readonly heroD?: number;
+  readonly heroes?: readonly NebulaHeroDescriptor[];
 }
 
 export interface DecodedNebulaVolume {
   readonly header: NebulaVolumeHeader;
   readonly volumeData: Uint8Array;
   readonly tintData: Uint8Array | null;
+  readonly heroData: Uint8Array | null;
 }
 
-function writeCvolHeader(view: DataView, header: NebulaVolumeHeader, flags: number): void {
+function clamp01(v: number, lo: number, hi: number): number {
+  return v < lo ? lo : v > hi ? hi : v;
+}
+
+/**
+ * Clamp local normalized hero coordinates `(u, v, w)` strictly inside `[0.5 / tileSize, 1 - 0.5 / tileSize]`
+ * before mapping `u` into `[tileUMin, tileUMax]` so hardware trilinear filtering never bleeds across tiles.
+ */
+export function clampHeroTileUvw(
+  u: number,
+  v: number,
+  w: number,
+  tileUMin: number,
+  tileUMax: number,
+  tileSize: number,
+): readonly [number, number, number] {
+  const halfTexel = 0.5 / Math.max(1, tileSize);
+  const lo = Math.min(halfTexel, 0.5);
+  const hi = 1 - lo;
+  const lu = clamp01(u, lo, hi);
+  const lv = clamp01(v, lo, hi);
+  const lw = clamp01(w, lo, hi);
+  return [tileUMin + (tileUMax - tileUMin) * lu, lv, lw];
+}
+
+function validateHeroDescriptor(hero: NebulaHeroDescriptor, idx: number): void {
+  const vals = [
+    hero.centerX,
+    hero.centerY,
+    hero.centerZ,
+    hero.halfExtentX,
+    hero.halfExtentY,
+    hero.halfExtentZ,
+    hero.tileUMin,
+    hero.tileUMax,
+    hero.gain,
+  ];
+  if (!vals.every(Number.isFinite)) {
+    throw new Error(`Invalid .cvol hero[${idx}]: non-finite field.`);
+  }
+  if (hero.halfExtentX <= 0 || hero.halfExtentY <= 0 || hero.halfExtentZ <= 0 || hero.gain <= 0) {
+    throw new Error(`Invalid .cvol hero[${idx}] bounds or gain.`);
+  }
+  if (hero.tileUMin < 0 || hero.tileUMax > 1 || hero.tileUMin >= hero.tileUMax) {
+    throw new Error(
+      `Invalid .cvol hero[${idx}] tile U range: [${hero.tileUMin}, ${hero.tileUMax}]`,
+    );
+  }
+}
+
+function writeCvolHeader(
+  view: DataView,
+  header: NebulaVolumeHeader,
+  flags: number,
+  version: 2 | 3,
+): void {
   view.setUint32(0, CVOL_MAGIC, true);
-  view.setUint32(4, CVOL_VERSION, true);
+  view.setUint32(4, version, true);
   view.setUint32(8, header.volW >>> 0, true);
   view.setUint32(12, header.volH >>> 0, true);
   view.setUint32(16, header.volD >>> 0, true);
@@ -62,22 +151,50 @@ function writeCvolHeader(view: DataView, header: NebulaVolumeHeader, flags: numb
   view.setFloat32(40, header.aspectY, true);
   view.setFloat32(44, header.aspectZ, true);
   view.setFloat32(48, header.emissionGain, true);
+
+  if (version === CVOL_VERSION_V3) {
+    const heroes = header.heroes ?? [];
+    const hasHeroAtlas = (flags & CVOL_FLAG_HERO_ATLAS) !== 0;
+    view.setUint32(52, (hasHeroAtlas ? (header.heroW ?? 0) : 0) >>> 0, true);
+    view.setUint32(56, (hasHeroAtlas ? (header.heroH ?? 0) : 0) >>> 0, true);
+    view.setUint32(60, (hasHeroAtlas ? (header.heroD ?? 0) : 0) >>> 0, true);
+    view.setUint32(64, (hasHeroAtlas ? heroes.length : 0) >>> 0, true);
+    for (let i = 0; i < CVOL_MAX_HEROES; i += 1) {
+      const base = 68 + i * CVOL_HERO_STRIDE_BYTES;
+      const h = hasHeroAtlas ? heroes[i] : undefined;
+      if (h) {
+        view.setFloat32(base, h.centerX, true);
+        view.setFloat32(base + 4, h.centerY, true);
+        view.setFloat32(base + 8, h.centerZ, true);
+        view.setFloat32(base + 12, h.halfExtentX, true);
+        view.setFloat32(base + 16, h.halfExtentY, true);
+        view.setFloat32(base + 20, h.halfExtentZ, true);
+        view.setFloat32(base + 24, h.tileUMin, true);
+        view.setFloat32(base + 28, h.tileUMax, true);
+        view.setFloat32(base + 32, h.gain, true);
+      } else {
+        for (let b = 0; b < CVOL_HERO_STRIDE_BYTES; b += 4) {
+          view.setFloat32(base + b, 0, true);
+        }
+      }
+    }
+  }
 }
 
 /**
- * Validate and parse the 52-byte `.cvol` v2 header.
+ * Validate and parse the 52-byte `.cvol` v2 or 140-byte `.cvol` v3 header.
  */
 export function parseCvolHeader(buffer: ArrayBuffer): NebulaVolumeHeader {
   if (buffer.byteLength < CVOL_HEADER_BYTES) {
     throw new Error(`Invalid .cvol buffer: ${buffer.byteLength} bytes < ${CVOL_HEADER_BYTES}`);
   }
-  const view = new DataView(buffer, 0, CVOL_HEADER_BYTES);
+  const view = new DataView(buffer, 0, Math.min(buffer.byteLength, CVOL_HEADER_BYTES_V3));
   const magic = view.getUint32(0, true);
   if (magic !== CVOL_MAGIC) {
     throw new Error(`Invalid .cvol magic: 0x${magic.toString(16)}`);
   }
   const version = view.getUint32(4, true);
-  if (version !== CVOL_VERSION) {
+  if (version !== CVOL_VERSION_V2 && version !== CVOL_VERSION_V3) {
     throw new Error(`Unsupported .cvol version: ${version}`);
   }
   const volW = view.getUint32(8, true);
@@ -116,7 +233,74 @@ export function parseCvolHeader(buffer: ArrayBuffer): NebulaVolumeHeader {
     throw new Error('Invalid .cvol aspect or emissionGain in header.');
   }
 
+  const hasHeroFlag = (flags & CVOL_FLAG_HERO_ATLAS) !== 0;
+  if (version === CVOL_VERSION_V2) {
+    if (hasHeroFlag) {
+      throw new Error('Invalid .cvol v2 flags: hero atlas flag is only valid in v3.');
+    }
+    return {
+      version: CVOL_VERSION_V2,
+      volW,
+      volH,
+      volD,
+      tintW,
+      tintH,
+      tintD,
+      flags,
+      aspectX,
+      aspectY,
+      aspectZ,
+      emissionGain,
+      heroW: 0,
+      heroH: 0,
+      heroD: 0,
+      heroes: [],
+    };
+  }
+
+  if (buffer.byteLength < CVOL_HEADER_BYTES_V3) {
+    throw new Error(
+      `Invalid .cvol v3 buffer: ${buffer.byteLength} bytes < ${CVOL_HEADER_BYTES_V3}`,
+    );
+  }
+
+  const heroW = view.getUint32(52, true);
+  const heroH = view.getUint32(56, true);
+  const heroD = view.getUint32(60, true);
+  const heroCount = view.getUint32(64, true);
+  const heroes: NebulaHeroDescriptor[] = [];
+
+  if (hasHeroFlag) {
+    if (heroCount === 0 || heroCount > CVOL_MAX_HEROES) {
+      throw new Error(`Invalid .cvol v3 hero count: ${heroCount}`);
+    }
+    if (heroW === 0 || heroH === 0 || heroD === 0 || heroW > 512 || heroH > 512 || heroD > 512) {
+      throw new Error(`Invalid .cvol v3 hero atlas dimensions: ${heroW}x${heroH}x${heroD}`);
+    }
+    for (let i = 0; i < heroCount; i += 1) {
+      const base = 68 + i * CVOL_HERO_STRIDE_BYTES;
+      const hero: NebulaHeroDescriptor = {
+        centerX: view.getFloat32(base, true),
+        centerY: view.getFloat32(base + 4, true),
+        centerZ: view.getFloat32(base + 8, true),
+        halfExtentX: view.getFloat32(base + 12, true),
+        halfExtentY: view.getFloat32(base + 16, true),
+        halfExtentZ: view.getFloat32(base + 20, true),
+        tileUMin: view.getFloat32(base + 24, true),
+        tileUMax: view.getFloat32(base + 28, true),
+        gain: view.getFloat32(base + 32, true),
+      };
+      validateHeroDescriptor(hero, i);
+      heroes.push(hero);
+    }
+  } else if (heroW !== 0 || heroH !== 0 || heroD !== 0 || heroCount !== 0) {
+    throw new Error(
+      `Unexpected non-zero .cvol v3 hero metadata without hero flag: ${heroW}x${heroH}x${heroD} (${heroCount})`,
+    );
+  }
+
   return {
+    version: CVOL_VERSION_V3,
     volW,
     volH,
     volD,
@@ -128,35 +312,72 @@ export function parseCvolHeader(buffer: ArrayBuffer): NebulaVolumeHeader {
     aspectY,
     aspectZ,
     emissionGain,
+    heroW,
+    heroH,
+    heroD,
+    heroes,
   };
 }
 
+function resolveVersionAndFlags(
+  header: NebulaVolumeHeader,
+  gzipCompressed: boolean,
+): { readonly version: 2 | 3; readonly flags: number; readonly headerBytes: number } {
+  const heroes = header.heroes ?? [];
+  const hasHeroDims = (header.heroW ?? 0) > 0 && (header.heroH ?? 0) > 0 && (header.heroD ?? 0) > 0;
+  const isV3 = header.version === CVOL_VERSION_V3 || heroes.length > 0 || hasHeroDims;
+  const hasTint = header.tintW > 0 && header.tintH > 0 && header.tintD > 0;
+  const hasHero = isV3 && hasHeroDims && heroes.length > 0;
+
+  if (hasHero) {
+    if (heroes.length > CVOL_MAX_HEROES) {
+      throw new Error(`Too many .cvol v3 heroes: ${heroes.length} > ${CVOL_MAX_HEROES}`);
+    }
+    for (let i = 0; i < heroes.length; i += 1) {
+      validateHeroDescriptor(heroes[i]!, i);
+    }
+  }
+
+  let flags =
+    header.flags & ~(CVOL_FLAG_GZIP_PAYLOAD | CVOL_FLAG_TINT_VOLUME | CVOL_FLAG_HERO_ATLAS);
+  if (hasTint) flags |= CVOL_FLAG_TINT_VOLUME;
+  if (hasHero) flags |= CVOL_FLAG_HERO_ATLAS;
+  if (gzipCompressed) flags |= CVOL_FLAG_GZIP_PAYLOAD;
+
+  const version: 2 | 3 = isV3 ? CVOL_VERSION_V3 : CVOL_VERSION_V2;
+  const headerBytes = version === CVOL_VERSION_V3 ? CVOL_HEADER_BYTES_V3 : CVOL_HEADER_BYTES;
+  return { version, flags, headerBytes };
+}
+
 /**
- * Wrap raw or compressed payload bytes with a 52-byte `.cvol` v2 header.
+ * Wrap raw or compressed payload bytes with a 52-byte `.cvol` v2 or 140-byte `.cvol` v3 header.
  */
 export function packCvolWithPayload(
   header: NebulaVolumeHeader,
   payloadBytes: Uint8Array,
   gzipCompressed: boolean,
 ): Uint8Array {
-  const hasTint = header.tintW > 0 && header.tintH > 0 && header.tintD > 0;
-  let flags = header.flags & ~(CVOL_FLAG_GZIP_PAYLOAD | CVOL_FLAG_TINT_VOLUME);
-  if (hasTint) flags |= CVOL_FLAG_TINT_VOLUME;
-  if (gzipCompressed) flags |= CVOL_FLAG_GZIP_PAYLOAD;
-
-  const out = new Uint8Array(CVOL_HEADER_BYTES + payloadBytes.byteLength);
-  writeCvolHeader(new DataView(out.buffer, out.byteOffset, CVOL_HEADER_BYTES), header, flags);
-  out.set(payloadBytes, CVOL_HEADER_BYTES);
+  const { version, flags, headerBytes } = resolveVersionAndFlags(header, gzipCompressed);
+  const out = new Uint8Array(headerBytes + payloadBytes.byteLength);
+  writeCvolHeader(
+    new DataView(out.buffer, out.byteOffset, headerBytes),
+    header,
+    flags,
+    version,
+  );
+  out.set(payloadBytes, headerBytes);
   return out;
 }
 
 /**
- * Encode an uncompressed `.cvol` v2 container from primary 3D volume and optional 3D tint RGBA8 data.
+ * Encode an uncompressed `.cvol` v2 or v3 container from primary 3D volume, optional 3D tint RGBA8
+ * data, and optional nested Hero 3D Atlas RGBA8 data.
  */
 export function encodeCvolUncompressed(
   header: NebulaVolumeHeader,
   volumeData: Uint8Array,
   tintData: Uint8Array | null = null,
+  heroData: Uint8Array | null = null,
 ): Uint8Array {
   const expectedVolBytes = header.volW * header.volH * header.volD * 4;
   if (volumeData.byteLength !== expectedVolBytes) {
@@ -172,17 +393,49 @@ export function encodeCvolUncompressed(
     );
   }
 
-  const payload = new Uint8Array(expectedVolBytes + expectedTintBytes);
+  const heroes = header.heroes ?? [];
+  const hasHero = heroData !== null;
+  if (hasHero) {
+    if (
+      (header.heroW ?? 0) <= 0 ||
+      (header.heroH ?? 0) <= 0 ||
+      (header.heroD ?? 0) <= 0 ||
+      heroes.length === 0 ||
+      heroes.length > CVOL_MAX_HEROES
+    ) {
+      throw new Error(
+        `Invalid .cvol v3 hero atlas metadata for non-null heroData: ${header.heroW ?? 0}x${header.heroH ?? 0}x${header.heroD ?? 0} (${heroes.length} heroes)`,
+      );
+    }
+  }
+  const expectedHeroBytes = hasHero
+    ? (header.heroW ?? 0) * (header.heroH ?? 0) * (header.heroD ?? 0) * 4
+    : 0;
+  if (hasHero && heroData!.byteLength !== expectedHeroBytes) {
+    throw new Error(
+      `Hero atlas byte length mismatch: expected ${expectedHeroBytes}, got ${heroData!.byteLength}`,
+    );
+  }
+
+  const payload = new Uint8Array(expectedVolBytes + expectedTintBytes + expectedHeroBytes);
   payload.set(volumeData, 0);
   if (hasTint && tintData) {
     payload.set(tintData, expectedVolBytes);
   }
+  if (hasHero && heroData) {
+    payload.set(heroData, expectedVolBytes + expectedTintBytes);
+  }
   return packCvolWithPayload(
     {
       ...header,
+      version: header.version === CVOL_VERSION_V3 || hasHero ? CVOL_VERSION_V3 : CVOL_VERSION_V2,
       tintW: hasTint ? header.tintW : 0,
       tintH: hasTint ? header.tintH : 0,
       tintD: hasTint ? header.tintD : 0,
+      heroW: hasHero ? header.heroW : 0,
+      heroH: hasHero ? header.heroH : 0,
+      heroD: hasHero ? header.heroD : 0,
+      heroes: hasHero ? heroes : [],
     },
     payload,
     false,
@@ -203,11 +456,12 @@ async function gunzipBytes(compressed: Uint8Array): Promise<Uint8Array> {
 }
 
 /**
- * Parse and decode a `.cvol` v2 buffer (uncompressed or gzip payload) into typed RGBA8 views.
+ * Parse and decode a `.cvol` v2 or v3 buffer (uncompressed or gzip payload) into typed RGBA8 views.
  */
 export async function decodeCvol(buffer: ArrayBuffer): Promise<DecodedNebulaVolume> {
   const header = parseCvolHeader(buffer);
-  const compressedSlice = new Uint8Array(buffer, CVOL_HEADER_BYTES);
+  const headerBytes = header.version === CVOL_VERSION_V3 ? CVOL_HEADER_BYTES_V3 : CVOL_HEADER_BYTES;
+  const compressedSlice = new Uint8Array(buffer, headerBytes);
   const rawPayload =
     (header.flags & CVOL_FLAG_GZIP_PAYLOAD) !== 0
       ? await gunzipBytes(compressedSlice)
@@ -220,7 +474,17 @@ export async function decodeCvol(buffer: ArrayBuffer): Promise<DecodedNebulaVolu
     header.tintH > 0 &&
     header.tintD > 0;
   const tintBytes = hasTint ? header.tintW * header.tintH * header.tintD * 4 : 0;
-  const expectedTotal = volBytes + tintBytes;
+  const hasHero =
+    header.version === CVOL_VERSION_V3 &&
+    (header.flags & CVOL_FLAG_HERO_ATLAS) !== 0 &&
+    (header.heroW ?? 0) > 0 &&
+    (header.heroH ?? 0) > 0 &&
+    (header.heroD ?? 0) > 0 &&
+    (header.heroes?.length ?? 0) > 0;
+  const heroBytes = hasHero
+    ? (header.heroW ?? 0) * (header.heroH ?? 0) * (header.heroD ?? 0) * 4
+    : 0;
+  const expectedTotal = volBytes + tintBytes + heroBytes;
 
   if (rawPayload.byteLength !== expectedTotal) {
     throw new Error(
@@ -230,10 +494,14 @@ export async function decodeCvol(buffer: ArrayBuffer): Promise<DecodedNebulaVolu
 
   const volumeData = rawPayload.subarray(0, volBytes);
   const tintData = hasTint ? rawPayload.subarray(volBytes, volBytes + tintBytes) : null;
+  const heroData = hasHero
+    ? rawPayload.subarray(volBytes + tintBytes, volBytes + tintBytes + heroBytes)
+    : null;
 
   return {
     header,
     volumeData,
     tintData,
+    heroData,
   };
 }

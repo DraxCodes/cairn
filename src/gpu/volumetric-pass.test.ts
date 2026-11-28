@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   VOL_UPSAMPLE_PARAMS_FLOATS,
   computeHalfResSize,
+  computeVolumetricTargetSize,
   packVolUpsampleParams,
 } from './volumetric-pass';
 
@@ -13,7 +14,14 @@ describe('volumetric-pass', () => {
     expect(computeHalfResSize(1, 1)).toEqual({ width: 1, height: 1 });
   });
 
-  it('packs valid finite bilateral upsample uniforms', () => {
+  it('computes adaptive volumetric target sizes correctly', () => {
+    expect(computeVolumetricTargetSize(1920, 1080)).toEqual({ width: 1920, height: 1080 });
+    expect(computeVolumetricTargetSize(2560, 1440)).toEqual({ width: 2560, height: 1440 });
+    expect(computeVolumetricTargetSize(3840, 2160)).toEqual({ width: 2688, height: 1512 });
+    expect(computeVolumetricTargetSize(1, 1)).toEqual({ width: 1, height: 1 });
+  });
+
+  it('packs valid finite bilateral upsample uniforms including explicit adaptive target dims', () => {
     const buf = new Float32Array(VOL_UPSAMPLE_PARAMS_FLOATS);
     packVolUpsampleParams(buf, 3840, 2160, 0.002);
     expect(buf[0]).toBe(3840);
@@ -23,5 +31,10 @@ describe('volumetric-pass', () => {
     expect(buf[4]).toBe(1920);
     expect(buf[5]).toBe(1080);
     expect(buf[6]).toBeCloseTo(0.002, 7);
+
+    // Test packVolUpsampleParams with explicit adaptive target dims (2688, 1512) carrying slots 4 and 5.
+    packVolUpsampleParams(buf, 3840, 2160, 0.002, 2688, 1512);
+    expect(buf[4]).toBe(2688);
+    expect(buf[5]).toBe(1512);
   });
 });

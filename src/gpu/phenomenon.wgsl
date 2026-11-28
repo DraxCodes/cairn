@@ -24,6 +24,12 @@ struct PhenomenonParams {
   light2_pos_rad: vec4f,
   light2_col_int: vec4f,
   vol_box_gain: vec4f,
+  hero0_center_gain: vec4f,
+  hero0_half_umin: vec4f,
+  hero1_center_gain: vec4f,
+  hero1_half_umin: vec4f,
+  hero_tile_meta: vec4f,
+  hero_dir_light: vec4f,
 };
 
 @group(0) @binding(0) var<uniform> phenom: PhenomenonParams;
@@ -32,6 +38,7 @@ struct PhenomenonParams {
 @group(2) @binding(0) var baked_phys_tex: texture_3d<f32>;
 @group(2) @binding(1) var baked_tint_tex: texture_3d<f32>;
 @group(2) @binding(2) var baked_vol_sampler: sampler;
+@group(2) @binding(3) var baked_hero_tex: texture_3d<f32>;
 
 struct PhenomOut {
   @builtin(position) position: vec4f,
@@ -110,6 +117,32 @@ fn rotate_tilt_x(p: vec3f, angle: f32) -> vec3f {
 
 fn phenom_hash21(p: vec2f) -> f32 {
   return fract(sin(dot(p, vec2f(12.9898, 78.233))) * 43758.5453);
+}
+
+fn ign_jitter(px: vec2f) -> f32 {
+  return fract(52.9829189 * fract(dot(px, vec2f(0.06711056, 0.00583715))));
+}
+
+fn hero_box_weight(local_p: vec3f) -> f32 {
+  let edge = max(abs(local_p.x), max(abs(local_p.y), abs(local_p.z)));
+  return 1.0 - smoothstep(0.74, 0.98, edge);
+}
+
+fn sample_hero_atlas(
+  local_p: vec3f,
+  u_min: f32,
+  u_max: f32,
+  half_tex: f32,
+  fine_warp: vec3f,
+) -> vec4f {
+  let local_uvw = vec3f(
+    local_p.x * 0.5 + 0.5,
+    0.5 - local_p.y * 0.5,
+    local_p.z * 0.5 + 0.5,
+  ) + fine_warp;
+  let clamped = clamp(local_uvw, vec3f(half_tex), vec3f(1.0 - half_tex));
+  let atlas_uvw = vec3f(mix(u_min, u_max, clamped.x), clamped.y, clamped.z);
+  return textureSampleLevel(baked_hero_tex, baked_vol_sampler, atlas_uvw, 0.0);
 }
 
 fn hdr_soft_knee(lin: vec3f, threshold: f32) -> vec3f {
@@ -530,16 +563,8 @@ fn render_baked_nebula(
   let t_start = max(0.0, hit.x);
   let t_end = hit.y;
   let cam_dist = length(ro);
-  let exterior_t = smoothstep(0.15, 2.25, cam_dist);
-  let steps_near = i32(round(mix(60.0, 46.0, smoothstep(0.45, 3.80, cam_dist))));
-  let steps = select(
-    select(steps_near, 34, cam_dist > 4.5),
-    20,
-    cam_dist > 9.0 || opacity < 0.28,
-  );
-  let near_focus = smoothstep(3.4, 0.20, cam_dist) * 0.72;
-  // Full [0, 1) R2 quasirandom jitter eliminates spherical step-contour ringing at every orbit angle.
-  let jitter = fract(0.754877666 * frag_xy.x + 0.569840290 * frag_xy.y);
+  // Interleaved Gradient Noise eliminates diagonal R2 stipple patterns across full-res & adaptive passes.
+  let jitter = ign_jitter(frag_xy);
 
   let star_vis = smoothstep(6.0, 1.8, cam_dist) * smoothstep(0.18, 0.45, opacity);
   let scatter_vis = smoothstep(6.0, 2.0, cam_dist) * smoothstep(0.18, 0.45, opacity);
@@ -574,24 +599,86 @@ fn render_baked_nebula(
     drawn[k] = l_int[k] <= 0.001 || star_vis <= 0.01;
   }
 
-  let interior_density = mix(0.42, 1.0, smoothstep(0.08, 1.25, cam_dist));
-  let interior_dust = mix(0.76, 1.0, smoothstep(0.08, 1.15, cam_dist));
-  let near_fade_edge = mix(0.075, 0.16, exterior_t);
+  let h0_c = phenom.hero0_center_gain.xyz;
+  let h0_gain = phenom.hero0_center_gain.w;
+  let h0_h = max(phenom.hero0_half_umin.xyz, vec3f(1e-4));
+  let h0_umin = phenom.hero0_half_umin.w;
+  let h0_umax = phenom.hero_tile_meta.x;
+  let h0_active = h0_gain > 0.001 && phenom.hero_tile_meta.z >= 0.5;
+  var h0_hit = vec2f(1.0, -1.0);
+  if (h0_active) {
+    h0_hit = intersect_box(ro_rot - h0_c, rd_rot, h0_h);
+  }
+  let h0_has_hit = h0_active && h0_hit.y > max(0.0, h0_hit.x);
+
+  let h1_c = phenom.hero1_center_gain.xyz;
+  let h1_gain = phenom.hero1_center_gain.w;
+  let h1_h = max(phenom.hero1_half_umin.xyz, vec3f(1e-4));
+  let h1_umin = phenom.hero1_half_umin.w;
+  let h1_umax = phenom.hero_tile_meta.y;
+  let h1_active = h1_gain > 0.001 && phenom.hero_tile_meta.z >= 1.5;
+  var h1_hit = vec2f(1.0, -1.0);
+  if (h1_active) {
+    h1_hit = intersect_box(ro_rot - h1_c, rd_rot, h1_h);
+  }
+  let h1_has_hit = h1_active && h1_hit.y > max(0.0, h1_hit.x);
+  let half_tex = max(phenom.hero_tile_meta.w, 1.0 / 512.0);
+
+  let macro_div = select(
+    select(44.0, 38.0, cam_dist > 2.2),
+    select(26.0, 16.0, cam_dist > 9.0 || opacity < 0.28),
+    cam_dist > 4.5 || opacity < 0.28,
+  );
+  let max_steps = select(
+    select(76, 62, cam_dist > 2.2),
+    select(36, 22, cam_dist > 9.0 || opacity < 0.28),
+    cam_dist > 4.5 || opacity < 0.28,
+  );
+  let base_dt = max((t_end - t_start) / macro_div, 0.004);
+
+  // Preserve full cloud density & optical thickness down to deep zoom without fog clip-out.
+  let interior_density = 1.0;
+  let interior_dust = 1.0;
+  let near_fade_edge = clamp(cam_dist * 0.06, 0.004, 0.032);
   let inv_box = 1.0 / max(vol_box, vec3f(0.05));
   let has_hero_light = l_int[0] > 0.001;
 
   var accum = vec3f(0.0);
   var transmit = 1.0;
+  var t = t_start;
 
-  for (var i = 0; i < steps; i = i + 1) {
-    let u0 = f32(i) / f32(steps);
-    let u1 = f32(i + 1) / f32(steps);
-    let s0 = mix(u0, 0.16 * u0 + 0.84 * u0 * u0, near_focus);
-    let s1 = mix(u1, 0.16 * u1 + 0.84 * u1 * u1, near_focus);
-    let t0 = t_start + (t_end - t_start) * s0;
-    let t1 = t_start + (t_end - t_start) * s1;
-    let dt = max(t1 - t0, 1e-5);
-    let t = mix(t0, t1, jitter);
+  for (var i = 0; i < max_steps; i = i + 1) {
+    if (t >= t_end - 1e-5 || transmit < 0.014) {
+      break;
+    }
+
+    var dt = base_dt;
+    if (cam_dist < 2.2) {
+      dt = min(dt, max(0.004, t * 0.045));
+    }
+    if (h0_has_hit && h0_hit.y > t) {
+      let he0 = max(h0_hit.x, t_start);
+      let he1 = min(h0_hit.y, t_end);
+      if (t < he0 && t + dt > he0) {
+        dt = max(he0 - t + 0.0005, 0.001);
+      } else if (t >= he0 && t < he1) {
+        let hero_dt = max(0.0022, min((he1 - he0) / 20.0, max(t, 0.05) * 0.030));
+        dt = min(dt, hero_dt);
+      }
+    }
+    if (h1_has_hit && h1_hit.y > t) {
+      let he0 = max(h1_hit.x, t_start);
+      let he1 = min(h1_hit.y, t_end);
+      if (t < he0 && t + dt > he0) {
+        dt = max(he0 - t + 0.0005, 0.001);
+      } else if (t >= he0 && t < he1) {
+        let hero_dt = max(0.0022, min((he1 - he0) / 20.0, max(t, 0.05) * 0.030));
+        dt = min(dt, hero_dt);
+      }
+    }
+    dt = min(dt, t_end - t);
+    let t1 = t + dt;
+    let t_s = mix(t, t1, jitter);
 
     for (var k = 0; k < 3; k = k + 1) {
       if (!drawn[k] && t_l[k] > 0.006 && t_l[k] <= t1) {
@@ -602,35 +689,58 @@ fn render_baked_nebula(
       }
     }
 
-    let near_fade = smoothstep(0.004, near_fade_edge, t);
+    let near_fade = smoothstep(0.002, near_fade_edge, t_s);
     if (near_fade <= 0.002) {
+      t = t1;
       continue;
     }
 
-    let p_l = ro_rot + rd_rot * t;
+    let p_l = ro_rot + rd_rot * t_s;
     let uvw_box = clamp(p_l * inv_box * 0.5 + vec3f(0.5), vec3f(0.0), vec3f(1.0));
     let uvw = vec3f(uvw_box.x, 1.0 - uvw_box.y, uvw_box.z);
     let warp = (sample_lut(p_l * 0.95, salt).rgb - vec3f(0.5)) * 0.045;
     let uvw_w = clamp(uvw + warp, vec3f(0.0), vec3f(1.0));
 
+    var w_h0 = 0.0;
+    var h0_local = vec3f(0.0);
+    if (h0_has_hit && t_s >= h0_hit.x && t_s <= h0_hit.y) {
+      h0_local = (p_l - h0_c) / h0_h;
+      w_h0 = hero_box_weight(h0_local);
+    }
+    var w_h1 = 0.0;
+    var h1_local = vec3f(0.0);
+    if (h1_has_hit && t_s >= h1_hit.x && t_s <= h1_hit.y) {
+      h1_local = (p_l - h1_c) / h1_h;
+      w_h1 = hero_box_weight(h1_local);
+    }
+
     let phys_coarse = textureSampleLevel(baked_phys_tex, baked_vol_sampler, uvw_w, 0.0);
-    if (phys_coarse.r + phys_coarse.g < 0.004) {
+    if (phys_coarse.r + phys_coarse.g < 0.004 && w_h0 <= 0.001 && w_h1 <= 0.001) {
+      var t_skip = min(t_end, t + dt * 1.45);
+      if (h0_has_hit && t < h0_hit.x && t_skip > h0_hit.x) {
+        t_skip = max(t1, h0_hit.x);
+      }
+      if (h1_has_hit && t < h1_hit.x && t_skip > h1_hit.x) {
+        t_skip = max(t1, h1_hit.x);
+      }
+      t = t_skip;
       continue;
     }
 
     // Multi-octave domain-warped 3D Worley & Nubis-style subtractive erosion for razor-sharp crags at every distance.
-    let w_meso = smoothstep(6.2, 1.4, t);
-    let w_micro = smoothstep(2.6, 0.25, t);
-    let w_ultra = smoothstep(0.90, 0.08, t);
+    let w_meso = smoothstep(6.2, 1.4, t_s);
+    let w_micro = smoothstep(2.6, 0.25, t_s);
+    let w_ultra = smoothstep(0.90, 0.08, t_s);
     var w_billow = 0.5;
     var w_fil = 0.5;
     var uvw_fine = uvw_w;
+    var fine_warp = vec3f(0.0);
     var phys = phys_coarse;
     if (w_meso > 0.02) {
       let m0 = sample_lut(p_l * 2.8, salt + 19.3);
       w_billow = m0.g * 0.60 + m0.r * 0.40;
       w_fil = m0.b;
-      var fine_warp = (m0.rgb - vec3f(0.5)) * (0.030 * w_meso);
+      fine_warp = (m0.rgb - vec3f(0.5)) * (0.030 * w_meso);
       if (w_micro > 0.02) {
         let m1 = sample_lut(
           p_l * 7.2 + (m0.rgb - vec3f(0.5)) * 0.34 + vec3f(time * 0.003, 0.0, -time * 0.002),
@@ -650,9 +760,31 @@ fn render_baked_nebula(
       phys = textureSampleLevel(baked_phys_tex, baked_vol_sampler, uvw_fine, 0.0);
     }
 
+    if (w_h0 > 0.001) {
+      let h0_phys = sample_hero_atlas(h0_local, h0_umin, h0_umax, half_tex, fine_warp * 0.35);
+      let h0_scaled = vec4f(
+        min(h0_phys.r * h0_gain, 1.5),
+        min(h0_phys.g * h0_gain, 1.5),
+        h0_phys.b,
+        min(h0_phys.a * h0_gain, 1.5),
+      );
+      phys = mix(phys, h0_scaled, w_h0);
+    }
+    if (w_h1 > 0.001) {
+      let h1_phys = sample_hero_atlas(h1_local, h1_umin, h1_umax, half_tex, fine_warp * 0.35);
+      let h1_scaled = vec4f(
+        min(h1_phys.r * h1_gain, 1.5),
+        min(h1_phys.g * h1_gain, 1.5),
+        h1_phys.b,
+        min(h1_phys.a * h1_gain, 1.5),
+      );
+      phys = mix(phys, h1_scaled, w_h1);
+    }
+
     let dust = phys.r;
     let gas = phys.g;
     if (dust + gas < 0.008) {
+      t = t1;
       continue;
     }
 
@@ -682,7 +814,7 @@ fn render_baked_nebula(
     let gas_e = gas_eroded + ridge_tendril * (0.28 + 0.72 * light);
     let rim_e = (rim * (0.50 + 0.95 * pow(w_fil, 1.35)) + ridge_tendril * 0.65) * (0.45 + 0.75 * dust_skin);
 
-    let p_w = ro + rd * t;
+    let p_w = ro + rd * t_s;
     var star_vec = normalize(vec3f(0.25, 0.82, 0.50));
     if (has_hero_light) {
       let lv0 = l_pos[0] - p_w;
@@ -715,7 +847,8 @@ fn render_baked_nebula(
     let sigma_ext = (dust_e * 7.2 * interior_dust + gas_e * 0.46) * near_fade;
     accum = accum + transmit * step_col * dt;
     transmit = transmit * exp(-sigma_ext * dt);
-    if (transmit < 0.012) {
+    t = t1;
+    if (transmit < 0.014) {
       break;
     }
   }
@@ -726,7 +859,7 @@ fn render_baked_nebula(
     }
   }
 
-  let alpha = min(clamp(1.0 - transmit, 0.0, 1.0), mix(0.88, 1.0, exterior_t));
+  let alpha = clamp(1.0 - transmit, 0.0, 1.0);
   return vec4f(hdr_nebula_tonemap(accum), alpha);
 }
 
@@ -753,7 +886,7 @@ fn render_nebula(ro: vec3f, rd: vec3f, frag_xy: vec2f, opacity: f32) -> vec4f {
     cam_dist > 8.5 || opacity < 0.28,
   );
   let near_focus = smoothstep(3.4, 0.20, cam_dist) * 0.76;
-  let jitter = 0.38 + 0.24 * phenom_hash21(frag_xy);
+  let jitter = 0.25 + 0.50 * ign_jitter(frag_xy);
 
   let time = phenom.params_a.x;
   let salt = phenom.params_a.y;

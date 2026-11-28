@@ -13,6 +13,7 @@ import { getOrCreateAtmoLuts } from './atmosphere-lut';
 import { computeStarRotationAngleRad } from './star-activity';
 import { createStarCubemapManager } from './star-cubemap';
 import { computeHalfResSize, createVolumetricPassManager } from './volumetric-pass';
+import type { NebulaHeroDescriptor } from './nebula-volume-format';
 import { createNebulaVolumeCache } from './nebula-volume-cache';
 import {
   createPlanetCubemapManager,
@@ -96,6 +97,7 @@ import {
   phenomenonScreenAreaFrac,
   selectBudgetedPhenomena,
   writePhenomenonUniform,
+  type NebulaVolumeHeroUniforms,
   type V2PhenomenonDescriptor,
 } from '../render/v2-phenomenon-scene';
 import { LY_M } from '../universe/disc';
@@ -988,6 +990,8 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
   let fgStarBindGroupActive = false;
   let lastGalaxyScaleM = 1e15;
   const volBoxGainScratch: [number, number, number, number] = [0, 0, 0, 0];
+  const volLightDirScratch: [number, number, number, number] = [0.18, 0.86, 0.48, 1.0];
+  let volHeroMetaScratch: NebulaVolumeHeroUniforms | undefined;
   const phenomVisibleScratch: Array<{
     target: ApproachPhenomenon;
     dist: number;
@@ -1646,6 +1650,45 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     return lastV2Bodies;
   }
 
+  function computeLocalLightDir(desc: V2PhenomenonDescriptor): void {
+    const l0 = desc.lights?.[0];
+    if (!l0) {
+      volLightDirScratch[0] = 0.18;
+      volLightDirScratch[1] = 0.86;
+      volLightDirScratch[2] = 0.48;
+      volLightDirScratch[3] = 1.0;
+      return;
+    }
+    const len = Math.hypot(l0.pos.x, l0.pos.y, l0.pos.z);
+    if (len < 1e-6) {
+      volLightDirScratch[0] = 0.18;
+      volLightDirScratch[1] = 0.86;
+      volLightDirScratch[2] = 0.48;
+      volLightDirScratch[3] = 1.0;
+      return;
+    }
+    const wx = l0.pos.x / len;
+    const wy = l0.pos.y / len;
+    const wz = l0.pos.z / len;
+    const heroYaw = desc.subkindCode === 7 ? 0.14 : 0.42;
+    const heroPitch = desc.subkindCode === 7 ? -0.08 : -0.26;
+    const fzX = Math.sin(heroYaw) * Math.cos(heroPitch);
+    const fzY = -Math.sin(heroPitch);
+    const fzZ = Math.cos(heroYaw) * Math.cos(heroPitch);
+    // cross((0,1,0), fz) = (fzZ, 0, -fzX)
+    const fxLen = Math.hypot(fzZ, fzX) || 1;
+    const fxX = fzZ / fxLen;
+    const fxZ = -fzX / fxLen;
+    // fy = cross(fz, fx)
+    const fyX = fzY * fxZ;
+    const fyY = fzZ * fxX - fzX * fxZ;
+    const fyZ = -fzY * fxX;
+    volLightDirScratch[0] = wx * fxX + wz * fxZ;
+    volLightDirScratch[1] = wx * fyX + wy * fyY + wz * fyZ;
+    volLightDirScratch[2] = wx * fzX + wy * fzY + wz * fzZ;
+    volLightDirScratch[3] = 1.0;
+  }
+
   function resolveBakedVolume(desc: V2PhenomenonDescriptor): GPUBindGroup {
     if (desc.kind === 'nebula' && desc.renderAsset?.kind === 'nebula-volume' && desc.renderAsset.uri) {
       const loaded = nebulaVolumeCache.getOrRequest(desc.renderAsset.uri);
@@ -1654,6 +1697,17 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
         volBoxGainScratch[1] = loaded.header.aspectY;
         volBoxGainScratch[2] = loaded.header.aspectZ;
         volBoxGainScratch[3] = loaded.header.emissionGain;
+        const heroes: readonly NebulaHeroDescriptor[] = loaded.header.heroes ?? [];
+        if (heroes.length > 0) {
+          computeLocalLightDir(desc);
+          volHeroMetaScratch = {
+            heroes,
+            heroTileSize: loaded.header.heroH || 128,
+            primaryLightDir: volLightDirScratch,
+          };
+        } else {
+          volHeroMetaScratch = undefined;
+        }
         return loaded.bindGroup;
       }
     }
@@ -1661,6 +1715,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     volBoxGainScratch[1] = 0;
     volBoxGainScratch[2] = 0;
     volBoxGainScratch[3] = 0;
+    volHeroMetaScratch = undefined;
     return nebulaVolumeCache.fallbackBindGroup;
   }
 
@@ -1747,6 +1802,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
         undefined,
         sharedView,
         volBoxGainScratch,
+        volHeroMetaScratch,
       );
       device.queue.writeBuffer(phenomenonUniform, 0, phenomenonParams);
       const dist = Math.sqrt(camera.x * camera.x + camera.y * camera.y + camera.z * camera.z);
@@ -1885,6 +1941,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
           entry.liveOffsetM,
           sharedView,
           volBoxGainScratch,
+          volHeroMetaScratch,
         );
         device.queue.writeBuffer(slot.uniform, 0, slot.params);
         considerVolCutoff(entry.dist, entry.target.desc.radiusM, entry.opacity, entry.target.desc.kind);
@@ -2634,7 +2691,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     if (hasVolPhenom) {
       pass.end();
 
-      const { pass: volPass } = volumetricPass.beginHalfResPass(encoder, width, height);
+      const { pass: volPass } = volumetricPass.beginAdaptivePass(encoder, width, height);
       encodePhenomenonBatch(volPass, volPhenomenonPipeline, volPhenomDrawBindGroups, volPhenomVolBindGroups);
       volPass.end();
 
@@ -2645,6 +2702,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
         width,
         height,
         NEAR_UNITS,
+        'adaptive',
       );
       frameDrawCalls += 1;
 

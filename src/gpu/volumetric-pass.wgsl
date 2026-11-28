@@ -33,8 +33,8 @@ fn rev_z_linear(z_rev: f32, near_plane: f32) -> f32 {
   return select(1e9, near_plane / z_rev, z_rev > 1e-6);
 }
 
-fn load_half_max_depth(half_px: vec2i, full_max: vec2i) -> f32 {
-  let base = half_px * 2;
+fn load_vol_max_depth(vol_px: vec2i, inv_scale: vec2f, full_max: vec2i) -> f32 {
+  let base = vec2i(floor((vec2f(vol_px) + vec2f(0.5)) * inv_scale - vec2f(0.5)));
   let p00 = clamp(base, vec2i(0), full_max);
   let p10 = clamp(base + vec2i(1, 0), vec2i(0), full_max);
   let p01 = clamp(base + vec2i(0, 1), vec2i(0), full_max);
@@ -69,10 +69,19 @@ fn fs_bilateral_upsample(in: UpsampleOut) -> @location(0) vec4f {
   let near_plane = params.half_size_near.z;
 
   let full_px = clamp(vec2i(in.position.xy), vec2i(0), full_max);
+
+  // Fast 1:1 exact composite when volumetric target is native full resolution (zero blur).
+  if (full_size.x == half_size.x && full_size.y == half_size.y) {
+    let exact = textureLoad(vol_half_tex, full_px, 0);
+    return vec4f(max(exact.rgb, vec3f(0.0)), clamp(exact.a, 0.0, 1.0));
+  }
+
   let z_full = textureLoad(scene_depth_tex, full_px, 0);
   let d_full = rev_z_linear(z_full, near_plane);
 
-  let half_coord = (vec2f(full_px) + vec2f(0.5)) * 0.5 - vec2f(0.5);
+  let scale = vec2f(half_size) * params.full_size_inv.zw;
+  let inv_scale = vec2f(full_size) / max(vec2f(half_size), vec2f(1.0));
+  let half_coord = (vec2f(full_px) + vec2f(0.5)) * scale - vec2f(0.5);
   let h0 = vec2i(floor(half_coord));
   let f = clamp(half_coord - vec2f(h0), vec2f(0.0), vec2f(1.0));
 
@@ -91,10 +100,10 @@ fn fs_bilateral_upsample(in: UpsampleOut) -> @location(0) vec4f {
   let b01 = (1.0 - f.x) * f.y;
   let b11 = f.x * f.y;
 
-  let w00 = b00 * depth_bilateral_weight(d_full, z_full, load_half_max_depth(h00, full_max), near_plane);
-  let w10 = b10 * depth_bilateral_weight(d_full, z_full, load_half_max_depth(h10, full_max), near_plane);
-  let w01 = b01 * depth_bilateral_weight(d_full, z_full, load_half_max_depth(h01, full_max), near_plane);
-  let w11 = b11 * depth_bilateral_weight(d_full, z_full, load_half_max_depth(h11, full_max), near_plane);
+  let w00 = b00 * depth_bilateral_weight(d_full, z_full, load_vol_max_depth(h00, inv_scale, full_max), near_plane);
+  let w10 = b10 * depth_bilateral_weight(d_full, z_full, load_vol_max_depth(h10, inv_scale, full_max), near_plane);
+  let w01 = b01 * depth_bilateral_weight(d_full, z_full, load_vol_max_depth(h01, inv_scale, full_max), near_plane);
+  let w11 = b11 * depth_bilateral_weight(d_full, z_full, load_vol_max_depth(h11, inv_scale, full_max), near_plane);
 
   let w_sum = w00 + w10 + w01 + w11;
   var blended = vec4f(0.0, 0.0, 0.0, 1.0);

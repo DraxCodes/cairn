@@ -1,9 +1,10 @@
 /**
- * Phase C1: Dedicated half-resolution HDR volumetric target and depth-aware bilateral upsample pass.
+ * Phase C1 + Anti-Stipple Adaptive Resolution: Dedicated HDR volumetric target and depth-aware
+ * bilateral upsample pass.
  *
- * Volumetric raymarchers render premultiplied `(emission.rgb, transmittance.a)` at `(ceil(w/2), ceil(h/2))`
- * into an `rgba16float` target cleared to `(0, 0, 0, 1)`, then composite over `sceneHdrView` via
- * `Emission + Transmittance * Scene` weighted against the full-res reverse-Z depth buffer.
+ * Volumetric nebula raymarchers render premultiplied `(emission.rgb, transmittance.a)` at native
+ * 1:1 resolution up to 2560x1440 (and 0.70 adaptive scale above, e.g. 2688x1512 at 4K) to
+ * eliminate diagonal half-res stippling, while star prominences continue to use half-res.
  */
 
 import volumetricPassSource from './volumetric-pass.wgsl?raw';
@@ -16,10 +17,27 @@ export interface HalfResDimensions {
   readonly height: number;
 }
 
+export type VolumetricResolutionMode = 'half' | 'adaptive';
+
 export function computeHalfResSize(fullWidth: number, fullHeight: number): HalfResDimensions {
   return {
     width: Math.max(1, Math.ceil(Math.max(1, fullWidth) / 2)),
     height: Math.max(1, Math.ceil(Math.max(1, fullHeight) / 2)),
+  };
+}
+
+export function computeVolumetricTargetSize(
+  fullWidth: number,
+  fullHeight: number,
+): HalfResDimensions {
+  const safeW = Math.max(1, Math.round(fullWidth));
+  const safeH = Math.max(1, Math.round(fullHeight));
+  if (safeW <= 2560 && safeH <= 1440) {
+    return { width: safeW, height: safeH };
+  }
+  return {
+    width: Math.max(1, Math.round(safeW * 0.7)),
+    height: Math.max(1, Math.round(safeH * 0.7)),
   };
 }
 
@@ -28,6 +46,8 @@ export function packVolUpsampleParams(
   fullWidth: number,
   fullHeight: number,
   nearPlane: number,
+  volWidth?: number,
+  volHeight?: number,
 ): void {
   const safeW = Math.max(1, fullWidth);
   const safeH = Math.max(1, fullHeight);
@@ -36,8 +56,8 @@ export function packVolUpsampleParams(
   dest[1] = safeH;
   dest[2] = 1 / safeW;
   dest[3] = 1 / safeH;
-  dest[4] = half.width;
-  dest[5] = half.height;
+  dest[4] = Math.max(1, volWidth ?? half.width);
+  dest[5] = Math.max(1, volHeight ?? half.height);
   dest[6] = Math.max(1e-7, nearPlane);
   dest[7] = 1.0;
 }
@@ -48,11 +68,21 @@ export interface VolumetricPassManager {
     width: number;
     height: number;
   };
+  ensureAdaptiveTarget(fullWidth: number, fullHeight: number): {
+    view: GPUTextureView;
+    width: number;
+    height: number;
+  };
   beginHalfResPass(
     encoder: GPUCommandEncoder,
     fullWidth: number,
     fullHeight: number,
   ): { pass: GPURenderPassEncoder; halfWidth: number; halfHeight: number };
+  beginAdaptivePass(
+    encoder: GPUCommandEncoder,
+    fullWidth: number,
+    fullHeight: number,
+  ): { pass: GPURenderPassEncoder; volWidth: number; volHeight: number };
   encodeBilateralUpsample(
     encoder: GPUCommandEncoder,
     sceneHdrView: GPUTextureView,
@@ -60,6 +90,7 @@ export interface VolumetricPassManager {
     fullWidth: number,
     fullHeight: number,
     nearPlane: number,
+    mode?: VolumetricResolutionMode,
   ): void;
   reload(source: string): Promise<void>;
   dispose(): void;
@@ -81,6 +112,15 @@ async function compileVolModule(device: GPUDevice, source: string): Promise<GPUS
     );
   }
   return module;
+}
+
+interface TargetSlot {
+  tex: GPUTexture | null;
+  view: GPUTextureView | null;
+  width: number;
+  height: number;
+  bindGroup: GPUBindGroup | null;
+  depthView: GPUTextureView | null;
 }
 
 export async function createVolumetricPassManager(
@@ -137,13 +177,46 @@ export async function createVolumetricPassManager(
     await compileVolModule(device, volumetricPassSource),
   );
 
-  let volTex: GPUTexture | null = null;
-  let volView: GPUTextureView | null = null;
-  let cachedHalfW = 0;
-  let cachedHalfH = 0;
-  let cachedBindGroup: GPUBindGroup | null = null;
-  let cachedDepthView: GPUTextureView | null = null;
+  const halfSlot: TargetSlot = {
+    tex: null,
+    view: null,
+    width: 0,
+    height: 0,
+    bindGroup: null,
+    depthView: null,
+  };
+  const adaptiveSlot: TargetSlot = {
+    tex: null,
+    view: null,
+    width: 0,
+    height: 0,
+    bindGroup: null,
+    depthView: null,
+  };
   let disposed = false;
+
+  function ensureSlotTarget(
+    slot: TargetSlot,
+    label: string,
+    width: number,
+    height: number,
+  ): { view: GPUTextureView; width: number; height: number } {
+    if (!slot.tex || !slot.view || slot.width !== width || slot.height !== height) {
+      slot.tex?.destroy();
+      slot.tex = device.createTexture({
+        label,
+        size: [width, height],
+        format: hdrFormat,
+        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+      });
+      slot.view = slot.tex.createView();
+      slot.width = width;
+      slot.height = height;
+      slot.bindGroup = null;
+      slot.depthView = null;
+    }
+    return { view: slot.view, width, height };
+  }
 
   function ensureHalfTarget(fullWidth: number, fullHeight: number): {
     view: GPUTextureView;
@@ -151,25 +224,21 @@ export async function createVolumetricPassManager(
     height: number;
   } {
     const { width, height } = computeHalfResSize(fullWidth, fullHeight);
-    if (!volTex || !volView || cachedHalfW !== width || cachedHalfH !== height) {
-      volTex?.destroy();
-      volTex = device.createTexture({
-        label: 'half-res volumetric hdr',
-        size: [width, height],
-        format: hdrFormat,
-        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
-      });
-      volView = volTex.createView();
-      cachedHalfW = width;
-      cachedHalfH = height;
-      cachedBindGroup = null;
-      cachedDepthView = null;
-    }
-    return { view: volView, width, height };
+    return ensureSlotTarget(halfSlot, 'half-res volumetric hdr', width, height);
+  }
+
+  function ensureAdaptiveTarget(fullWidth: number, fullHeight: number): {
+    view: GPUTextureView;
+    width: number;
+    height: number;
+  } {
+    const { width, height } = computeVolumetricTargetSize(fullWidth, fullHeight);
+    return ensureSlotTarget(adaptiveSlot, 'adaptive volumetric hdr', width, height);
   }
 
   return {
     ensureHalfTarget,
+    ensureAdaptiveTarget,
 
     beginHalfResPass(encoder, fullWidth, fullHeight) {
       const target = ensureHalfTarget(fullWidth, fullHeight);
@@ -188,6 +257,22 @@ export async function createVolumetricPassManager(
       return { pass, halfWidth: target.width, halfHeight: target.height };
     },
 
+    beginAdaptivePass(encoder, fullWidth, fullHeight) {
+      const target = ensureAdaptiveTarget(fullWidth, fullHeight);
+      const pass = encoder.beginRenderPass({
+        label: 'adaptive volumetric pass',
+        colorAttachments: [
+          {
+            view: target.view,
+            clearValue: { r: 0, g: 0, b: 0, a: 1 },
+            loadOp: 'clear',
+            storeOp: 'store',
+          },
+        ],
+      });
+      return { pass, volWidth: target.width, volHeight: target.height };
+    },
+
     encodeBilateralUpsample(
       encoder,
       sceneHdrView,
@@ -195,14 +280,26 @@ export async function createVolumetricPassManager(
       fullWidth,
       fullHeight,
       nearPlane,
+      mode = 'half',
     ) {
-      const target = ensureHalfTarget(fullWidth, fullHeight);
-      packVolUpsampleParams(uniformStaging, fullWidth, fullHeight, nearPlane);
+      const slot = mode === 'adaptive' ? adaptiveSlot : halfSlot;
+      const target =
+        mode === 'adaptive'
+          ? ensureAdaptiveTarget(fullWidth, fullHeight)
+          : ensureHalfTarget(fullWidth, fullHeight);
+      packVolUpsampleParams(
+        uniformStaging,
+        fullWidth,
+        fullHeight,
+        nearPlane,
+        target.width,
+        target.height,
+      );
       device.queue.writeBuffer(uniformBuffer, 0, uniformStaging);
 
-      if (!cachedBindGroup || cachedDepthView !== fullDepthView) {
-        cachedBindGroup = device.createBindGroup({
-          label: 'volumetric upsample bind group',
+      if (!slot.bindGroup || slot.depthView !== fullDepthView) {
+        slot.bindGroup = device.createBindGroup({
+          label: `volumetric upsample bind group (${mode})`,
           layout: bindGroupLayout,
           entries: [
             { binding: 0, resource: target.view },
@@ -210,11 +307,11 @@ export async function createVolumetricPassManager(
             { binding: 2, resource: { buffer: uniformBuffer } },
           ],
         });
-        cachedDepthView = fullDepthView;
+        slot.depthView = fullDepthView;
       }
 
       const pass = encoder.beginRenderPass({
-        label: 'c1 bilateral upsample pass',
+        label: `c1 bilateral upsample pass (${mode})`,
         colorAttachments: [
           {
             view: sceneHdrView,
@@ -224,7 +321,7 @@ export async function createVolumetricPassManager(
         ],
       });
       pass.setPipeline(upsamplePipeline);
-      pass.setBindGroup(0, cachedBindGroup);
+      pass.setBindGroup(0, slot.bindGroup);
       pass.draw(3);
       pass.end();
     },
@@ -239,7 +336,8 @@ export async function createVolumetricPassManager(
     dispose(): void {
       if (disposed) return;
       disposed = true;
-      volTex?.destroy();
+      halfSlot.tex?.destroy();
+      adaptiveSlot.tex?.destroy();
       uniformBuffer.destroy();
     },
   };

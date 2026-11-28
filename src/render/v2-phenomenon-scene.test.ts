@@ -368,11 +368,11 @@ describe('v2-phenomenon-scene', () => {
     expect(kept).toEqual(['curated-rosette', 'openngc-far']);
   });
 
-  it('packs 76-float light pocket and volumeBoxGain uniforms and resolves dedicated POI subkinds 12, 13, and 14', () => {
+  it('packs 100-float light pocket, volumeBoxGain, and hero atlas uniforms and resolves dedicated POI subkinds 12, 13, and 14', () => {
     const nebAddr = findNodeOfKind('nebula');
     const desc = resolveV2Phenomenon('ugb-0', nebAddr)!;
     const buf = new Float32Array(PHENOMENON_FLOATS);
-    expect(PHENOMENON_FLOATS).toBe(76);
+    expect(PHENOMENON_FLOATS).toBe(100);
     writePhenomenonUniform(buf, desc, defaultPhenomenonCamera(desc), 16 / 9, 12.5);
     for (let i = 0; i < PHENOMENON_FLOATS; i += 1) {
       expect(Number.isFinite(buf[i]!)).toBe(true);
@@ -381,6 +381,66 @@ describe('v2-phenomenon-scene', () => {
     expect(buf[55]).toBeGreaterThan(0);
     expect(buf[72]).toBe(0);
     expect(buf[75]).toBe(0);
+
+    // When volumeHeroMeta is omitted, slots 76..95 are 0 and 96..99 carry finite default primaryLightDir.
+    for (let i = 76; i <= 95; i++) {
+      expect(buf[i]).toBe(0);
+    }
+    expect(Number.isFinite(buf[96]!)).toBe(true);
+    expect(Number.isFinite(buf[97]!)).toBe(true);
+    expect(Number.isFinite(buf[98]!)).toBe(true);
+    expect(Number.isFinite(buf[99]!)).toBe(true);
+
+    // When volumeHeroMeta is passed with 2 heroes, heroTileSize: 128, and primaryLightDir: [0.1, 0.9, 0.4, 1],
+    // slots 76..99 pack exact expected hero metadata and primaryLightDir.
+    const heroMeta = {
+      heroTileSize: 128,
+      primaryLightDir: [0.1, 0.9, 0.4, 1] as const,
+      heroes: [
+        {
+          centerX: 0.1,
+          centerY: 0.2,
+          centerZ: 0.3,
+          halfExtentX: 0.4,
+          halfExtentY: 0.5,
+          halfExtentZ: 0.6,
+          tileUMin: 0.0,
+          tileUMax: 0.5,
+          gain: 1.2,
+        },
+        {
+          centerX: -0.1,
+          centerY: -0.2,
+          centerZ: -0.3,
+          halfExtentX: 0.3,
+          halfExtentY: 0.3,
+          halfExtentZ: 0.3,
+          tileUMin: 0.5,
+          tileUMax: 1.0,
+          gain: 1.5,
+        },
+      ],
+    };
+    writePhenomenonUniform(buf, desc, defaultPhenomenonCamera(desc), 16 / 9, 12.5, 1, undefined, undefined, undefined, heroMeta);
+    expect(buf[76]).toBeCloseTo(0.1, 5);
+    expect(buf[79]).toBeCloseTo(1.2, 5);
+    expect(buf[80]).toBeCloseTo(0.4, 5);
+    expect(buf[83]).toBeCloseTo(0.0, 5);
+    expect(buf[84]).toBeCloseTo(-0.1, 5);
+    expect(buf[87]).toBeCloseTo(1.5, 5);
+    expect(buf[91]).toBeCloseTo(0.5, 5);
+    expect(buf[92]).toBeCloseTo(0.5, 5); // tileUMax0
+    expect(buf[93]).toBeCloseTo(1.0, 5); // tileUMax1
+    expect(buf[94]).toBe(2); // heroCount
+    expect(buf[95]).toBeCloseTo(0.5 / 128, 5); // halfTexel
+    expect(buf[96]).toBeCloseTo(0.1, 5);
+    expect(buf[97]).toBeCloseTo(0.9, 5);
+    expect(buf[98]).toBeCloseTo(0.4, 5);
+    expect(buf[99]).toBeCloseTo(1.0, 5);
+    expect(buf[96]).toBeCloseTo(0.1, 5);
+    expect(buf[97]).toBeCloseTo(0.9, 5);
+    expect(buf[98]).toBeCloseTo(0.4, 5);
+    expect(buf[99]).toBeCloseTo(1.0, 5);
 
     // Explicit baked volume bounding extents & emission gain pack into slots 72..75.
     writePhenomenonUniform(buf, desc, defaultPhenomenonCamera(desc), 16 / 9, 12.5, 1, undefined, undefined, [1.38, 1.38, 0.78, 2.45]);
