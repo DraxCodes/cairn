@@ -1079,10 +1079,23 @@ function packCvolFile(header, volumeData, tintData, heroData = null) {
   return out;
 }
 
+function evalRidgeY(px, pz, blk, f0, worl, ridg) {
+  return (
+    blk.ridgeBaseY +
+    blk.ridgeSlopeX * px +
+    0.08 * Math.sin(px * 2.1 + 0.4) +
+    0.038 * Math.sin(px * 5.3 - 0.7) +
+    0.045 * Math.cos(pz * 2.4 - 0.3) +
+    (f0 - 0.5) * 0.11 +
+    (worl - 0.5) * 0.075 +
+    (ridg - 0.5) * 0.04
+  );
+}
+
 /**
  * Evaluate composable manifest-driven 3D macro primitives at world-normalized `p_l` = (px, py, pz).
  */
-function evaluateMacroBlocks(px, py, pz, blocks, aspect, heroes) {
+function evaluateMacroBlocks(px, py, pz, blocks, aspect) {
   const f0 = sampleFbmLUT(px * 0.48 + 0.13, py * 0.48 - 0.21, pz * 0.48 + 0.37);
   const f1 = sampleFbmLUT(px * 1.15 - 0.31, py * 1.15 + 0.19, pz * 1.15 - 0.27);
   const worl = sampleWorleyLUT(px * 0.72 + (f0 - 0.5) * 0.18, py * 0.72, pz * 0.72);
@@ -1159,15 +1172,7 @@ function evaluateMacroBlocks(px, py, pz, blocks, aspect, heroes) {
         (gVal + dVal * 0.6) * 0.9,
       );
     } else if (blk.type === 'ionization-wall') {
-      const ridgeY =
-        blk.ridgeBaseY +
-        blk.ridgeSlopeX * px +
-        0.08 * Math.sin(px * 2.1 + 0.4) +
-        0.038 * Math.sin(px * 5.3 - 0.7) +
-        0.045 * Math.cos(pz * 2.4 - 0.3) +
-        (f0 - 0.5) * 0.11 +
-        (worl - 0.5) * 0.075 +
-        (ridg - 0.5) * 0.04;
+      const ridgeY = evalRidgeY(px, pz, blk, f0, worl, ridg);
       const dy = py - ridgeY;
       const above = smoothstep(-0.04, 0.09, dy) * smoothstep(blk.wallHeight, 0.18, dy);
       const crestBand = Math.exp(-Math.pow((dy - 0.04) / 0.055, 2));
@@ -1192,15 +1197,7 @@ function evaluateMacroBlocks(px, py, pz, blocks, aspect, heroes) {
         gWall * 1.45,
       );
     } else if (blk.type === 'molecular-ridge') {
-      const ridgeY =
-        blk.ridgeBaseY +
-        blk.ridgeSlopeX * px +
-        0.08 * Math.sin(px * 2.1 + 0.4) +
-        0.038 * Math.sin(px * 5.3 - 0.7) +
-        0.045 * Math.cos(pz * 2.4 - 0.3) +
-        (f0 - 0.5) * 0.11 +
-        (worl - 0.5) * 0.075 +
-        (ridg - 0.5) * 0.04;
+      const ridgeY = evalRidgeY(px, pz, blk, f0, worl, ridg);
       const below = smoothstep(ridgeY + 0.05, ridgeY - 0.16, py);
       const zBack = blk.zBack ?? -0.62;
       const zFront = blk.zFront ?? 0.34;
@@ -1231,7 +1228,13 @@ function evaluateMacroBlocks(px, py, pz, blocks, aspect, heroes) {
       // Sweeping translucent brown/ochre foreground dust veils in the lower flanks only (clear of Barnard 33 & Flame).
       const veilZ = Math.exp(-Math.pow((pz - 0.02 + (f0 - 0.5) * 0.08) / 0.14, 2)) * smoothstep(0.10, -0.02, pz);
       const veilY = smoothstep(-0.20, -0.45, py) * smoothstep(-1.35, -0.50, py);
-      const veilClear = smoothstep(0.22, 0.42, Math.hypot(px, py)) * smoothstep(0.36, 0.54, Math.hypot(px + 0.74, py + 0.08));
+      let veilClear = 1;
+      if (Array.isArray(blk.veilClearZones)) {
+        for (let zi = 0; zi < blk.veilClearZones.length; zi += 1) {
+          const [cx, cy, rInner, rOuter] = blk.veilClearZones[zi];
+          veilClear *= smoothstep(rInner, rOuter, Math.hypot(px - cx, py - cy));
+        }
+      }
       const veilTex = Math.pow(smoothstep(0.32, 0.84, ridg * 0.52 + worl * 0.48), 1.35);
       const fgVeil = veilZ * veilY * veilClear * veilTex * (blk.foregroundVeilGain ?? 0.12);
       const dTotal = Math.max(ridgeDust, fgVeil);
@@ -1472,7 +1475,7 @@ function buildMacroSceneVolumes(entry) {
       for (let vx = 0; vx < volW; vx += 1) {
         const nx = ((vx + 0.5) / volW) * 2 - 1;
         const px = nx * aspect[0];
-        const s = evaluateMacroBlocks(px, py, pz, blocks, aspect, heroes);
+        const s = evaluateMacroBlocks(px, py, pz, blocks, aspect);
         const idx = (vz * volH + vy) * volW + vx;
         dust3d[idx] = s.dust;
         gas3d[idx] = s.gas;
@@ -1500,7 +1503,7 @@ function buildMacroSceneVolumes(entry) {
         const nx = ((tx + 0.5) / tintW) * 2 - 1;
         const px = nx * aspect[0];
         const vx = clamp(Math.floor(((tx + 0.5) / tintW) * volW), 0, volW - 1);
-        const s = evaluateMacroBlocks(px, py, pz, blocks, aspect, null);
+        const s = evaluateMacroBlocks(px, py, pz, blocks, aspect);
         const tIdx = (tz * tintH + ty) * tintW + tx;
         const vIdx = (vz * volH + vy) * volW + vx;
         tintRgba[tIdx * 4] = Math.round(Math.pow(clamp(s.tintR, 0, 1), invGamma) * 255);

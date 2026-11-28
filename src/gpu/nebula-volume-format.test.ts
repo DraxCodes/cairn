@@ -260,6 +260,73 @@ describe('nebula-volume-format (.cvol v2 and v3)', () => {
     expect(w0_max).toBeCloseTo(127.5 / 128, 5);
   });
 
+  it('enforces Hero AABB containment inside macro bounds and disjoint atlas tile slices for dual-hero volumes', async () => {
+    const hdr: NebulaVolumeHeader = {
+      version: CVOL_VERSION_V3,
+      volW: 4,
+      volH: 4,
+      volD: 4,
+      tintW: 0,
+      tintH: 0,
+      tintD: 0,
+      flags: CVOL_FLAG_HERO_ATLAS,
+      aspectX: 1.65,
+      aspectY: 1.42,
+      aspectZ: 1.18,
+      emissionGain: 1.85,
+      heroW: 8,
+      heroH: 4,
+      heroD: 4,
+      heroes: [
+        {
+          centerX: 0.0,
+          centerY: -0.02,
+          centerZ: -0.05,
+          halfExtentX: 0.16,
+          halfExtentY: 0.17,
+          halfExtentZ: 0.14,
+          tileUMin: 0.0,
+          tileUMax: 0.5,
+          gain: 1.5,
+        },
+        {
+          centerX: -0.74,
+          centerY: -0.08,
+          centerZ: 0.02,
+          halfExtentX: 0.44,
+          halfExtentY: 0.46,
+          halfExtentZ: 0.36,
+          tileUMin: 0.5,
+          tileUMax: 1.0,
+          gain: 1.48,
+        },
+      ],
+    };
+    const packed = encodeCvolUncompressed(
+      hdr,
+      new Uint8Array(4 * 4 * 4 * 4),
+      null,
+      new Uint8Array(8 * 4 * 4 * 4),
+    );
+    const decoded = await decodeCvol(toArrayBuffer(packed));
+    const heroes = decoded.header.heroes ?? [];
+    expect(heroes.length).toBe(2);
+
+    const aspects = [decoded.header.aspectX, decoded.header.aspectY, decoded.header.aspectZ] as const;
+    for (let i = 0; i < heroes.length; i += 1) {
+      const h = heroes[i]!;
+      expect(Math.abs(h.centerX) + h.halfExtentX).toBeLessThanOrEqual(aspects[0]);
+      expect(Math.abs(h.centerY) + h.halfExtentY).toBeLessThanOrEqual(aspects[1]);
+      expect(Math.abs(h.centerZ) + h.halfExtentZ).toBeLessThanOrEqual(aspects[2]);
+      expect(h.tileUMin).toBeLessThan(h.tileUMax);
+      const [uLo] = clampHeroTileUvw(0, 0.5, 0.5, h.tileUMin, h.tileUMax, 128);
+      const [uHi] = clampHeroTileUvw(1, 0.5, 0.5, h.tileUMin, h.tileUMax, 128);
+      expect(uLo).toBeGreaterThan(h.tileUMin);
+      expect(uHi).toBeLessThan(h.tileUMax);
+    }
+    expect(heroes[0]!.tileUMax).toBeLessThanOrEqual(heroes[1]!.tileUMin);
+  });
+
   it('rejects invalid magic, version, or tint dimensions', () => {
     const bad = new Uint8Array(CVOL_HEADER_BYTES);
     expect(() => parseCvolHeader(bad.buffer)).toThrow(/Invalid \.cvol magic/);

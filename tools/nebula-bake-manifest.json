@@ -51,6 +51,10 @@
           "zBack": -0.68,
           "dustGain": 0.98,
           "foregroundVeilGain": 0.12,
+          "veilClearZones": [
+            [0, 0, 0.22, 0.42],
+            [-0.74, -0.08, 0.36, 0.54]
+          ],
           "tintRidge": [0.36, 0.16, 0.12],
           "tintVeil": [0.64, 0.32, 0.18],
           "peaks": []

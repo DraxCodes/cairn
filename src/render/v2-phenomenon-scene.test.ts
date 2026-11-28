@@ -1,14 +1,16 @@
 import { describe, expect, it } from 'vitest';
-import type { Address } from '../frame/address';
+import { parseAddressOrThrow, type Address } from '../frame/address';
 import {
   ACTIVE_WORLD_CACHE,
   type WorldEntity,
 } from '../universe/persistence';
+import { DEFAULT_CATALOG_REGISTRY, type CatalogNodeEntry } from '../universe/catalog';
 import {
   V2_HOME_GALAXY_ADDRESS,
   V2_SOL_ADDRESS,
   classifyIntergalactic,
   classifyNode,
+  galaxyRecipe,
   generateNebulaInterior,
   nebulaRecipe,
   supernovaRecipe,
@@ -19,6 +21,7 @@ import {
   type NodeKind,
 } from '../universe/v2';
 import {
+  NEBULA_MORPHOLOGY_CODE,
   NEBULA_SUBKIND_BOK_GLOBULE,
   NEBULA_SUBKIND_HERBIG_HARO,
   NEBULA_SUBKIND_LANDMARK_ANCHOR,
@@ -437,10 +440,6 @@ describe('v2-phenomenon-scene', () => {
     expect(buf[97]).toBeCloseTo(0.9, 5);
     expect(buf[98]).toBeCloseTo(0.4, 5);
     expect(buf[99]).toBeCloseTo(1.0, 5);
-    expect(buf[96]).toBeCloseTo(0.1, 5);
-    expect(buf[97]).toBeCloseTo(0.9, 5);
-    expect(buf[98]).toBeCloseTo(0.4, 5);
-    expect(buf[99]).toBeCloseTo(1.0, 5);
 
     // Explicit baked volume bounding extents & emission gain pack into slots 72..75.
     writePhenomenonUniform(buf, desc, defaultPhenomenonCamera(desc), 16 / 9, 12.5, 1, undefined, undefined, [1.38, 1.38, 0.78, 2.45]);
@@ -485,5 +484,73 @@ describe('v2-phenomenon-scene', () => {
     expect(foundGlobule).toBe(true);
     expect(foundHh).toBe(true);
     expect(foundLandmark).toBe(true);
+  });
+
+  it('aligns b33-horsehead camera framing, catalog POIs, and primary ionizing light pocket', () => {
+    const horseheadEntry: CatalogNodeEntry = {
+      id: 'b33-horsehead',
+      nodeIndex: 100005,
+      kind: 'nebula',
+      name: 'Horsehead Nebula (B33 / IC 434)',
+      subtitle: 'IC 434 ionization wall & dark headland · Orion',
+      coord: { galactic: { lDeg: 206.95, bDeg: -16.79, distanceLy: 1375 } },
+      radiusLy: 72,
+      renderAsset: { kind: 'nebula-volume', uri: '/assets/packs/cairn-real-world/nebulae/b33-horsehead.cvol' },
+      nebulaRecipe: {
+        morphology: 'horsehead',
+        cavityRadius: 0.16,
+        gasDensity: 1.38,
+        dustDensity: 1.55,
+        noiseScale: 2.35,
+        warpStrength: 0.88,
+        innerColor: [0.98, 0.36, 0.48],
+        midColor: [0.88, 0.16, 0.32],
+        outerColor: [0.36, 0.08, 0.16],
+      },
+      pois: [
+        { name: 'Barnard 33 · Horsehead Crest', subtitle: 'monumental dark dust headland · 4.5 ly', kind: 'landmark', localOffset: { x: 0, y: 0, z: 0 }, radiusLy: 4.5, color: [0.96, 0.36, 0.44] },
+        { name: 'NGC 2023 · Blue Reflection Nebula', subtitle: 'HD 37903 reflection cavern', kind: 'ob-star', localOffset: { x: -0.26, y: -0.24, z: 0.06 }, radiusAu: 0.45, tempK: 22000, color: [0.46, 0.78, 1.0], brightness: 0.98, size: 1.48, lightRadius: 0.42, lightIntensity: 1.4 },
+        { name: 'Sigma Orionis · Ionizing System', subtitle: 'O9.5V multiple star · IC 434 front', kind: 'stellar-nursery-core', localOffset: { x: 0.16, y: 0.64, z: 0.16 }, radiusAu: 0.65, tempK: 34000, color: [0.82, 0.9, 1.0], brightness: 1.0, size: 1.55, lightRadius: 0.78, lightIntensity: 1.45 },
+        { name: 'NGC 2024 · Flame Nebula', subtitle: 'fiery emission cavity & dark branching dust tree', kind: 'landmark', localOffset: { x: -0.74, y: -0.08, z: 0.02 }, radiusLy: 20.0, color: [1.0, 0.62, 0.34], lightRadius: 0.46, lightIntensity: 1.3 },
+        { name: 'Alnitak (Zeta Orionis)', subtitle: 'O9.5Ib ionizing supergiant · Orion Belt', kind: 'ob-star', localOffset: { x: -0.52, y: 0.24, z: 0.14 }, radiusAu: 0.72, tempK: 29500, color: [0.7, 0.88, 1.0], brightness: 1.0, size: 1.6, lightRadius: 0.62, lightIntensity: 1.75 },
+      ],
+    };
+    const galRecipe = galaxyRecipe('ugb-0', V2_HOME_GALAXY_ADDRESS);
+    DEFAULT_CATALOG_REGISTRY.clear();
+    DEFAULT_CATALOG_REGISTRY.registerGalaxyNodes(V2_HOME_GALAXY_ADDRESS, [horseheadEntry], {
+      radiusM: galRecipe.radiusM,
+      orientation: galRecipe.orientation,
+    });
+    try {
+      const addr = parseAddressOrThrow('v2/0.0.0.0.2.100005');
+      const desc = resolveV2Phenomenon('ugb-0', addr)!;
+      expect(desc).not.toBeNull();
+      expect(desc.subkindCode).toBe(NEBULA_MORPHOLOGY_CODE.horsehead);
+      expect(desc.radiusM).toBeCloseTo(72 * LY_M, 2);
+
+      const cam = defaultPhenomenonCamera(desc);
+      const camDistM = Math.hypot(cam.x - cam.target.x, cam.y - cam.target.y, cam.z - cam.target.z);
+      expect(camDistM / LY_M).toBeCloseTo(180, 3);
+
+      const interior = generateNebulaInterior('ugb-0', addr);
+      expect(interior.pois.length).toBeGreaterThanOrEqual(5);
+      const b33 = interior.pois[0]!;
+      const flame = interior.pois[3]!;
+      const alnitak = interior.pois[4]!;
+      expect(b33.name).toContain('Barnard 33');
+      expect(b33.kind).toBe('landmark');
+      expect(Math.hypot(b33.offsetM.x, b33.offsetM.y, b33.offsetM.z)).toBeCloseTo(0, 3);
+      expect(b33.radiusM / LY_M).toBeCloseTo(4.5, 4);
+
+      expect(flame.name).toContain('Flame Nebula');
+      expect(flame.kind).toBe('landmark');
+      expect(flame.radiusM / LY_M).toBeCloseTo(20.0, 4);
+
+      expect(alnitak.name).toContain('Alnitak');
+      expect(alnitak.kind).toBe('ob-star');
+      expect(desc.lights?.[0]?.intensity).toBeCloseTo(1.75, 4);
+    } finally {
+      DEFAULT_CATALOG_REGISTRY.clear();
+    }
   });
 });

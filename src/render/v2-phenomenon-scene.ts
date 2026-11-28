@@ -81,7 +81,7 @@ export function isTransparentLandmarkAnchor(
   return desc.kind === 'nebula' && desc.subkindCode === NEBULA_SUBKIND_LANDMARK_ANCHOR;
 }
 
-const NEBULA_MORPHOLOGY_CODE: Record<NebulaMorphology, number> = {
+export const NEBULA_MORPHOLOGY_CODE: Record<NebulaMorphology, number> = {
   diffuse: 0,
   pillars: 1,
   planetary: 2,

@@ -89,6 +89,7 @@ import {
   type V2SkySelection,
 } from '../render/v2-field-scene';
 import {
+  NEBULA_MORPHOLOGY_CODE,
   PHENOMENON_BYTES,
   PHENOMENON_FLOATS,
   isPhenomenonInFrustum,
@@ -1679,8 +1680,8 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     const wx = best.pos.x / len;
     const wy = best.pos.y / len;
     const wz = best.pos.z / len;
-    const heroYaw = desc.subkindCode === 7 ? 0.14 : 0.42;
-    const heroPitch = desc.subkindCode === 7 ? -0.08 : -0.26;
+    const heroYaw = desc.subkindCode === NEBULA_MORPHOLOGY_CODE.horsehead ? 0.14 : 0.42;
+    const heroPitch = desc.subkindCode === NEBULA_MORPHOLOGY_CODE.horsehead ? -0.08 : -0.26;
     const fzX = Math.sin(heroYaw) * Math.cos(heroPitch);
     const fzY = -Math.sin(heroPitch);
     const fzZ = Math.cos(heroYaw) * Math.cos(heroPitch);
