@@ -9,6 +9,7 @@ import {
   V2_SOL_ADDRESS,
   classifyIntergalactic,
   classifyNode,
+  generateNebulaInterior,
   nebulaRecipe,
   supernovaRecipe,
   v2NodeAddress,
@@ -18,6 +19,9 @@ import {
   type NodeKind,
 } from '../universe/v2';
 import {
+  NEBULA_SUBKIND_BOK_GLOBULE,
+  NEBULA_SUBKIND_HERBIG_HARO,
+  NEBULA_SUBKIND_LANDMARK_ANCHOR,
   PHENOMENON_FLOATS,
   approachDescriptorForStarSystem,
   applyPhenomenonAreaBudget,
@@ -362,5 +366,55 @@ describe('v2-phenomenon-scene', () => {
     ];
     const kept = deduplicateStaticNebulae(items, 260 * LY_M).map((x) => x.id);
     expect(kept).toEqual(['curated-rosette', 'openngc-far']);
+  });
+
+  it('packs 72-float light pocket uniforms and resolves dedicated POI subkinds 12, 13, and 14', () => {
+    const nebAddr = findNodeOfKind('nebula');
+    const desc = resolveV2Phenomenon('ugb-0', nebAddr)!;
+    const buf = new Float32Array(PHENOMENON_FLOATS);
+    expect(PHENOMENON_FLOATS).toBe(72);
+    writePhenomenonUniform(buf, desc, defaultPhenomenonCamera(desc), 16 / 9, 12.5);
+    for (let i = 0; i < PHENOMENON_FLOATS; i += 1) {
+      expect(Number.isFinite(buf[i]!)).toBe(true);
+    }
+    expect(desc.lights?.length ?? 0).toBeGreaterThanOrEqual(1);
+    expect(buf[55]).toBeGreaterThan(0);
+
+    // Non-light phenomenon zeroes out unused pocket slots.
+    const bhAddr = findNodeOfKind('black-hole');
+    const bhDesc = resolveV2Phenomenon('ugb-0', bhAddr)!;
+    writePhenomenonUniform(buf, bhDesc, defaultPhenomenonCamera(bhDesc), 16 / 9, 12.5);
+    expect(buf[55]).toBe(0);
+
+    // Find a star-forming nebula with bok-globule / herbig-haro / pillars landmarks.
+    let foundGlobule = false;
+    let foundHh = false;
+    let foundLandmark = false;
+    for (let i = 1; i < 4000 && !(foundGlobule && foundHh && foundLandmark); i += 1) {
+      const addr = v2NodeAddress(V2_HOME_GALAXY_ADDRESS, 0, i);
+      if (classifyNode('ugb-0', addr) !== 'nebula') continue;
+      const interior = generateNebulaInterior('ugb-0', addr);
+      for (const poi of interior.pois) {
+        if (poi.kind === 'bok-globule' && !foundGlobule) {
+          const pd = resolveV2Phenomenon('ugb-0', poi.address)!;
+          expect(pd.subkindCode).toBe(NEBULA_SUBKIND_BOK_GLOBULE);
+          foundGlobule = true;
+        } else if (poi.kind === 'herbig-haro' && !foundHh) {
+          const pd = resolveV2Phenomenon('ugb-0', poi.address)!;
+          expect(pd.subkindCode).toBe(NEBULA_SUBKIND_HERBIG_HARO);
+          foundHh = true;
+        } else if (poi.kind === 'landmark' && !foundLandmark) {
+          const pd = resolveV2Phenomenon('ugb-0', poi.address)!;
+          expect(pd.subkindCode).toBe(NEBULA_SUBKIND_LANDMARK_ANCHOR);
+          const cam = defaultPhenomenonCamera(pd);
+          expect(cam.yaw).toBeCloseTo(pd.parentMorphologyCode === 7 ? 0.14 : 0.36, 4);
+          expect(cam.pitch).toBeCloseTo(pd.parentMorphologyCode === 7 ? -0.06 : -0.18, 4);
+          foundLandmark = true;
+        }
+      }
+    }
+    expect(foundGlobule).toBe(true);
+    expect(foundHh).toBe(true);
+    expect(foundLandmark).toBe(true);
   });
 });

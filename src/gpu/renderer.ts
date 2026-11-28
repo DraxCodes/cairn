@@ -90,6 +90,7 @@ import {
   PHENOMENON_BYTES,
   PHENOMENON_FLOATS,
   isPhenomenonInFrustum,
+  isTransparentLandmarkAnchor,
   phenomenonMaxVisibleDistM,
   phenomenonScreenAreaFrac,
   selectBudgetedPhenomena,
@@ -1670,7 +1671,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
       drawList.push(slot);
     };
 
-    if (phenom) {
+    if (phenom && !isTransparentLandmarkAnchor(phenom)) {
       writePhenomenonUniform(
         phenomenonParams,
         phenom,
@@ -1776,7 +1777,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
         const isBgGas =
           !target.alwaysVisible &&
           (target.desc.kind === 'nebula' || target.desc.kind === 'supernova');
-        const focusCap = isImmersedNebula ? Math.max(bgGasExposureCap, 0.88) : isBgGas ? bgGasExposureCap : 1;
+        const focusCap = isImmersedNebula ? Math.max(bgGasExposureCap, 0.95) : isBgGas ? bgGasExposureCap : 1;
         const areaFrac = phenomenonScreenAreaFrac(dist, boundR, tanHalfFovY, aspect);
         visible.push({
           target,
@@ -1802,7 +1803,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
       const selected = selectBudgetedPhenomena(visible, effectiveSlots, 0.65, nearbyAreaBudget);
       for (let i = 0; i < selected.length; i += 1) {
         const entry = selected[i]!;
-        if (entry.opacity <= 0.001) continue;
+        if (entry.opacity <= 0.001 || isTransparentLandmarkAnchor(entry.target.desc)) continue;
         const slot = nearbyPhenomSlots[i]!;
         writePhenomenonUniform(
           slot.params,

@@ -873,7 +873,15 @@ function compassEntries(
           });
         }
         const interior = generateNebulaInterior(state.seed, activeNebula);
-        const poiEntries: CompassEntry[] = [];
+        const poiEntries: Array<CompassEntry & { readonly priority: number; readonly index: number; readonly curated: boolean }> = [];
+        const kindPriority = (p: (typeof interior.pois)[number]): number => {
+          if (p.curated) {
+            return p.kind === 'landmark' || p.kind === 'stellar-nursery-core' ? 0 : 1;
+          }
+          if (p.kind === 'landmark' || p.kind === 'stellar-nursery-core') return 2;
+          if (p.kind === 'herbig-haro' || p.kind === 'bok-globule' || p.kind === 'ob-star') return 3;
+          return 4;
+        };
         for (const poi of interior.pois) {
           if (sameAddress(poi.address, address)) continue;
           const offset = {
@@ -887,10 +895,19 @@ function compassEntries(
             distanceM: Math.hypot(offset.x, offset.y, offset.z),
             offset,
             note: poi.kind,
+            priority: kindPriority(poi),
+            index: poi.index,
+            curated: Boolean(poi.curated),
           });
         }
-        poiEntries.sort((a, b) => a.distanceM - b.distanceM);
-        entries.push(...poiEntries.slice(0, 5));
+        poiEntries.sort((a, b) =>
+          a.priority !== b.priority
+            ? a.priority - b.priority
+            : a.curated && b.curated
+              ? a.index - b.index
+              : a.distanceM - b.distanceM,
+        );
+        entries.push(...poiEntries.slice(0, 6));
       }
     }
 

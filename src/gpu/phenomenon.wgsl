@@ -17,6 +17,12 @@ struct PhenomenonParams {
   color_a: vec4f,
   color_b: vec4f,
   color_c: vec4f,
+  light0_pos_rad: vec4f,
+  light0_col_int: vec4f,
+  light1_pos_rad: vec4f,
+  light1_col_int: vec4f,
+  light2_pos_rad: vec4f,
+  light2_col_int: vec4f,
 };
 
 @group(0) @binding(0) var<uniform> phenom: PhenomenonParams;
@@ -132,6 +138,15 @@ struct NebulaSample {
   refl: f32,
 };
 
+fn schlick_hg(cos_theta: f32) -> f32 {
+  let d = max(1.16 - 0.56 * cos_theta, 0.35);
+  return clamp(0.62 / (d * d), 0.45, 2.05);
+}
+
+fn eagle_cap_factor(pil: f32, py: f32) -> f32 {
+  return smoothstep(0.08, 0.30, pil) * smoothstep(0.55, 0.88, py);
+}
+
 fn eval_nebula_sample(
   p: vec3f,
   r: f32,
@@ -154,8 +169,9 @@ fn eval_nebula_sample(
   let p_yaw = vec3f(p.x * cy - p.z * sy, p.y, p.x * sy + p.z * cy);
   let pitch_t = select((fract(salt * 0.41) - 0.5) * 0.42, 0.0, subkind == 1 || subkind == 7 || subkind == 8);
   let p_rot = rotate_tilt_x(p_yaw, pitch_t);
+  let aniso_x = select(0.74 + 0.22 * fract(salt * 0.29), 0.64, subkind == 7 || subkind == 8);
   let p_aniso = vec3f(
-    p_rot.x * (0.74 + 0.22 * fract(salt * 0.29)),
+    p_rot.x * aniso_x,
     p_rot.y * (1.16 + 0.36 * fract(salt * 0.53)),
     p_rot.z * (0.88 + 0.28 * fract(salt * 0.71)),
   );
@@ -197,33 +213,37 @@ fn eval_nebula_sample(
   var fil_out = fil0;
 
   if (subkind == 1) {
-    // Eagle-style Pillars of Creation: luminous teal/gold backdrop curtain + 3 solid dark sculpted dust spires in front
-    // (use domain-warped gaussian depth without a flat z-plane cut so oblique views never show a straight edge)
-    let warp_z = (warp_t.z - 0.5) * 0.24;
-    let curtain_z = exp(-pow((p_rot.z + 0.34 + warp_z) / 0.44, 2.0));
+    // Eagle-style Pillars of Creation: luminous teal/gold backdrop curtain behind the 3 dark dust spires
+    let z_eag = p_rot.z + (warp_t.z - 0.5) * 0.14;
+    let curtain_z = exp(-pow((z_eag + 0.42) / 0.36, 2.0)) * smoothstep(0.06, -0.16, z_eag);
     let amphitheater = smoothstep(1.92, 0.42, r_eroded) * smoothstep(-0.28, 0.65, p_rot.y) * smoothstep(0.28, 0.78, cloud0 * 0.52 + fil0 * 0.48) * curtain_z;
     let base_cloud = smoothstep(0.02, -0.58, p_rot.y) * smoothstep(1.62, 0.36, r_eroded) * smoothstep(0.36, 0.80, billow0);
     let tip_warp = vec2f(oct0.r - 0.5, oct1.a - 0.5) * 0.11 + (warp_t.xz - vec2f(0.5)) * 0.07;
 
     let py0 = clamp((p_rot.y + 0.46) / 0.98, 0.0, 1.0);
-    let d0 = length(p_rot.xz + tip_warp - vec2f(-0.32 + py0 * 0.10, 0.14));
-    let pil0 = smoothstep(0.18 - py0 * 0.075, 0.045, d0) * smoothstep(-0.54, -0.28, p_rot.y) * smoothstep(0.56, 0.28, p_rot.y);
+    let dp0 = p_rot.xz + tip_warp - vec2f(-0.32 + py0 * 0.10, 0.14);
+    let d0 = length(vec2f(dp0.x, dp0.y * 0.68));
+    let pil0 = smoothstep(0.165 - py0 * 0.068, 0.036, d0) * smoothstep(-0.54, -0.28, p_rot.y) * smoothstep(0.56, 0.28, p_rot.y);
 
     let py1 = clamp((p_rot.y + 0.46) / 0.84, 0.0, 1.0);
-    let d1 = length(p_rot.xz + tip_warp - vec2f(0.04 + py1 * 0.06, 0.06));
-    let pil1 = smoothstep(0.16 - py1 * 0.065, 0.04, d1) * smoothstep(-0.54, -0.28, p_rot.y) * smoothstep(0.42, 0.18, p_rot.y);
+    let dp1 = p_rot.xz + tip_warp - vec2f(0.04 + py1 * 0.06, 0.06);
+    let d1 = length(vec2f(dp1.x, dp1.y * 0.68));
+    let pil1 = smoothstep(0.145 - py1 * 0.058, 0.032, d1) * smoothstep(-0.54, -0.28, p_rot.y) * smoothstep(0.42, 0.18, p_rot.y);
 
     let py2 = clamp((p_rot.y + 0.46) / 0.70, 0.0, 1.0);
-    let d2 = length(p_rot.xz + tip_warp - vec2f(0.34 - py2 * 0.04, 0.16));
-    let pil2 = smoothstep(0.14 - py2 * 0.055, 0.035, d2) * smoothstep(-0.54, -0.28, p_rot.y) * smoothstep(0.28, 0.08, p_rot.y);
+    let dp2 = p_rot.xz + tip_warp - vec2f(0.34 - py2 * 0.04, 0.16);
+    let d2 = length(vec2f(dp2.x, dp2.y * 0.68));
+    let pil2 = smoothstep(0.130 - py2 * 0.050, 0.028, d2) * smoothstep(-0.54, -0.28, p_rot.y) * smoothstep(0.28, 0.08, p_rot.y);
 
     let pillars = max(pil0, max(pil1, pil2));
-    let sculpt = pillars * mix(0.75, 1.0, smoothstep(0.22, 0.76, billow0));
-    let pillar_rim = smoothstep(0.08, 0.34, sculpt) * (1.0 - smoothstep(0.40, 0.78, sculpt)) * (0.75 + 0.75 * fil0);
+    let sculpt = pillars * mix(0.84, 1.0, smoothstep(0.18, 0.72, billow0));
+    let skin_mask = 1.0 - smoothstep(0.42, 0.85, sculpt);
+    let cap_rim = (eagle_cap_factor(pil0, py0) + eagle_cap_factor(pil1, py1) + eagle_cap_factor(pil2, py2)) * skin_mask * (0.65 + 0.65 * fil0);
+    let pillar_rim = smoothstep(0.05, 0.36, sculpt) * skin_mask * (0.50 + 0.50 * fil0);
     let bg_curtain = amphitheater * (0.95 + 0.90 * fil0);
-    let front_clear = 1.0 - smoothstep(0.10, 0.42, sculpt);
-    emit = (bg_curtain * front_clear * 1.65 + pillar_rim * 1.45 + base_cloud * 0.28) * gas_density;
-    dust = (sculpt * 3.40 + base_cloud * 1.45) * dust_density;
+    let front_clear = 1.0 - smoothstep(0.06, 0.30, sculpt);
+    emit = (bg_curtain * front_clear * 1.65 + (pillar_rim + cap_rim * 0.70) * 1.35 + base_cloud * 0.28) * gas_density;
+    dust = (sculpt * 4.20 + base_cloud * 1.45) * dust_density;
     wall = max(wall, smoothstep(0.16, 0.66, sculpt));
   } else if (subkind == 2 || subkind == 10) {
     // Planetary / Cat's Eye: crisp hollow translucent ionized shell + bright rim knots + dark interior cavity
@@ -256,61 +276,63 @@ fn eval_nebula_sample(
     // Horsehead / IC 434 & Hand of God: luminous crimson H-alpha curtain behind (warped z < 0) +
     // foreground dark molecular continent & sub-scale sculpted Horsehead headland centered dead-on (0,0,0)
     // so wide (2.85 R) -> mid (1.2 R) -> close (0.45 R) -> deep (0.15 R) zooms straight onto the crest!
-    let outer = smoothstep(2.08, 0.36, r_eroded) * smoothstep(0.30, 0.80, cloud0 * 0.52 + fil0 * 0.48);
-    let wall_y = -0.18
-      + 0.09 * sin(p_rot.x * 1.65)
-      - 0.05 * p_rot.z * p_rot.z
+    let outer = smoothstep(2.12, 0.34, r_eroded) * smoothstep(0.28, 0.80, cloud0 * 0.52 + fil0 * 0.48);
+    let wall_y = -0.16
+      + 0.08 * sin(p_rot.x * 1.55)
+      - 0.04 * p_rot.z * p_rot.z
       + (warp_t.r - 0.5) * 0.16
-      + (oct0.g - 0.5) * 0.10;
+      + (oct0.g - 0.5) * 0.09;
 
-    // Glowing H-alpha wall stays organically behind foreground dust (`z_w < 0`) without a planar clip!
-    let z_w = p_rot.z + (warp_t.z - 0.5) * 0.24;
+    // Glowing H-alpha wall stays organically behind foreground dust (`z_w < 0`) so close-ups never mist over!
+    let z_w = p_rot.z + (warp_t.z - 0.5) * 0.14;
     let above_cliff = smoothstep(wall_y - 0.06, wall_y + 0.18, p_rot.y);
     let cliff_band = exp(-pow((p_rot.y - (wall_y + 0.24)) / 0.44, 2.0));
-    let ridge_line = exp(-pow((p_rot.y - (wall_y + 0.04)) / 0.08, 2.0));
+    let ridge_line = exp(-pow((p_rot.y - (wall_y + 0.04)) / 0.075, 2.0));
     let stream_str = pow(smoothstep(0.28, 0.88, fil0 * 0.62 + cloud0 * 0.38), 1.25);
-    let behind_wall = smoothstep(0.05, -0.18, z_w);
-    let curtain_z = exp(-pow((z_w + 0.40) / 0.42, 2.0)) * behind_wall;
+    let behind_wall = smoothstep(0.01, -0.18, z_w);
+    let curtain_z = exp(-pow((z_w + 0.44) / 0.38, 2.0)) * behind_wall;
     let upper_curtain = outer * above_cliff * (0.45 + 1.45 * cliff_band) * (0.48 + 0.85 * stream_str) * curtain_z;
-    let ridge_glow = outer * ridge_line * curtain_z * (0.85 + 0.85 * fil0);
+    let ridge_glow = outer * ridge_line * curtain_z * (0.85 + 0.90 * fil0);
 
     // Lower dark molecular continent shelf (`z ~ +0.02`)
-    let shelf_z = exp(-pow((p_rot.z - 0.02) / 0.34, 2.0));
+    let shelf_z = exp(-pow((p_rot.z - 0.01) / 0.24, 2.0)) * smoothstep(0.20, 0.04, p_rot.z);
     let below_cliff = smoothstep(wall_y + 0.04, wall_y - 0.18, p_rot.y);
     let shelf = outer * below_cliff * mix(0.68, 1.0, smoothstep(0.30, 0.78, billow0 * 0.60 + cloud0 * 0.40)) * shelf_z;
 
-    // Sub-scale protruding headland centered around `x=0.0, y=wall_y..wall_y+0.28, z=0.0` (crest at y ~ 0.0)
-    let p_head = p_rot - vec3f(0.0, wall_y + 0.02, 0.0);
+    // Sub-scale protruding B33 headland (~0.19 tall) centered near `(0.0, wall_y + 0.01, 0.0)`
+    // so wide IC 434 framing reveals colossal scale while zooming into Barnard 33 reveals backlit dust folds.
+    let p_head = p_rot - vec3f(0.0, wall_y + 0.01, 0.0);
     let p_gnarl = p_head
-      + (warp_t.rgb - vec3f(0.5)) * 0.045
-      + (oct1.rgb - vec3f(0.5)) * (0.022 * w_oct1);
-    let hy = clamp((p_gnarl.y + 0.05) / 0.28, 0.0, 1.0);
-    let neck_bend = vec2f(0.024 * sin(hy * 3.0) + 0.028 * hy, 0.008 * hy);
-    let neck_r = length(p_gnarl.xz - neck_bend);
-    let neck = smoothstep(0.11 - hy * 0.030, 0.032, neck_r)
-      * smoothstep(-0.07, 0.01, p_gnarl.y)
-      * smoothstep(0.25, 0.15, p_gnarl.y);
-    let crest = length((p_gnarl - vec3f(-0.032, 0.185, 0.002)) * vec3f(0.84, 1.32, 1.15));
-    let snout = smoothstep(0.102, 0.028, crest);
+      + (warp_t.rgb - vec3f(0.5)) * 0.028
+      + (oct1.rgb - vec3f(0.5)) * (0.014 * w_oct1);
+    let hy = clamp((p_gnarl.y + 0.04) / 0.20, 0.0, 1.0);
+    let neck_bend = vec2f(0.016 * sin(hy * 2.8) + 0.018 * hy, 0.005 * hy);
+    let neck_d = p_gnarl.xz - neck_bend;
+    let neck_r = length(vec2f(neck_d.x, neck_d.y * 0.60));
+    let neck = smoothstep(0.072 - hy * 0.018, 0.020, neck_r)
+      * smoothstep(-0.055, 0.01, p_gnarl.y)
+      * smoothstep(0.185, 0.115, p_gnarl.y);
+    let crest = length((p_gnarl - vec3f(-0.022, 0.132, 0.002)) * vec3f(0.82, 1.32, 0.68));
+    let snout = smoothstep(0.068, 0.018, crest);
 
-    // Subtle ridge undulations embedded right along the shelf line (no floating dots)
-    let bud_a = smoothstep(0.095, 0.025, length((p_rot - vec3f(-0.46, wall_y - 0.02, -0.02)) * vec3f(0.95, 1.35, 1.1)));
-    let bud_b = smoothstep(0.088, 0.025, length((p_rot - vec3f(0.48, wall_y - 0.03, -0.03)) * vec3f(1.0, 1.35, 1.1)));
+    // Secondary coastal undulations along the cliff ridge
+    let bud_a = smoothstep(0.068, 0.018, length((p_rot - vec3f(-0.46, wall_y - 0.02, -0.02)) * vec3f(0.95, 1.35, 0.72)));
+    let bud_b = smoothstep(0.065, 0.018, length((p_rot - vec3f(0.48, wall_y - 0.03, -0.03)) * vec3f(1.0, 1.35, 0.72)));
     let raw_head = max(max(neck, snout * 0.98), max(bud_a, bud_b) * 0.65);
-    let skin_noise = smoothstep(0.16, 0.72, billow0 * 0.58 + fil0 * 0.42);
-    let headland = raw_head * mix(skin_noise, 1.0, smoothstep(0.20, 0.52, raw_head));
-    let head_rim = smoothstep(0.08, 0.32, headland) * (1.0 - smoothstep(0.36, 0.78, headland)) * (0.85 + 0.90 * fil0);
+    let skin_noise = mix(0.64, 1.0, smoothstep(0.16, 0.70, billow0 * 0.58 + fil0 * 0.42));
+    let headland = raw_head * mix(skin_noise, 1.0, smoothstep(0.18, 0.42, raw_head));
+    let head_rim = smoothstep(0.05, 0.34, headland) * (1.0 - smoothstep(0.40, 0.82, headland)) * (0.72 + 0.72 * fil0);
 
-    // Wispy filamentary NGC-2023-style blue reflection pocket nestled in the dark shelf
-    let p_refl = p_rot - vec3f(-0.36, wall_y - 0.16, 0.06);
-    let refl_r = length(p_refl * vec3f(0.85, 1.25, 1.0));
+    // Wispy filamentary NGC-2023-style blue reflection pocket nestled in the dark shelf around (-0.36, -0.34, 0.06)
+    let p_refl = p_rot - vec3f(-0.36, wall_y - 0.18, 0.06);
+    let refl_r = length(p_refl * vec3f(0.90, 1.25, 1.0));
     let refl_wisp = pow(smoothstep(0.36, 0.84, fil0 * 0.60 + billow0 * 0.40), 1.45);
-    let refl_pocket = exp(-refl_r * refl_r * 16.0) * refl_wisp;
+    let refl_pocket = exp(-refl_r * refl_r * 18.0) * refl_wisp;
     refl = clamp(refl_pocket * 1.65, 0.0, 1.0);
 
-    let silhouette_mask = 1.0 - smoothstep(0.14, 0.48, headland);
-    emit = ((upper_curtain * 1.28 + ridge_glow * 1.05) * silhouette_mask + head_rim * 0.95 + refl_pocket * 1.35) * gas_density * 1.25;
-    dust = (headland * 3.40 + shelf * 2.35 + upper_curtain * 0.10 * oct0.r) * dust_density;
+    let silhouette_mask = 1.0 - smoothstep(0.12, 0.42, headland);
+    emit = ((upper_curtain * 1.28 + ridge_glow * 1.08) * silhouette_mask + head_rim * 1.08 + refl_pocket * 1.35) * gas_density * 1.25;
+    dust = (headland * 4.80 + shelf * 2.45 + upper_curtain * 0.10 * oct0.r) * dust_density;
     wall = max(wall, smoothstep(0.14, 0.64, max(headland, ridge_line * outer)));
   } else if (subkind == 9) {
     // Rosette: wind-blown wide inner hollow cavity encircled by ragged Worley gas petals & dark trunks
@@ -325,6 +347,29 @@ fn eval_nebula_sample(
     let drift_band = 0.40 + 0.60 * sin(p_rot.x * 3.6 + p_rot.y * 2.2 + oct0.r * 5.6);
     emit = outer * veil * drift_band * gas_density * 1.38;
     dust = outer * smoothstep(0.50, 0.86, oct1.r) * dust_density * 0.82;
+  } else if (subkind == 12) {
+    // Dedicated Bok globule: jagged sculpted dark molecular pillar-knot with sharp backlit ionization rim
+    let r_glob = length(p_aniso * vec3f(1.15, 0.78, 1.15))
+      + (warp_t.r - 0.5) * 0.62
+      + (oct0.b - 0.5) * 0.44
+      + (oct1.a - 0.5) * 0.24 * w_oct1;
+    let core = smoothstep(0.86, 0.26, r_glob) * smoothstep(0.24, 0.78, billow0 * 0.55 + fil0 * 0.45);
+    let skin = smoothstep(0.08, 0.34, core) * (1.0 - smoothstep(0.42, 0.84, core)) * (0.85 + 0.95 * fil0);
+    emit = skin * gas_density * 1.45;
+    dust = core * dust_density * 3.45;
+    wall = max(wall, core);
+  } else if (subkind == 13) {
+    // Dedicated Herbig-Haro outflow: dense dusty protostellar core + collimated shock jets & curved bow shocks
+    let j_len = abs(p_rot.y);
+    let j_rho = length(p_rot.xz + (warp_t.xz - vec2f(0.5)) * 0.09);
+    let jet_w = 0.044 + j_len * 0.095;
+    let jet = exp(-(j_rho * j_rho) / (jet_w * jet_w)) * smoothstep(0.05, 0.24, j_len) * smoothstep(1.38, 0.68, j_len);
+    let bow_d = abs(j_len - 0.92 - j_rho * j_rho * 1.45);
+    let bow = exp(-(bow_d * bow_d) / 0.008) * smoothstep(0.62, 0.10, j_rho);
+    let proto_core = smoothstep(0.42, 0.12, r_eroded);
+    let shock_str = 0.50 + 1.05 * pow(smoothstep(0.34, 0.88, fil0), 1.4);
+    emit = (jet * 1.25 + bow * 2.25) * shock_str * gas_density;
+    dust = (proto_core * 2.85 + jet * 0.18 * oct0.g) * dust_density;
   } else {
     // 0 = Diffuse (Orion M42, Carina, Lagoon, OpenNGC/Procedural): strongly asymmetric multi-lobe cliffs + carved bays
     let p_la = (p_aniso - vec3f(0.42, 0.24, -0.22)) * vec3f(0.76, 1.48, 0.98);
@@ -367,22 +412,22 @@ fn eval_nebula_sample(
       micro_fil = mix(micro_fil, fold3 * 0.55 + oct3.b * 0.45, 0.58 * w_oct3);
     }
     let erode_noise = clamp(micro_crag * 0.62 + micro_fil * 0.38, 0.0, 1.0);
-    let erode_k = 0.44 * max(w_oct2, w_oct3);
+    let erode_k = 0.50 * max(w_oct2, w_oct3);
     let emit_erode = clamp(
       (emit - erode_k * (1.0 - erode_noise) * gas_density * 0.95) / max(1.0 - erode_k * 0.65, 0.35),
       0.0,
       4.0,
     );
-    // Preserve solid dark cores for tall dust pillars & Horsehead headlands; erode only their outer skins
-    let core_protect = select(0.0, smoothstep(1.2, 3.0, dust), subkind == 1 || subkind == 7 || subkind == 8);
-    let dust_erode_k = erode_k * (1.0 - 0.72 * core_protect);
+    // Preserve solid dark cores for tall dust pillars, Horsehead headlands, and Bok globules
+    let core_protect = select(0.0, smoothstep(0.65, 2.20, dust), subkind == 1 || subkind == 7 || subkind == 8 || subkind == 12);
+    let dust_erode_k = erode_k * (1.0 - 0.85 * core_protect);
     let dust_erode = clamp(
       (dust - dust_erode_k * (1.0 - micro_crag) * dust_density * 1.15) / max(1.0 - dust_erode_k * 0.70, 0.30),
       0.0,
       6.0,
     );
     let edge_band = smoothstep(0.02, 0.32, emit_erode + dust_erode) * (1.0 - smoothstep(0.42, 1.05, dust_erode));
-    let ridge_tendril = pow(micro_fil, 2.2) * w_oct2 * 0.48 * edge_band * gas_density;
+    let ridge_tendril = pow(micro_fil, 2.2) * max(w_oct2, w_oct3) * 0.58 * edge_band * gas_density;
     emit = emit_erode + ridge_tendril;
     dust = dust_erode;
     fil_out = micro_fil;
@@ -392,8 +437,51 @@ fn eval_nebula_sample(
   return NebulaSample(emit * sphere_guard, dust * sphere_guard, fil_out, wall, refl);
 }
 
+fn eval_light_pocket_star(
+  b: f32,
+  col: vec3f,
+  intensity: f32,
+  cam_dist: f32,
+  star_vis: f32,
+) -> vec3f {
+  let core_r = clamp(0.0028 * max(cam_dist, 0.20), 0.0012, 0.0075);
+  let halo_r = clamp(core_r * 4.5, 0.006, 0.028);
+  let core = exp(-(b * b) / (core_r * core_r)) * 1.45;
+  let mie = exp(-(b * b) / (halo_r * halo_r)) * 0.16;
+  let core_col = mix(col, vec3f(1.0, 0.98, 0.96), 0.55);
+  return (core_col * core + col * mie) * intensity * star_vis;
+}
+
+fn eval_light_pocket_scatter(
+  p: vec3f,
+  rd: vec3f,
+  l_pos: vec3f,
+  l_rad: f32,
+  l_col: vec3f,
+  l_int: f32,
+  dust: f32,
+  emit: f32,
+  fil: f32,
+  powder: f32,
+) -> vec3f {
+  let lv = l_pos - p;
+  let d2 = dot(lv, lv);
+  let r2 = max(l_rad * l_rad * 0.36, 0.014);
+  let atten = l_int / ((1.0 + d2 / r2) * (1.0 + d2 * 0.45));
+  if (atten <= 0.025) {
+    return vec3f(0.0);
+  }
+  let inv_d = inverseSqrt(max(d2, 1e-6));
+  let cos_l = dot(rd, -lv) * inv_d;
+  let hg_l = schlick_hg(cos_l);
+  let rim_l = mix(0.65, 1.35, fil) * powder;
+  let scatter_w = (0.34 * emit + 0.78 * min(dust, 1.2)) * rim_l * hg_l;
+  return l_col * (atten * scatter_w);
+}
+
 fn render_nebula(ro: vec3f, rd: vec3f, frag_xy: vec2f, opacity: f32) -> vec4f {
-  if (opacity < 0.012) {
+  let subkind = i32(round(phenom.camera_up_subkind.w));
+  if (opacity < 0.012 || subkind == 14) {
     return vec4f(0.0);
   }
   let hit = intersect_sphere(ro, rd, 2.20);
@@ -404,16 +492,15 @@ fn render_nebula(ro: vec3f, rd: vec3f, frag_xy: vec2f, opacity: f32) -> vec4f {
   let t_end = hit.y;
   let cam_dist = length(ro);
   let exterior_t = smoothstep(0.12, 2.45, cam_dist);
-  let steps_near = i32(round(mix(40.0, 30.0, smoothstep(0.40, 3.80, cam_dist))));
+  let steps_near = i32(round(mix(32.0, 24.0, smoothstep(0.45, 3.80, cam_dist))));
   let steps = select(
-    select(steps_near, 24, cam_dist > 4.2),
-    16,
+    select(steps_near, 18, cam_dist > 4.2),
+    12,
     cam_dist > 8.5 || opacity < 0.28,
   );
-  let near_focus = smoothstep(3.4, 0.30, cam_dist) * 0.72;
-  let jitter = 0.28 + 0.44 * phenom_hash21(frag_xy);
+  let near_focus = smoothstep(3.4, 0.20, cam_dist) * 0.76;
+  let jitter = 0.38 + 0.24 * phenom_hash21(frag_xy);
 
-  let subkind = i32(round(phenom.camera_up_subkind.w));
   let time = phenom.params_a.x;
   let salt = phenom.params_a.y;
   let cavity = clamp(phenom.params_a.z, 0.05, 0.65);
@@ -427,11 +514,44 @@ fn render_nebula(ro: vec3f, rd: vec3f, frag_xy: vec2f, opacity: f32) -> vec4f {
   let col_b = calibrate_nebula_swatch(phenom.color_b.rgb);
   let col_c = calibrate_nebula_swatch(phenom.color_c.rgb);
 
+  let star_vis = smoothstep(5.5, 1.8, cam_dist) * smoothstep(0.18, 0.45, opacity);
+  let scatter_vis = smoothstep(5.5, 2.0, cam_dist) * smoothstep(0.18, 0.45, opacity);
+
+  var l_pos = array<vec3f, 3>(
+    phenom.light0_pos_rad.xyz,
+    phenom.light1_pos_rad.xyz,
+    phenom.light2_pos_rad.xyz,
+  );
+  var l_rad = array<f32, 3>(
+    max(phenom.light0_pos_rad.w, 0.05),
+    max(phenom.light1_pos_rad.w, 0.05),
+    max(phenom.light2_pos_rad.w, 0.05),
+  );
+  var l_col = array<vec3f, 3>(
+    calibrate_nebula_swatch(phenom.light0_col_int.rgb),
+    calibrate_nebula_swatch(phenom.light1_col_int.rgb),
+    calibrate_nebula_swatch(phenom.light2_col_int.rgb),
+  );
+  var l_int = array<f32, 3>(
+    phenom.light0_col_int.w,
+    phenom.light1_col_int.w,
+    phenom.light2_col_int.w,
+  );
+  var t_l = array<f32, 3>(0.0, 0.0, 0.0);
+  var b_l = array<f32, 3>(0.0, 0.0, 0.0);
+  var drawn = array<bool, 3>(true, true, true);
+  for (var k = 0; k < 3; k = k + 1) {
+    let tk = dot(l_pos[k] - ro, rd);
+    t_l[k] = tk;
+    b_l[k] = length((l_pos[k] - ro) - rd * max(tk, 0.0));
+    drawn[k] = l_int[k] <= 0.001 || star_vis <= 0.01;
+  }
+
   // Thin diffuse emission smoothly as camera enters deep inside (`< 1.2 R`) so foreground stars
   // and dark dust silhouettes read sharply against deep space rather than soupy pastel haze.
-  let interior_density = mix(0.38, 1.0, smoothstep(0.10, 1.35, cam_dist));
-  let interior_dust = mix(0.78, 1.0, smoothstep(0.08, 1.10, cam_dist));
-  let near_fade_edge = mix(0.035, 0.14, exterior_t);
+  let interior_density = mix(0.42, 1.0, smoothstep(0.10, 1.35, cam_dist));
+  let interior_dust = mix(0.86, 1.0, smoothstep(0.08, 1.10, cam_dist));
+  let near_fade_edge = mix(0.024, 0.14, exterior_t);
 
   var accum = vec3f(0.0);
   var transmit = 1.0;
@@ -446,7 +566,16 @@ fn render_nebula(ro: vec3f, rd: vec3f, frag_xy: vec2f, opacity: f32) -> vec4f {
     let dt = max(t1 - t0, 1e-5);
     let t = mix(t0, t1, jitter);
 
-    let near_fade = smoothstep(0.006, near_fade_edge, t);
+    for (var k = 0; k < 3; k = k + 1) {
+      if (!drawn[k] && t_l[k] > 0.006 && t_l[k] <= t1) {
+        if (b_l[k] < 0.06) {
+          accum = accum + transmit * eval_light_pocket_star(b_l[k], l_col[k], l_int[k], cam_dist, star_vis);
+        }
+        drawn[k] = true;
+      }
+    }
+
+    let near_fade = smoothstep(0.004, near_fade_edge, t);
     if (near_fade <= 0.002) {
       continue;
     }
@@ -458,7 +587,7 @@ fn render_nebula(ro: vec3f, rd: vec3f, frag_xy: vec2f, opacity: f32) -> vec4f {
       noise_scale, warp_strength, time, salt, radius_ly,
     );
 
-    if (s.emit > 0.004 || s.dust > 0.004) {
+    if (s.emit > 0.006 || s.dust > 0.006) {
       let struct_t = clamp(
         (r - cavity) / max(0.30, 1.65 - cavity) * 0.58 + (1.0 - s.fil) * 0.24 + s.wall * 0.22 - 0.12,
         0.0,
@@ -493,7 +622,7 @@ fn render_nebula(ro: vec3f, rd: vec3f, frag_xy: vec2f, opacity: f32) -> vec4f {
         normalize(vec3f(0.06, 0.88, -0.46)),
         subkind == 7 || subkind == 8,
       );
-      if (shadow_w > 0.02 && (s.emit > 0.008 || s.dust > 0.012)) {
+      if (shadow_w > 0.05 && (s.emit > 0.010 || s.dust > 0.015)) {
         let step1 = 0.045 * clamp(t, 0.18, 1.40);
         let lp1 = p + light_dir * step1;
         let sl_lut1 = sample_lut(lp1 * (noise_scale * 0.24), salt + 11.7);
@@ -510,16 +639,25 @@ fn render_nebula(ro: vec3f, rd: vec3f, frag_xy: vec2f, opacity: f32) -> vec4f {
         rim_boost = dir_rim * shadow_w;
       }
 
-      // Henyey-Greenstein forward/backlit scattering + Beer-Powder thin-edge luminescence
-      let cos_theta = dot(rd, -light_dir);
-      let hg = clamp(0.28 / pow(max(1.22 - 0.92 * cos_theta, 0.20), 1.5), 0.45, 2.05);
+      // Henyey-Greenstein forward/backlit scattering (Schlick fast path) + Beer-Powder thin-edge luminescence
+      let hg = schlick_hg(dot(rd, -light_dir));
       let powder = 1.0 - 0.62 * exp(-s.dust * 2.2);
+
+      var pocket_col = vec3f(0.0);
+      if (scatter_vis > 0.02 && (s.emit > 0.012 || s.dust > 0.020)) {
+        for (var k = 0; k < 3; k = k + 1) {
+          if (l_int[k] > 0.001) {
+            pocket_col = pocket_col + eval_light_pocket_scatter(p, rd, l_pos[k], l_rad[k], l_col[k], l_int[k], s.dust, s.emit, s.fil, powder);
+          }
+        }
+        pocket_col = pocket_col * scatter_vis;
+      }
 
       let dust_screen = exp(-s.dust * 1.45 * interior_dust);
       let rim_tint = mix(col_a, vec3f(0.95, 0.84, 0.72), 0.36);
       let ionized_rim = rim_tint * (rim_boost * (0.75 + 0.55 * powder) + pow(s.fil, 1.55) * 0.30) * shadow_t * hg;
-      let scatter_col = (base_col * (0.20 + 1.05 * shadow_t * mix(1.0, hg, 0.35)) + ionized_rim * 0.95) * dust_screen
-        + vec3f(0.45, 0.76, 1.0) * s.refl * 0.60;
+      let scatter_col = (base_col * (0.18 + 0.98 * shadow_t * mix(1.0, hg, 0.35)) + ionized_rim * 0.92 + pocket_col * 0.72) * dust_screen
+        + vec3f(0.45, 0.76, 1.0) * s.refl * 0.58;
 
       let sigma_e = s.emit * 1.10 * interior_density * near_fade;
       let sigma_d = s.dust * 2.85 * interior_dust * near_fade;
@@ -533,11 +671,16 @@ fn render_nebula(ro: vec3f, rd: vec3f, frag_xy: vec2f, opacity: f32) -> vec4f {
     }
   }
 
-  // Only planetary / Cat's Eye nebulae show a tiny central progenitor star at local range;
-  // omit isotropic radial core blobs on diffuse nebulae so galaxy views never show circular dots.
+  for (var k = 0; k < 3; k = k + 1) {
+    if (!drawn[k] && t_l[k] > 0.006 && t_l[k] <= t_end + 0.12 && b_l[k] < 0.06) {
+      accum = accum + transmit * eval_light_pocket_star(b_l[k], l_col[k], l_int[k], cam_dist, star_vis);
+    }
+  }
+
+  // Fallback planetary progenitor star when no light pocket was packed
   let is_planetary = subkind == 2 || subkind == 10;
   var core_glow = 0.0;
-  if (is_planetary && cam_dist < 5.5) {
+  if (is_planetary && l_int[0] <= 0.001 && cam_dist < 5.5) {
     let t_core = max(0.0, -dot(ro, rd));
     let core_dist = length(ro + rd * t_core);
     let core_fade = smoothstep(0.35, 1.8, cam_dist) * (1.0 - smoothstep(3.2, 5.5, cam_dist));

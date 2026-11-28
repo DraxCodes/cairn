@@ -70,6 +70,7 @@ export interface CatalogPoiEntry {
   readonly kind: NebulaPoiKind;
   readonly offsetLy?: Vec3;
   readonly offsetM?: Vec3;
+  readonly localOffset?: Vec3;
   readonly radiusAu?: number;
   readonly radiusLy?: number;
   readonly radiusM?: number;
@@ -77,6 +78,8 @@ export interface CatalogPoiEntry {
   readonly color?: Rgb;
   readonly brightness?: number;
   readonly size?: number;
+  readonly lightRadius?: number;
+  readonly lightIntensity?: number;
 }
 
 export interface CatalogIntergalacticEntry {

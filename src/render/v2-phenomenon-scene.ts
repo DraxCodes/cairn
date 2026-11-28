@@ -18,15 +18,19 @@ import {
   isV2Address,
   megastructureRecipe,
   nebulaRecipe,
+  nebulaSeedSalt,
   resolveNebulaPoi,
   roguePlanetRecipe,
   rogueStarRecipe,
+  selectNebulaLightPockets,
   supernovaRecipe,
   v2KindOf,
   v2NodeName,
+  v2NodeOf,
   v2ObjectName,
   type BlackHoleDiskStyle,
   type MegastructureKind,
+  type NebulaLightPocket,
   type NebulaMorphology,
   type Rgb,
 } from '../universe/v2';
@@ -41,8 +45,8 @@ export type PhenomenonKind =
   | 'megastructure'
   | 'rogue-planet';
 
-/** 48 floats (192 bytes): mat4 + 8 vec4f. */
-export const PHENOMENON_FLOATS = 48;
+/** 72 floats (288 bytes): mat4 + 14 vec4f. */
+export const PHENOMENON_FLOATS = 72;
 export const PHENOMENON_BYTES = PHENOMENON_FLOATS * 4;
 
 const NEAR_UNITS = 0.002;
@@ -55,6 +59,18 @@ const KIND_CODE: Record<PhenomenonKind, number> = {
   megastructure: 4,
   'rogue-planet': 5,
 };
+
+/** Dedicated subkind codes for sub-nebula interior POI scenes in `phenomenon.wgsl`. */
+export const NEBULA_SUBKIND_BOK_GLOBULE = 12;
+export const NEBULA_SUBKIND_HERBIG_HARO = 13;
+export const NEBULA_SUBKIND_LANDMARK_ANCHOR = 14;
+
+/** True when a phenomenon acts solely as a camera anchor inside its parent nebula volume. */
+export function isTransparentLandmarkAnchor(
+  desc: Pick<V2PhenomenonDescriptor, 'kind' | 'subkindCode'>,
+): boolean {
+  return desc.kind === 'nebula' && desc.subkindCode === NEBULA_SUBKIND_LANDMARK_ANCHOR;
+}
 
 const NEBULA_MORPHOLOGY_CODE: Record<NebulaMorphology, number> = {
   diffuse: 0,
@@ -102,6 +118,8 @@ export interface V2PhenomenonDescriptor {
   readonly colorB: Rgb;
   readonly colorC: Rgb;
   readonly seedSalt: number;
+  readonly lights?: readonly NebulaLightPocket[];
+  readonly parentMorphologyCode?: number;
 }
 
 function buildDescriptor(
@@ -110,7 +128,7 @@ function buildDescriptor(
   kind: PhenomenonKind,
   name: string,
 ): V2PhenomenonDescriptor {
-  const salt = (fnv1a32(`${seed}|${formatAddress(address)}|phenom`) % 10000) / 100;
+  const salt = nebulaSeedSalt(seed, address);
 
   if (kind === 'nebula') {
     const r = nebulaRecipe(seed, address);
@@ -130,6 +148,7 @@ function buildDescriptor(
       colorB: r.midColor,
       colorC: r.outerColor,
       seedSalt: salt,
+      lights: selectNebulaLightPockets(seed, address),
     };
   }
 
@@ -266,23 +285,65 @@ export function resolveV2Phenomenon(
     const poi = resolveNebulaPoi(seed, address);
     if (!poi) return null;
     const salt = (fnv1a32(`${seed}|${formatAddress(address)}|nebula-poi`) % 10000) / 100;
-    if (poi.kind === 'bok-globule' || poi.kind === 'herbig-haro' || poi.kind === 'landmark') {
+    const SUB_POI_SPEC: Partial<Record<
+      typeof poi.kind,
+      {
+        readonly subkindCode: number;
+        readonly param1: number;
+        readonly param2: number;
+        readonly param3: number;
+        readonly param4: number;
+        readonly param5: number;
+      }
+    >> = {
+      'bok-globule': {
+        subkindCode: NEBULA_SUBKIND_BOK_GLOBULE,
+        param1: 0.08,
+        param2: 1.45,
+        param3: 1.8,
+        param4: 2.6,
+        param5: 0.75,
+      },
+      'herbig-haro': {
+        subkindCode: NEBULA_SUBKIND_HERBIG_HARO,
+        param1: 0.25,
+        param2: 1.35,
+        param3: 0.55,
+        param4: 2.6,
+        param5: 0.85,
+      },
+      landmark: {
+        subkindCode: NEBULA_SUBKIND_LANDMARK_ANCHOR,
+        param1: 0.16,
+        param2: 1.0,
+        param3: 1.0,
+        param4: 2.2,
+        param5: 0.75,
+      },
+    };
+    const subSpec = SUB_POI_SPEC[poi.kind];
+    if (subSpec) {
+      const parentNode = v2NodeOf(address);
+      const parentMorphologyCode = parentNode
+        ? NEBULA_MORPHOLOGY_CODE[nebulaRecipe(seed, parentNode).morphology]
+        : undefined;
       return {
         kind: 'nebula',
         address,
         name: poi.name,
         subtitle: poi.subtitle,
         radiusM: poi.radiusM,
-        subkindCode: poi.kind === 'bok-globule' ? 7 : 6,
-        param1: poi.kind === 'bok-globule' ? 0.08 : 0.25,
-        param2: poi.kind === 'bok-globule' ? 1.45 : 1.15,
-        param3: poi.kind === 'bok-globule' ? 1.8 : 0.55,
-        param4: 2.6,
-        param5: 0.75,
+        subkindCode: subSpec.subkindCode,
+        param1: subSpec.param1,
+        param2: subSpec.param2,
+        param3: subSpec.param3,
+        param4: subSpec.param4,
+        param5: subSpec.param5,
         colorA: poi.color,
         colorB: poi.color,
         colorC: poi.color,
         seedSalt: salt,
+        ...(parentMorphologyCode !== undefined ? { parentMorphologyCode } : {}),
       };
     }
     return {
@@ -345,6 +406,18 @@ export function defaultPhenomenonCamera(desc: V2PhenomenonDescriptor): Camera {
     return orbitTo(0.4, -0.22, desc.radiusM * 4.4);
   }
   if (desc.kind === 'nebula') {
+    if (desc.subkindCode === NEBULA_SUBKIND_LANDMARK_ANCHOR) {
+      if (desc.parentMorphologyCode === NEBULA_MORPHOLOGY_CODE.horsehead) {
+        return orbitTo(0.14, -0.06, desc.radiusM * 2.55);
+      }
+      return orbitTo(0.36, -0.18, desc.radiusM * 2.55);
+    }
+    if (
+      desc.subkindCode === NEBULA_SUBKIND_BOK_GLOBULE ||
+      desc.subkindCode === NEBULA_SUBKIND_HERBIG_HARO
+    ) {
+      return orbitTo(0.38, -0.22, desc.radiusM * 2.75);
+    }
     if (
       desc.subkindCode === NEBULA_MORPHOLOGY_CODE.planetary ||
       desc.subkindCode === NEBULA_MORPHOLOGY_CODE['cats-eye'] ||
@@ -427,6 +500,31 @@ export function writePhenomenonUniform(
   out[45] = desc.colorC[1];
   out[46] = desc.colorC[2];
   out[47] = 1;
+
+  const lights = desc.lights;
+  for (let i = 0; i < 3; i += 1) {
+    const base = 48 + i * 8;
+    const light = lights?.[i];
+    if (light) {
+      out[base] = light.pos.x;
+      out[base + 1] = light.pos.y;
+      out[base + 2] = light.pos.z;
+      out[base + 3] = light.radius;
+      out[base + 4] = light.color[0];
+      out[base + 5] = light.color[1];
+      out[base + 6] = light.color[2];
+      out[base + 7] = light.intensity;
+    } else {
+      out[base] = 0;
+      out[base + 1] = 0;
+      out[base + 2] = 0;
+      out[base + 3] = 0;
+      out[base + 4] = 0;
+      out[base + 5] = 0;
+      out[base + 6] = 0;
+      out[base + 7] = 0;
+    }
+  }
 }
 
 /**
