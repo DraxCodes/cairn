@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "entries": [
     {
       "id": "b33-horsehead",
@@ -7,12 +7,18 @@
       "credit": "T.A. Rector (NOIRLab/NSF/AURA) & Hubble Heritage Team (STScI/AURA/NASA), noao0126a (Public Domain / CC BY 4.0)",
       "sourceUrl": "https://storage.noirlab.edu/media/archives/images/large/noao0126a.jpg",
       "output": "public/assets/packs/cairn-real-world/nebulae/b33-horsehead.cvol",
-      "volSize": [112, 112, 56],
-      "detailSize": [1024, 1024],
-      "aspect": [1.32, 1.34, 0.66],
-      "emissionGain": 2.40,
+      "volSize": [128, 128, 128],
+      "tintSize": [64, 64, 64],
+      "aspect": [1.42, 1.42, 1.32],
+      "emissionGain": 2.35,
       "depthProfile": "ionization-wall",
-      "starSuppression": true
+      "starSuppression": true,
+      "fallbackTint": [0.85, 0.28, 0.44],
+      "lights": [
+        { "pos": [0.05, 0.92, 0.34], "intensity": 2.8 },
+        { "pos": [-0.46, -0.34, 0.22], "intensity": 1.5 },
+        { "pos": [-0.95, 0.06, 0.28], "intensity": 1.3 }
+      ]
     },
     {
       "id": "m16-eagle",
@@ -20,12 +26,17 @@
       "credit": "NASA, ESA, Hubble Heritage Team (STScI/AURA), heic1501a (Public Domain)",
       "sourceUrl": "https://cdn.esahubble.org/archives/images/large/heic1501a.jpg",
       "output": "public/assets/packs/cairn-real-world/nebulae/m16-eagle.cvol",
-      "volSize": [112, 112, 56],
-      "detailSize": [1024, 1024],
-      "aspect": [1.30, 1.35, 0.68],
-      "emissionGain": 2.30,
+      "volSize": [128, 128, 128],
+      "tintSize": [64, 64, 64],
+      "aspect": [1.38, 1.42, 1.34],
+      "emissionGain": 2.25,
       "depthProfile": "pillars-front",
-      "starSuppression": true
+      "starSuppression": true,
+      "fallbackTint": [0.28, 0.68, 0.78],
+      "lights": [
+        { "pos": [0.06, 0.92, 0.30], "intensity": 3.0 },
+        { "pos": [-0.42, 0.82, 0.18], "intensity": 1.5 }
+      ]
     },
     {
       "id": "m42-orion",
@@ -33,12 +44,17 @@
       "credit": "NASA, ESA, M. Robberto (STScI/ESA) & Hubble Orion Treasury Team, heic0601a (Public Domain)",
       "sourceUrl": "https://cdn.esahubble.org/archives/images/large/heic0601a.jpg",
       "output": "public/assets/packs/cairn-real-world/nebulae/m42-orion.cvol",
-      "volSize": [112, 112, 56],
-      "detailSize": [1024, 1024],
-      "aspect": [1.36, 1.36, 0.74],
+      "volSize": [128, 128, 128],
+      "tintSize": [64, 64, 64],
+      "aspect": [1.45, 1.45, 1.38],
       "emissionGain": 2.15,
       "depthProfile": "cavity-shell",
-      "starSuppression": true
+      "starSuppression": true,
+      "fallbackTint": [0.90, 0.48, 0.54],
+      "lights": [
+        { "pos": [-0.06, 0.06, 0.10], "intensity": 3.4 },
+        { "pos": [-0.30, 0.56, 0.16], "intensity": 1.4 }
+      ]
     }
   ]
 }

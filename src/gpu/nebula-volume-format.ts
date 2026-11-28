@@ -1,38 +1,40 @@
 /**
- * Binary `.cvol` v1 volumetric nebula container format.
+ * Binary `.cvol` v2 physical dual-3D volumetric nebula container format.
  *
- * Layout (48-byte little-endian header + optional gzip-compressed payload):
+ * Layout (52-byte little-endian header + optional gzip-compressed payload):
  *   0..3   u32  magic ('CVOL' = 0x4c4f5643)
- *   4..7   u32  version (1)
- *   8..11  u32  volW
- *  12..15  u32  volH
- *  16..19  u32  volD
- *  20..23  u32  detailW
- *  24..27  u32  detailH
- *  28..31  u32  flags (bit 0: has detail sheet, bit 2: gzip payload)
- *  32..35  f32  aspectX (half-extent multiplier in nebula R)
- *  36..39  f32  aspectY
- *  40..43  f32  aspectZ
- *  44..47  f32  emissionGain
+ *   4..7   u32  version (2)
+ *   8..11  u32  volW (1..512)
+ *  12..15  u32  volH (1..512)
+ *  16..19  u32  volD (1..512)
+ *  20..23  u32  tintW (0 or 1..256)
+ *  24..27  u32  tintH (0 or 1..256)
+ *  28..31  u32  tintD (0 or 1..256)
+ *  32..35  u32  flags (bit 0: has tint 3D volume, bit 2: gzip payload)
+ *  36..39  f32  aspectX (half-extent multiplier in nebula R)
+ *  40..43  f32  aspectY
+ *  44..47  f32  aspectZ
+ *  48..51  f32  emissionGain
  *
  * Payload:
- *   volW * volH * volD * 4 bytes (RGBA8: linear/calibrated emission RGB + dust extinction A)
- *   + (if detail flag & dims > 0) detailW * detailH * 4 bytes (RGBA8: crisp detail RGB + dust A)
+ *   volW * volH * volD * 4 bytes (RGBA8: [dust, gas, light, rim])
+ *   + (if tint flag & dims > 0) tintW * tintH * tintD * 4 bytes (RGBA8: [tintR, tintG, tintB, bounce])
  */
 
 export const CVOL_MAGIC = 0x4c4f5643;
-export const CVOL_VERSION = 1;
-export const CVOL_HEADER_BYTES = 48;
+export const CVOL_VERSION = 2;
+export const CVOL_HEADER_BYTES = 52;
 
-export const CVOL_FLAG_DETAIL_SHEET = 1;
+export const CVOL_FLAG_TINT_VOLUME = 1;
 export const CVOL_FLAG_GZIP_PAYLOAD = 4;
 
 export interface NebulaVolumeHeader {
   readonly volW: number;
   readonly volH: number;
   readonly volD: number;
-  readonly detailW: number;
-  readonly detailH: number;
+  readonly tintW: number;
+  readonly tintH: number;
+  readonly tintD: number;
   readonly flags: number;
   readonly aspectX: number;
   readonly aspectY: number;
@@ -43,7 +45,7 @@ export interface NebulaVolumeHeader {
 export interface DecodedNebulaVolume {
   readonly header: NebulaVolumeHeader;
   readonly volumeData: Uint8Array;
-  readonly detailData: Uint8Array | null;
+  readonly tintData: Uint8Array | null;
 }
 
 function writeCvolHeader(view: DataView, header: NebulaVolumeHeader, flags: number): void {
@@ -52,17 +54,18 @@ function writeCvolHeader(view: DataView, header: NebulaVolumeHeader, flags: numb
   view.setUint32(8, header.volW >>> 0, true);
   view.setUint32(12, header.volH >>> 0, true);
   view.setUint32(16, header.volD >>> 0, true);
-  view.setUint32(20, header.detailW >>> 0, true);
-  view.setUint32(24, header.detailH >>> 0, true);
-  view.setUint32(28, flags >>> 0, true);
-  view.setFloat32(32, header.aspectX, true);
-  view.setFloat32(36, header.aspectY, true);
-  view.setFloat32(40, header.aspectZ, true);
-  view.setFloat32(44, header.emissionGain, true);
+  view.setUint32(20, header.tintW >>> 0, true);
+  view.setUint32(24, header.tintH >>> 0, true);
+  view.setUint32(28, header.tintD >>> 0, true);
+  view.setUint32(32, flags >>> 0, true);
+  view.setFloat32(36, header.aspectX, true);
+  view.setFloat32(40, header.aspectY, true);
+  view.setFloat32(44, header.aspectZ, true);
+  view.setFloat32(48, header.emissionGain, true);
 }
 
 /**
- * Validate and parse the 48-byte `.cvol` header.
+ * Validate and parse the 52-byte `.cvol` v2 header.
  */
 export function parseCvolHeader(buffer: ArrayBuffer): NebulaVolumeHeader {
   if (buffer.byteLength < CVOL_HEADER_BYTES) {
@@ -80,24 +83,25 @@ export function parseCvolHeader(buffer: ArrayBuffer): NebulaVolumeHeader {
   const volW = view.getUint32(8, true);
   const volH = view.getUint32(12, true);
   const volD = view.getUint32(16, true);
-  const detailW = view.getUint32(20, true);
-  const detailH = view.getUint32(24, true);
-  const flags = view.getUint32(28, true);
-  const aspectX = view.getFloat32(32, true);
-  const aspectY = view.getFloat32(36, true);
-  const aspectZ = view.getFloat32(40, true);
-  const emissionGain = view.getFloat32(44, true);
+  const tintW = view.getUint32(20, true);
+  const tintH = view.getUint32(24, true);
+  const tintD = view.getUint32(28, true);
+  const flags = view.getUint32(32, true);
+  const aspectX = view.getFloat32(36, true);
+  const aspectY = view.getFloat32(40, true);
+  const aspectZ = view.getFloat32(44, true);
+  const emissionGain = view.getFloat32(48, true);
 
   if (volW === 0 || volH === 0 || volD === 0 || volW > 512 || volH > 512 || volD > 512) {
     throw new Error(`Invalid .cvol volume dimensions: ${volW}x${volH}x${volD}`);
   }
-  const hasDetailFlag = (flags & CVOL_FLAG_DETAIL_SHEET) !== 0;
-  if (hasDetailFlag) {
-    if (detailW === 0 || detailH === 0 || detailW > 4096 || detailH > 4096) {
-      throw new Error(`Invalid .cvol detail dimensions: ${detailW}x${detailH}`);
+  const hasTintFlag = (flags & CVOL_FLAG_TINT_VOLUME) !== 0;
+  if (hasTintFlag) {
+    if (tintW === 0 || tintH === 0 || tintD === 0 || tintW > 256 || tintH > 256 || tintD > 256) {
+      throw new Error(`Invalid .cvol tint dimensions: ${tintW}x${tintH}x${tintD}`);
     }
-  } else if (detailW > 4096 || detailH > 4096) {
-    throw new Error(`Invalid .cvol detail dimensions: ${detailW}x${detailH}`);
+  } else if (tintW !== 0 || tintH !== 0 || tintD !== 0) {
+    throw new Error(`Unexpected non-zero .cvol tint dimensions without tint flag: ${tintW}x${tintH}x${tintD}`);
   }
   if (
     !Number.isFinite(aspectX) ||
@@ -116,8 +120,9 @@ export function parseCvolHeader(buffer: ArrayBuffer): NebulaVolumeHeader {
     volW,
     volH,
     volD,
-    detailW,
-    detailH,
+    tintW,
+    tintH,
+    tintD,
     flags,
     aspectX,
     aspectY,
@@ -127,16 +132,16 @@ export function parseCvolHeader(buffer: ArrayBuffer): NebulaVolumeHeader {
 }
 
 /**
- * Wrap raw or compressed payload bytes with a 48-byte `.cvol` header.
+ * Wrap raw or compressed payload bytes with a 52-byte `.cvol` v2 header.
  */
 export function packCvolWithPayload(
   header: NebulaVolumeHeader,
   payloadBytes: Uint8Array,
   gzipCompressed: boolean,
 ): Uint8Array {
-  const hasDetail = header.detailW > 0 && header.detailH > 0;
-  let flags = header.flags & ~(CVOL_FLAG_GZIP_PAYLOAD | CVOL_FLAG_DETAIL_SHEET);
-  if (hasDetail) flags |= CVOL_FLAG_DETAIL_SHEET;
+  const hasTint = header.tintW > 0 && header.tintH > 0 && header.tintD > 0;
+  let flags = header.flags & ~(CVOL_FLAG_GZIP_PAYLOAD | CVOL_FLAG_TINT_VOLUME);
+  if (hasTint) flags |= CVOL_FLAG_TINT_VOLUME;
   if (gzipCompressed) flags |= CVOL_FLAG_GZIP_PAYLOAD;
 
   const out = new Uint8Array(CVOL_HEADER_BYTES + payloadBytes.byteLength);
@@ -146,12 +151,12 @@ export function packCvolWithPayload(
 }
 
 /**
- * Encode an uncompressed `.cvol` v1 container from volume and optional detail RGBA8 data.
+ * Encode an uncompressed `.cvol` v2 container from primary 3D volume and optional 3D tint RGBA8 data.
  */
 export function encodeCvolUncompressed(
   header: NebulaVolumeHeader,
   volumeData: Uint8Array,
-  detailData: Uint8Array | null = null,
+  tintData: Uint8Array | null = null,
 ): Uint8Array {
   const expectedVolBytes = header.volW * header.volH * header.volD * 4;
   if (volumeData.byteLength !== expectedVolBytes) {
@@ -159,24 +164,25 @@ export function encodeCvolUncompressed(
       `Volume byte length mismatch: expected ${expectedVolBytes}, got ${volumeData.byteLength}`,
     );
   }
-  const hasDetail = Boolean(detailData && header.detailW > 0 && header.detailH > 0);
-  const expectedDetailBytes = hasDetail ? header.detailW * header.detailH * 4 : 0;
-  if (hasDetail && detailData!.byteLength !== expectedDetailBytes) {
+  const hasTint = Boolean(tintData && header.tintW > 0 && header.tintH > 0 && header.tintD > 0);
+  const expectedTintBytes = hasTint ? header.tintW * header.tintH * header.tintD * 4 : 0;
+  if (hasTint && tintData!.byteLength !== expectedTintBytes) {
     throw new Error(
-      `Detail byte length mismatch: expected ${expectedDetailBytes}, got ${detailData!.byteLength}`,
+      `Tint volume byte length mismatch: expected ${expectedTintBytes}, got ${tintData!.byteLength}`,
     );
   }
 
-  const payload = new Uint8Array(expectedVolBytes + expectedDetailBytes);
+  const payload = new Uint8Array(expectedVolBytes + expectedTintBytes);
   payload.set(volumeData, 0);
-  if (hasDetail && detailData) {
-    payload.set(detailData, expectedVolBytes);
+  if (hasTint && tintData) {
+    payload.set(tintData, expectedVolBytes);
   }
   return packCvolWithPayload(
     {
       ...header,
-      detailW: hasDetail ? header.detailW : 0,
-      detailH: hasDetail ? header.detailH : 0,
+      tintW: hasTint ? header.tintW : 0,
+      tintH: hasTint ? header.tintH : 0,
+      tintD: hasTint ? header.tintD : 0,
     },
     payload,
     false,
@@ -197,7 +203,7 @@ async function gunzipBytes(compressed: Uint8Array): Promise<Uint8Array> {
 }
 
 /**
- * Parse and decode a `.cvol` v1 buffer (uncompressed or gzip payload) into typed RGBA8 views.
+ * Parse and decode a `.cvol` v2 buffer (uncompressed or gzip payload) into typed RGBA8 views.
  */
 export async function decodeCvol(buffer: ArrayBuffer): Promise<DecodedNebulaVolume> {
   const header = parseCvolHeader(buffer);
@@ -208,10 +214,13 @@ export async function decodeCvol(buffer: ArrayBuffer): Promise<DecodedNebulaVolu
       : compressedSlice;
 
   const volBytes = header.volW * header.volH * header.volD * 4;
-  const hasDetail =
-    (header.flags & CVOL_FLAG_DETAIL_SHEET) !== 0 && header.detailW > 0 && header.detailH > 0;
-  const detailBytes = hasDetail ? header.detailW * header.detailH * 4 : 0;
-  const expectedTotal = volBytes + detailBytes;
+  const hasTint =
+    (header.flags & CVOL_FLAG_TINT_VOLUME) !== 0 &&
+    header.tintW > 0 &&
+    header.tintH > 0 &&
+    header.tintD > 0;
+  const tintBytes = hasTint ? header.tintW * header.tintH * header.tintD * 4 : 0;
+  const expectedTotal = volBytes + tintBytes;
 
   if (rawPayload.byteLength !== expectedTotal) {
     throw new Error(
@@ -220,11 +229,11 @@ export async function decodeCvol(buffer: ArrayBuffer): Promise<DecodedNebulaVolu
   }
 
   const volumeData = rawPayload.subarray(0, volBytes);
-  const detailData = hasDetail ? rawPayload.subarray(volBytes, volBytes + detailBytes) : null;
+  const tintData = hasTint ? rawPayload.subarray(volBytes, volBytes + tintBytes) : null;
 
   return {
     header,
     volumeData,
-    detailData,
+    tintData,
   };
 }

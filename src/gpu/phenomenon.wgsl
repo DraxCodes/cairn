@@ -29,8 +29,8 @@ struct PhenomenonParams {
 @group(0) @binding(0) var<uniform> phenom: PhenomenonParams;
 @group(1) @binding(0) var noise_lut: texture_3d<f32>;
 @group(1) @binding(1) var noise_sampler: sampler;
-@group(2) @binding(0) var baked_vol_tex: texture_3d<f32>;
-@group(2) @binding(1) var baked_detail_tex: texture_2d<f32>;
+@group(2) @binding(0) var baked_phys_tex: texture_3d<f32>;
+@group(2) @binding(1) var baked_tint_tex: texture_3d<f32>;
 @group(2) @binding(2) var baked_vol_sampler: sampler;
 
 struct PhenomOut {
@@ -531,16 +531,15 @@ fn render_baked_nebula(
   let t_end = hit.y;
   let cam_dist = length(ro);
   let exterior_t = smoothstep(0.15, 2.25, cam_dist);
-  let steps_near = i32(round(mix(64.0, 52.0, smoothstep(0.45, 3.80, cam_dist))));
+  let steps_near = i32(round(mix(60.0, 46.0, smoothstep(0.45, 3.80, cam_dist))));
   let steps = select(
-    select(steps_near, 38, cam_dist > 4.5),
-    22,
+    select(steps_near, 34, cam_dist > 4.5),
+    20,
     cam_dist > 9.0 || opacity < 0.28,
   );
   let near_focus = smoothstep(3.4, 0.20, cam_dist) * 0.72;
-  // Full [0, 1) R2 quasirandom jitter eliminates spherical step-contour ringing at 75° oblique and close interior angles.
+  // Full [0, 1) R2 quasirandom jitter eliminates spherical step-contour ringing at every orbit angle.
   let jitter = fract(0.754877666 * frag_xy.x + 0.569840290 * frag_xy.y);
-  let front_w = smoothstep(0.24, 0.76, abs(rd_rot.z));
 
   let star_vis = smoothstep(6.0, 1.8, cam_dist) * smoothstep(0.18, 0.45, opacity);
   let scatter_vis = smoothstep(6.0, 2.0, cam_dist) * smoothstep(0.18, 0.45, opacity);
@@ -575,10 +574,11 @@ fn render_baked_nebula(
     drawn[k] = l_int[k] <= 0.001 || star_vis <= 0.01;
   }
 
-  let interior_density = mix(0.46, 1.0, smoothstep(0.08, 1.20, cam_dist));
-  let interior_dust = mix(0.84, 1.0, smoothstep(0.08, 1.10, cam_dist));
-  let near_fade_edge = mix(0.022, 0.12, exterior_t);
+  let interior_density = mix(0.42, 1.0, smoothstep(0.08, 1.25, cam_dist));
+  let interior_dust = mix(0.76, 1.0, smoothstep(0.08, 1.15, cam_dist));
+  let near_fade_edge = mix(0.075, 0.16, exterior_t);
   let inv_box = 1.0 / max(vol_box, vec3f(0.05));
+  let has_hero_light = l_int[0] > 0.001;
 
   var accum = vec3f(0.0);
   var transmit = 1.0;
@@ -610,64 +610,113 @@ fn render_baked_nebula(
     let p_l = ro_rot + rd_rot * t;
     let uvw_box = clamp(p_l * inv_box * 0.5 + vec3f(0.5), vec3f(0.0), vec3f(1.0));
     let uvw = vec3f(uvw_box.x, 1.0 - uvw_box.y, uvw_box.z);
-    let vol_s = textureSampleLevel(baked_vol_tex, baked_vol_sampler, uvw, 0.0);
+    let warp = (sample_lut(p_l * 0.95, salt).rgb - vec3f(0.5)) * 0.045;
+    let uvw_w = clamp(uvw + warp, vec3f(0.0), vec3f(1.0));
 
-    let peak_v = max(max(vol_s.r, vol_s.g), max(vol_s.b, vol_s.a));
-    if (peak_v > 0.006) {
-      var emit_raw = vol_s.rgb;
-      var dust_raw = vol_s.a;
+    let phys_coarse = textureSampleLevel(baked_phys_tex, baked_vol_sampler, uvw_w, 0.0);
+    if (phys_coarse.r + phys_coarse.g < 0.004) {
+      continue;
+    }
 
-      if (front_w > 0.02) {
-        let det_s = textureSampleLevel(baked_detail_tex, baked_vol_sampler, uvw.xy, 0.0);
-        let vol_lum = max(vol_s.r, max(vol_s.g, vol_s.b));
-        let det_lum = max(det_s.r, max(det_s.g, det_s.b));
-        let v_act = smoothstep(0.02, 0.20, vol_lum);
-        if (det_lum > 0.008 && vol_lum > 0.006) {
-          let ratio_rgb = clamp(vol_lum / max(det_lum, 0.03), 0.0, 1.65);
-          emit_raw = mix(emit_raw, det_s.rgb * ratio_rgb, front_w * 0.88 * v_act);
+    // Multi-octave domain-warped 3D Worley & Nubis-style subtractive erosion for razor-sharp crags at every distance.
+    let w_meso = smoothstep(6.2, 1.4, t);
+    let w_micro = smoothstep(2.6, 0.25, t);
+    let w_ultra = smoothstep(0.90, 0.08, t);
+    var w_billow = 0.5;
+    var w_fil = 0.5;
+    var uvw_fine = uvw_w;
+    var phys = phys_coarse;
+    if (w_meso > 0.02) {
+      let m0 = sample_lut(p_l * 2.8, salt + 19.3);
+      w_billow = m0.g * 0.60 + m0.r * 0.40;
+      w_fil = m0.b;
+      var fine_warp = (m0.rgb - vec3f(0.5)) * (0.030 * w_meso);
+      if (w_micro > 0.02) {
+        let m1 = sample_lut(
+          p_l * 7.2 + (m0.rgb - vec3f(0.5)) * 0.34 + vec3f(time * 0.003, 0.0, -time * 0.002),
+          salt + 53.7,
+        );
+        fine_warp = fine_warp + (m1.rgb - vec3f(0.5)) * (0.015 * w_micro);
+        w_billow = mix(w_billow, m1.g * 0.56 + m1.a * 0.44, 0.58 * w_micro);
+        w_fil = mix(w_fil, m1.b * 0.65 + m1.a * 0.35, 0.58 * w_micro);
+        if (w_ultra > 0.02) {
+          let m2 = sample_lut(p_l * 17.5 + (m1.rgb - vec3f(0.5)) * 0.26, salt + 89.1);
+          let fold2 = 1.0 - abs(2.0 * m2.r - 1.0);
+          w_billow = mix(w_billow, m2.g * 0.52 + m2.a * 0.48, 0.56 * w_ultra);
+          w_fil = mix(w_fil, fold2 * 0.52 + m2.b * 0.48, 0.58 * w_ultra);
         }
-        let d_act = smoothstep(0.02, 0.20, vol_s.a);
-        if (det_s.a > 0.01 && vol_s.a > 0.01) {
-          dust_raw = mix(dust_raw, det_s.a * clamp(vol_s.a / max(det_s.a, 0.03), 0.0, 1.65), front_w * 0.88 * d_act);
+      }
+      uvw_fine = clamp(uvw_w + fine_warp, vec3f(0.0), vec3f(1.0));
+      phys = textureSampleLevel(baked_phys_tex, baked_vol_sampler, uvw_fine, 0.0);
+    }
+
+    let dust = phys.r;
+    let gas = phys.g;
+    if (dust + gas < 0.008) {
+      continue;
+    }
+
+    let light = phys.b;
+    let rim = phys.a;
+    let tint_s = textureSampleLevel(baked_tint_tex, baked_vol_sampler, uvw_fine, 0.0);
+    let tint = calibrate_nebula_swatch(tint_s.rgb);
+    let bounce = tint_s.a;
+
+    let dust_skin = smoothstep(0.02, 0.42, dust) * (1.0 - smoothstep(0.55, 0.92, dust));
+    let erode_k = 0.58 * max(w_meso * 0.50, max(w_micro, w_ultra));
+    let dust_core_keep = smoothstep(0.58, 0.96, dust);
+    let dust_ek = erode_k * (1.0 - 0.60 * dust_core_keep);
+    let dust_e = clamp(
+      (dust - dust_ek * (1.0 - w_billow) * 1.10) / max(1.0 - dust_ek * 0.68, 0.32),
+      0.0,
+      1.35,
+    );
+    let gas_noise = w_billow * 0.52 + w_fil * 0.48;
+    let gas_eroded = clamp(
+      (gas - erode_k * (1.0 - gas_noise) * 0.95) / max(1.0 - erode_k * 0.62, 0.38),
+      0.0,
+      1.55,
+    );
+    let edge_band = smoothstep(0.02, 0.30, gas_eroded + dust_e) * (1.0 - smoothstep(0.42, 0.98, dust_e));
+    let ridge_tendril = pow(w_fil, 2.2) * max(w_micro, w_ultra) * 0.58 * edge_band;
+    let gas_e = gas_eroded + ridge_tendril * (0.28 + 0.72 * light);
+    let rim_e = (rim * (0.50 + 0.95 * pow(w_fil, 1.35)) + ridge_tendril * 0.65) * (0.45 + 0.75 * dust_skin);
+
+    let p_w = ro + rd * t;
+    var star_vec = normalize(vec3f(0.25, 0.82, 0.50));
+    if (has_hero_light) {
+      let lv0 = l_pos[0] - p_w;
+      if (dot(lv0, lv0) > 1e-6) {
+        star_vec = normalize(lv0);
+      }
+    }
+    let hg = schlick_hg(dot(rd, -star_vec));
+    let powder = 1.0 - 0.65 * exp(-dust_e * 3.6);
+
+    let tint_rich = pow(max(tint, vec3f(0.0)), vec3f(1.12));
+    let gas_col = tint_rich * gas_e * (0.28 + 1.25 * light + 0.28 * bounce) * vol_gain;
+    let rim_tint = mix(tint_rich * 1.18 + vec3f(0.09, 0.05, 0.02), vec3f(1.0, 0.84, 0.68), 0.14);
+    let rim_col = rim_tint * rim_e * (0.14 + 0.44 * light) * (0.85 + 0.55 * hg) * vol_gain;
+    // Deep velvety charcoal-umber albedo so molecular cliffs & pillars stay ink-dark in silhouette.
+    let dust_albedo = mix(tint_rich * vec3f(0.18, 0.10, 0.08), tint_rich * 0.24, 0.22);
+    let dust_col = dust_albedo * dust_e * (0.004 + 0.032 * light * powder * (0.75 + 0.55 * hg) + 0.010 * bounce) * vol_gain;
+
+    var pocket_col = vec3f(0.0);
+    if (scatter_vis > 0.02 && (gas_e > 0.015 || dust_e > 0.025)) {
+      for (var k = 0; k < 3; k = k + 1) {
+        if (l_int[k] > 0.001) {
+          pocket_col = pocket_col + eval_light_pocket_scatter(p_w, rd, l_pos[k], l_rad[k], l_col[k], l_int[k], dust_e, gas_e * 0.40, w_fil, powder);
         }
       }
+      pocket_col = pocket_col * scatter_vis;
+    }
 
-      // Close-up 3D fractal micro-detail so zooming deep into a baked landmark reveals wispy crags instead of texels.
-      let micro_w = smoothstep(2.40, 0.22, t) * smoothstep(0.02, 0.16, peak_v);
-      var micro_fil = 0.5;
-      if (micro_w > 0.02) {
-        let m1 = sample_lut(p_l * 4.2 + vec3f(time * 0.004, 0.0, -time * 0.003), salt + 47.9);
-        let m2 = sample_lut(p_l * 11.5 - vec3f(0.0, time * 0.003, 0.0), salt + 93.1);
-        micro_fil = m1.b * 0.65 + m2.b * 0.35;
-        let crisp = 0.68 + 0.68 * (m1.g * 0.45 + micro_fil * 0.55);
-        emit_raw = emit_raw * mix(1.0, crisp, micro_w * 0.72);
-        dust_raw = clamp(dust_raw * mix(1.0, 0.72 + 0.62 * (m1.a * 0.6 + m2.a * 0.4), micro_w * 0.68), 0.0, 1.3);
-      }
-
-      let emit_lin = calibrate_nebula_swatch(emit_raw) * (vol_gain * interior_density * near_fade);
-      let lum_e = dot(emit_lin, vec3f(0.2126, 0.7152, 0.0722));
-      let dust_screen = exp(-dust_raw * 1.15 * interior_dust);
-      let powder = 1.0 - 0.60 * exp(-dust_raw * 2.4);
-
-      var pocket_col = vec3f(0.0);
-      if (scatter_vis > 0.02 && (lum_e > 0.008 || dust_raw > 0.025)) {
-        let p_w = ro + rd * t;
-        for (var k = 0; k < 3; k = k + 1) {
-          if (l_int[k] > 0.001) {
-            pocket_col = pocket_col + eval_light_pocket_scatter(p_w, rd, l_pos[k], l_rad[k], l_col[k], l_int[k], dust_raw, lum_e * 0.5, micro_fil, powder);
-          }
-        }
-        pocket_col = pocket_col * (scatter_vis * interior_density * near_fade);
-      }
-
-      let scatter_rgb = (emit_lin + pocket_col * (0.18 + 0.38 * dust_raw)) * dust_screen;
-      let sigma_d = dust_raw * 6.20 * interior_dust * near_fade;
-      let step_ext = lum_e * 0.42 + sigma_d;
-      accum = accum + transmit * scatter_rgb * dt;
-      transmit = transmit * exp(-step_ext * dt);
-      if (transmit < 0.012) {
-        break;
-      }
+    let step_col = (gas_col + rim_col + dust_col + pocket_col * (0.04 + 0.05 * dust_e)) * (interior_density * near_fade);
+    let sigma_ext = (dust_e * 7.2 * interior_dust + gas_e * 0.46) * near_fade;
+    accum = accum + transmit * step_col * dt;
+    transmit = transmit * exp(-sigma_ext * dt);
+    if (transmit < 0.012) {
+      break;
     }
   }
 

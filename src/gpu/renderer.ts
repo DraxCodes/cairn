@@ -1717,7 +1717,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     let nearestVolCutoffM = Infinity;
     const considerVolCutoff = (dist: number, radiusM: number, opacity: number, kind: V2PhenomenonDescriptor['kind']): void => {
       if (!isVolumetricPhenomenonKind(kind) || opacity <= 0.08 || dist >= 1_500 * LY_M) return;
-      const cutM = Math.max(0.05 * LY_M, dist - radiusM * 0.22);
+      const cutM = Math.max(0.05 * LY_M, dist - radiusM * 0.30);
       if (cutM < nearestVolCutoffM) nearestVolCutoffM = cutM;
     };
     const pushDrawEntry = (

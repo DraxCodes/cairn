@@ -1,5 +1,5 @@
 /**
- * Lazy LRU GPU cache for baked `.cvol` hybrid 3D nebula textures.
+ * Lazy LRU GPU cache for baked `.cvol` v2 physical dual-3D nebula textures.
  *
  * Allocates zero per-frame textures or bind groups: callers ask `getOrRequest(uri)` synchronously
  * during uniform packing, receiving either the cached `LoadedNebulaVolume` or `null` while an
@@ -13,7 +13,7 @@ export interface LoadedNebulaVolume {
   readonly uri: string;
   readonly header: NebulaVolumeHeader;
   readonly volumeTexture: GPUTexture;
-  readonly detailTexture: GPUTexture;
+  readonly tintTexture: GPUTexture;
   readonly bindGroup: GPUBindGroup;
 }
 
@@ -36,7 +36,7 @@ export function createNebulaVolumeCache(device: GPUDevice, maxEntries = 6): Nebu
       {
         binding: 1,
         visibility: GPUShaderStage.FRAGMENT,
-        texture: { sampleType: 'float', viewDimension: '2d' },
+        texture: { sampleType: 'float', viewDimension: '3d' },
       },
       {
         binding: 2,
@@ -55,41 +55,40 @@ export function createNebulaVolumeCache(device: GPUDevice, maxEntries = 6): Nebu
     addressModeW: 'clamp-to-edge',
   });
 
-  const zeroBytes = new Uint8Array(new ArrayBuffer(4));
-  const fallbackVolTex = device.createTexture({
-    label: 'fallback baked nebula 3d',
-    size: [1, 1, 1],
-    dimension: '3d',
-    format: 'rgba8unorm',
-    usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
-  });
-  device.queue.writeTexture(
-    { texture: fallbackVolTex },
-    zeroBytes,
-    { bytesPerRow: 4, rowsPerImage: 1 },
-    { width: 1, height: 1, depthOrArrayLayers: 1 },
-  );
+  const upload3D = (
+    label: string,
+    w: number,
+    h: number,
+    d: number,
+    bytes: Uint8Array | null,
+  ): GPUTexture => {
+    const tex = device.createTexture({
+      label,
+      size: [w, h, d],
+      dimension: '3d',
+      format: 'rgba8unorm',
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+    });
+    const copy = new Uint8Array(new ArrayBuffer(w * h * d * 4));
+    if (bytes) copy.set(bytes);
+    device.queue.writeTexture(
+      { texture: tex },
+      copy,
+      { bytesPerRow: w * 4, rowsPerImage: h },
+      { width: w, height: h, depthOrArrayLayers: d },
+    );
+    return tex;
+  };
 
-  const fallbackDetailTex = device.createTexture({
-    label: 'fallback baked nebula 2d',
-    size: [1, 1],
-    dimension: '2d',
-    format: 'rgba8unorm',
-    usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
-  });
-  device.queue.writeTexture(
-    { texture: fallbackDetailTex },
-    zeroBytes,
-    { bytesPerRow: 4 },
-    { width: 1, height: 1 },
-  );
+  const fallbackVolTex = upload3D('fallback baked nebula phys 3d', 1, 1, 1, null);
+  const fallbackTintTex = upload3D('fallback baked nebula tint 3d', 1, 1, 1, null);
 
   const fallbackBindGroup = device.createBindGroup({
     label: 'fallback baked nebula bind group',
     layout: bindGroupLayout,
     entries: [
       { binding: 0, resource: fallbackVolTex.createView({ dimension: '3d' }) },
-      { binding: 1, resource: fallbackDetailTex.createView() },
+      { binding: 1, resource: fallbackTintTex.createView({ dimension: '3d' }) },
       { binding: 2, resource: sampler },
     ],
   });
@@ -103,62 +102,40 @@ export function createNebulaVolumeCache(device: GPUDevice, maxEntries = 6): Nebu
     uri: string,
     header: NebulaVolumeHeader,
     volumeData: Uint8Array,
-    detailData: Uint8Array | null,
+    tintData: Uint8Array | null,
   ): void => {
     if (disposed) return;
 
-    const volumeTexture = device.createTexture({
-      label: `cvol 3d ${uri}`,
-      size: [header.volW, header.volH, header.volD],
-      dimension: '3d',
-      format: 'rgba8unorm',
-      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
-    });
-    const volCopy = new Uint8Array(new ArrayBuffer(volumeData.byteLength));
-    volCopy.set(volumeData);
-    device.queue.writeTexture(
-      { texture: volumeTexture },
-      volCopy,
-      { bytesPerRow: header.volW * 4, rowsPerImage: header.volH },
-      { width: header.volW, height: header.volH, depthOrArrayLayers: header.volD },
+    const volumeTexture = upload3D(
+      `cvol phys 3d ${uri}`,
+      header.volW,
+      header.volH,
+      header.volD,
+      volumeData,
     );
-
-    const detW = detailData ? header.detailW : 1;
-    const detH = detailData ? header.detailH : 1;
-    const detailTexture = device.createTexture({
-      label: `cvol detail 2d ${uri}`,
-      size: [detW, detH],
-      dimension: '2d',
-      format: 'rgba8unorm',
-      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
-    });
-    const detCopy = new Uint8Array(new ArrayBuffer(detW * detH * 4));
-    if (detailData) detCopy.set(detailData);
-    device.queue.writeTexture(
-      { texture: detailTexture },
-      detCopy,
-      { bytesPerRow: detW * 4 },
-      { width: detW, height: detH },
-    );
+    const tintW = tintData ? header.tintW : 1;
+    const tintH = tintData ? header.tintH : 1;
+    const tintD = tintData ? header.tintD : 1;
+    const tintTexture = upload3D(`cvol tint 3d ${uri}`, tintW, tintH, tintD, tintData);
 
     const bindGroup = device.createBindGroup({
       label: `cvol bind ${uri}`,
       layout: bindGroupLayout,
       entries: [
         { binding: 0, resource: volumeTexture.createView({ dimension: '3d' }) },
-        { binding: 1, resource: detailTexture.createView() },
+        { binding: 1, resource: tintTexture.createView({ dimension: '3d' }) },
         { binding: 2, resource: sampler },
       ],
     });
 
-    entries.set(uri, { uri, header, volumeTexture, detailTexture, bindGroup });
+    entries.set(uri, { uri, header, volumeTexture, tintTexture, bindGroup });
     while (entries.size > maxEntries) {
       const oldestKey = entries.keys().next().value;
       if (!oldestKey || oldestKey === uri) break;
       const evicted = entries.get(oldestKey);
       entries.delete(oldestKey);
       evicted?.volumeTexture.destroy();
-      evicted?.detailTexture.destroy();
+      evicted?.tintTexture.destroy();
     }
   };
 
@@ -169,7 +146,6 @@ export function createNebulaVolumeCache(device: GPUDevice, maxEntries = 6): Nebu
       if (disposed || !uri) return null;
       const hit = entries.get(uri);
       if (hit) {
-        // Refresh LRU order cleanly on hit.
         entries.delete(uri);
         entries.set(uri, hit);
         return hit;
@@ -183,7 +159,7 @@ export function createNebulaVolumeCache(device: GPUDevice, maxEntries = 6): Nebu
           if (!res.ok) throw new Error(`HTTP ${res.status} for ${uri}`);
           const buf = await res.arrayBuffer();
           const decoded = await decodeCvol(buf);
-          uploadEntry(uri, decoded.header, decoded.volumeData, decoded.detailData);
+          uploadEntry(uri, decoded.header, decoded.volumeData, decoded.tintData);
         })
         .catch(() => {
           failed.add(uri);
@@ -198,11 +174,11 @@ export function createNebulaVolumeCache(device: GPUDevice, maxEntries = 6): Nebu
       disposed = true;
       for (const entry of entries.values()) {
         entry.volumeTexture.destroy();
-        entry.detailTexture.destroy();
+        entry.tintTexture.destroy();
       }
       entries.clear();
       fallbackVolTex.destroy();
-      fallbackDetailTex.destroy();
+      fallbackTintTex.destroy();
     },
   };
 }
