@@ -19,7 +19,8 @@ export type RenderAssetKind =
   | 'gltf-mesh'
   | 'modular-kitbash'
   | 'sdf-megastructure'
-  | 'planet-maps';
+  | 'planet-maps'
+  | 'nebula-volume';
 
 export interface RenderAssetRef {
   readonly kind: RenderAssetKind;

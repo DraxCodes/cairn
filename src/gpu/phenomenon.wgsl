@@ -23,11 +23,15 @@ struct PhenomenonParams {
   light1_col_int: vec4f,
   light2_pos_rad: vec4f,
   light2_col_int: vec4f,
+  vol_box_gain: vec4f,
 };
 
 @group(0) @binding(0) var<uniform> phenom: PhenomenonParams;
 @group(1) @binding(0) var noise_lut: texture_3d<f32>;
 @group(1) @binding(1) var noise_sampler: sampler;
+@group(2) @binding(0) var baked_vol_tex: texture_3d<f32>;
+@group(2) @binding(1) var baked_detail_tex: texture_2d<f32>;
+@group(2) @binding(2) var baked_vol_sampler: sampler;
 
 struct PhenomOut {
   @builtin(position) position: vec4f,
@@ -43,7 +47,9 @@ fn vs_phenomenon(@builtin(vertex_index) vertex_index: u32) -> PhenomOut {
   );
   let kind = i32(round(phenom.camera_right_kind.w));
   let is_vol_gas = kind == 0 || kind == 2;
-  let r_bound = select(select(1.75, 2.25, is_vol_gas), 3.45, kind == 1);
+  let base_bound = select(select(1.75, 2.25, is_vol_gas), 3.45, kind == 1);
+  let has_baked = kind == 0 && phenom.vol_box_gain.w > 0.001;
+  let r_bound = select(base_bound, max(base_bound, length(phenom.vol_box_gain.xyz) + 0.15), has_baked);
   let r = phenom.camera_pos_radius.w;
   let right = phenom.camera_right_kind.xyz;
   let up = phenom.camera_up_subkind.xyz;
@@ -80,6 +86,20 @@ fn intersect_sphere(ro: vec3f, rd: vec3f, rad: f32) -> vec2f {
   }
   let s = sqrt(h);
   return vec2f(-b - s, -b + s);
+}
+
+fn intersect_box(ro: vec3f, rd: vec3f, half_ext: vec3f) -> vec2f {
+  let safe_rd = select(
+    rd,
+    select(vec3f(1e-6), vec3f(-1e-6), rd < vec3f(0.0)),
+    abs(rd) < vec3f(1e-6),
+  );
+  let inv_rd = 1.0 / safe_rd;
+  let t0 = (-half_ext - ro) * inv_rd;
+  let t1 = (half_ext - ro) * inv_rd;
+  let tmin = max(max(min(t0.x, t1.x), min(t0.y, t1.y)), min(t0.z, t1.z));
+  let tmax = min(min(max(t0.x, t1.x), max(t0.y, t1.y)), max(t0.z, t1.z));
+  return vec2f(tmin, tmax);
 }
 
 fn rotate_tilt_x(p: vec3f, angle: f32) -> vec3f {
@@ -479,10 +499,195 @@ fn eval_light_pocket_scatter(
   return l_col * (atten * scatter_w);
 }
 
+fn render_baked_nebula(
+  ro: vec3f,
+  rd: vec3f,
+  frag_xy: vec2f,
+  opacity: f32,
+  subkind: i32,
+) -> vec4f {
+  let vol_box = max(phenom.vol_box_gain.xyz, vec3f(0.25));
+  let vol_gain = phenom.vol_box_gain.w;
+  let salt = phenom.params_a.y;
+  let time = phenom.params_a.x;
+  let hero_yaw = select(0.42, 0.14, subkind == 7);
+  let hero_pitch = select(-0.26, -0.08, subkind == 7);
+  let fz = normalize(vec3f(
+    sin(hero_yaw) * cos(hero_pitch),
+    -sin(hero_pitch),
+    cos(hero_yaw) * cos(hero_pitch),
+  ));
+  let fx = normalize(cross(vec3f(0.0, 1.0, 0.0), fz));
+  let fy = normalize(cross(fz, fx));
+  let ro_rot = vec3f(dot(ro, fx), dot(ro, fy), dot(ro, fz));
+  let rd_rot = normalize(vec3f(dot(rd, fx), dot(rd, fy), dot(rd, fz)));
+
+  let hit = intersect_box(ro_rot, rd_rot, vol_box);
+  if (hit.y < 0.0 || hit.x > hit.y) {
+    return vec4f(0.0);
+  }
+
+  let t_start = max(0.0, hit.x);
+  let t_end = hit.y;
+  let cam_dist = length(ro);
+  let exterior_t = smoothstep(0.15, 2.25, cam_dist);
+  let steps_near = i32(round(mix(64.0, 52.0, smoothstep(0.45, 3.80, cam_dist))));
+  let steps = select(
+    select(steps_near, 38, cam_dist > 4.5),
+    22,
+    cam_dist > 9.0 || opacity < 0.28,
+  );
+  let near_focus = smoothstep(3.4, 0.20, cam_dist) * 0.72;
+  // Full [0, 1) R2 quasirandom jitter eliminates spherical step-contour ringing at 75° oblique and close interior angles.
+  let jitter = fract(0.754877666 * frag_xy.x + 0.569840290 * frag_xy.y);
+  let front_w = smoothstep(0.24, 0.76, abs(rd_rot.z));
+
+  let star_vis = smoothstep(6.0, 1.8, cam_dist) * smoothstep(0.18, 0.45, opacity);
+  let scatter_vis = smoothstep(6.0, 2.0, cam_dist) * smoothstep(0.18, 0.45, opacity);
+
+  var l_pos = array<vec3f, 3>(
+    phenom.light0_pos_rad.xyz,
+    phenom.light1_pos_rad.xyz,
+    phenom.light2_pos_rad.xyz,
+  );
+  var l_rad = array<f32, 3>(
+    max(phenom.light0_pos_rad.w, 0.05),
+    max(phenom.light1_pos_rad.w, 0.05),
+    max(phenom.light2_pos_rad.w, 0.05),
+  );
+  var l_col = array<vec3f, 3>(
+    calibrate_nebula_swatch(phenom.light0_col_int.rgb),
+    calibrate_nebula_swatch(phenom.light1_col_int.rgb),
+    calibrate_nebula_swatch(phenom.light2_col_int.rgb),
+  );
+  var l_int = array<f32, 3>(
+    phenom.light0_col_int.w,
+    phenom.light1_col_int.w,
+    phenom.light2_col_int.w,
+  );
+  var t_l = array<f32, 3>(0.0, 0.0, 0.0);
+  var b_l = array<f32, 3>(0.0, 0.0, 0.0);
+  var drawn = array<bool, 3>(true, true, true);
+  for (var k = 0; k < 3; k = k + 1) {
+    let tk = dot(l_pos[k] - ro, rd);
+    t_l[k] = tk;
+    b_l[k] = length((l_pos[k] - ro) - rd * max(tk, 0.0));
+    drawn[k] = l_int[k] <= 0.001 || star_vis <= 0.01;
+  }
+
+  let interior_density = mix(0.46, 1.0, smoothstep(0.08, 1.20, cam_dist));
+  let interior_dust = mix(0.84, 1.0, smoothstep(0.08, 1.10, cam_dist));
+  let near_fade_edge = mix(0.022, 0.12, exterior_t);
+  let inv_box = 1.0 / max(vol_box, vec3f(0.05));
+
+  var accum = vec3f(0.0);
+  var transmit = 1.0;
+
+  for (var i = 0; i < steps; i = i + 1) {
+    let u0 = f32(i) / f32(steps);
+    let u1 = f32(i + 1) / f32(steps);
+    let s0 = mix(u0, 0.16 * u0 + 0.84 * u0 * u0, near_focus);
+    let s1 = mix(u1, 0.16 * u1 + 0.84 * u1 * u1, near_focus);
+    let t0 = t_start + (t_end - t_start) * s0;
+    let t1 = t_start + (t_end - t_start) * s1;
+    let dt = max(t1 - t0, 1e-5);
+    let t = mix(t0, t1, jitter);
+
+    for (var k = 0; k < 3; k = k + 1) {
+      if (!drawn[k] && t_l[k] > 0.006 && t_l[k] <= t1) {
+        if (b_l[k] < 0.05) {
+          accum = accum + transmit * eval_light_pocket_star(b_l[k], l_col[k], l_int[k], cam_dist, star_vis);
+        }
+        drawn[k] = true;
+      }
+    }
+
+    let near_fade = smoothstep(0.004, near_fade_edge, t);
+    if (near_fade <= 0.002) {
+      continue;
+    }
+
+    let p_l = ro_rot + rd_rot * t;
+    let uvw_box = clamp(p_l * inv_box * 0.5 + vec3f(0.5), vec3f(0.0), vec3f(1.0));
+    let uvw = vec3f(uvw_box.x, 1.0 - uvw_box.y, uvw_box.z);
+    let vol_s = textureSampleLevel(baked_vol_tex, baked_vol_sampler, uvw, 0.0);
+
+    let peak_v = max(max(vol_s.r, vol_s.g), max(vol_s.b, vol_s.a));
+    if (peak_v > 0.006) {
+      var emit_raw = vol_s.rgb;
+      var dust_raw = vol_s.a;
+
+      if (front_w > 0.02) {
+        let det_s = textureSampleLevel(baked_detail_tex, baked_vol_sampler, uvw.xy, 0.0);
+        let vol_lum = max(vol_s.r, max(vol_s.g, vol_s.b));
+        let det_lum = max(det_s.r, max(det_s.g, det_s.b));
+        let v_act = smoothstep(0.02, 0.20, vol_lum);
+        if (det_lum > 0.008 && vol_lum > 0.006) {
+          let ratio_rgb = clamp(vol_lum / max(det_lum, 0.03), 0.0, 1.65);
+          emit_raw = mix(emit_raw, det_s.rgb * ratio_rgb, front_w * 0.88 * v_act);
+        }
+        let d_act = smoothstep(0.02, 0.20, vol_s.a);
+        if (det_s.a > 0.01 && vol_s.a > 0.01) {
+          dust_raw = mix(dust_raw, det_s.a * clamp(vol_s.a / max(det_s.a, 0.03), 0.0, 1.65), front_w * 0.88 * d_act);
+        }
+      }
+
+      // Close-up 3D fractal micro-detail so zooming deep into a baked landmark reveals wispy crags instead of texels.
+      let micro_w = smoothstep(2.40, 0.22, t) * smoothstep(0.02, 0.16, peak_v);
+      var micro_fil = 0.5;
+      if (micro_w > 0.02) {
+        let m1 = sample_lut(p_l * 4.2 + vec3f(time * 0.004, 0.0, -time * 0.003), salt + 47.9);
+        let m2 = sample_lut(p_l * 11.5 - vec3f(0.0, time * 0.003, 0.0), salt + 93.1);
+        micro_fil = m1.b * 0.65 + m2.b * 0.35;
+        let crisp = 0.68 + 0.68 * (m1.g * 0.45 + micro_fil * 0.55);
+        emit_raw = emit_raw * mix(1.0, crisp, micro_w * 0.72);
+        dust_raw = clamp(dust_raw * mix(1.0, 0.72 + 0.62 * (m1.a * 0.6 + m2.a * 0.4), micro_w * 0.68), 0.0, 1.3);
+      }
+
+      let emit_lin = calibrate_nebula_swatch(emit_raw) * (vol_gain * interior_density * near_fade);
+      let lum_e = dot(emit_lin, vec3f(0.2126, 0.7152, 0.0722));
+      let dust_screen = exp(-dust_raw * 1.15 * interior_dust);
+      let powder = 1.0 - 0.60 * exp(-dust_raw * 2.4);
+
+      var pocket_col = vec3f(0.0);
+      if (scatter_vis > 0.02 && (lum_e > 0.008 || dust_raw > 0.025)) {
+        let p_w = ro + rd * t;
+        for (var k = 0; k < 3; k = k + 1) {
+          if (l_int[k] > 0.001) {
+            pocket_col = pocket_col + eval_light_pocket_scatter(p_w, rd, l_pos[k], l_rad[k], l_col[k], l_int[k], dust_raw, lum_e * 0.5, micro_fil, powder);
+          }
+        }
+        pocket_col = pocket_col * (scatter_vis * interior_density * near_fade);
+      }
+
+      let scatter_rgb = (emit_lin + pocket_col * (0.18 + 0.38 * dust_raw)) * dust_screen;
+      let sigma_d = dust_raw * 6.20 * interior_dust * near_fade;
+      let step_ext = lum_e * 0.42 + sigma_d;
+      accum = accum + transmit * scatter_rgb * dt;
+      transmit = transmit * exp(-step_ext * dt);
+      if (transmit < 0.012) {
+        break;
+      }
+    }
+  }
+
+  for (var k = 0; k < 3; k = k + 1) {
+    if (!drawn[k] && t_l[k] > 0.006 && t_l[k] <= t_end + 0.12 && b_l[k] < 0.05) {
+      accum = accum + transmit * eval_light_pocket_star(b_l[k], l_col[k], l_int[k], cam_dist, star_vis);
+    }
+  }
+
+  let alpha = min(clamp(1.0 - transmit, 0.0, 1.0), mix(0.88, 1.0, exterior_t));
+  return vec4f(hdr_nebula_tonemap(accum), alpha);
+}
+
 fn render_nebula(ro: vec3f, rd: vec3f, frag_xy: vec2f, opacity: f32) -> vec4f {
   let subkind = i32(round(phenom.camera_up_subkind.w));
   if (opacity < 0.012 || subkind == 14) {
     return vec4f(0.0);
+  }
+  if (phenom.vol_box_gain.w > 0.001) {
+    return render_baked_nebula(ro, rd, frag_xy, opacity, subkind);
   }
   let hit = intersect_sphere(ro, rd, 2.20);
   if (hit.y < 0.0 || hit.x > hit.y) {

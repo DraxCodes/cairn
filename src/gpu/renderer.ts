@@ -13,6 +13,7 @@ import { getOrCreateAtmoLuts } from './atmosphere-lut';
 import { computeStarRotationAngleRad } from './star-activity';
 import { createStarCubemapManager } from './star-cubemap';
 import { computeHalfResSize, createVolumetricPassManager } from './volumetric-pass';
+import { createNebulaVolumeCache } from './nebula-volume-cache';
 import {
   createPlanetCubemapManager,
   isCubemapBakeableProfile,
@@ -289,8 +290,8 @@ const PARAMS_FLOATS = PARAMS_BYTES / 4;
 const SCENE_FLOATS = 48;
 const SCENE_BYTES = SCENE_FLOATS * 4;
 
-/** 36 floats: view-projection (16), camera basis (8), meta (4), disc centre+radius (4), disc normal+spin (4). */
-const GALAXY_FLOATS = 36;
+/** 40 floats: view-projection (16), camera basis (8), meta (4), disc centre+radius (4), disc normal+spin (4), fg_clip (4). */
+const GALAXY_FLOATS = 40;
 const GALAXY_BYTES = GALAXY_FLOATS * 4;
 const MAX_NEARBY_PHENOMENA = 8;
 
@@ -752,7 +753,18 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     layout: galaxyLayout,
     entries: [{ binding: 0, resource: { buffer: fieldUniform } }],
   });
-  let { galaxyPipeline, galaxyCompositePipeline } = await buildGalaxyPipelines(
+  const fgGalaxyParams = new Float32Array(GALAXY_FLOATS);
+  const fgGalaxyUniform = device.createBuffer({
+    label: 'foreground galaxy params',
+    size: GALAXY_BYTES,
+    usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+  });
+  const fgGalaxyBindGroup = device.createBindGroup({
+    label: 'foreground galaxy bind',
+    layout: galaxyLayout,
+    entries: [{ binding: 0, resource: { buffer: fgGalaxyUniform } }],
+  });
+  let { galaxyPipeline, galaxyCompositePipeline, fgStarPipeline } = await buildGalaxyPipelines(
     device,
     SCENE_HDR_FORMAT,
     galaxySource,
@@ -801,8 +813,9 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
       },
     ],
   });
+  const nebulaVolumeCache = createNebulaVolumeCache(device, 6);
   const phenomenonPipelineLayout = device.createPipelineLayout({
-    bindGroupLayouts: [phenomenonLayout, phenomenonLutLayout],
+    bindGroupLayouts: [phenomenonLayout, phenomenonLutLayout, nebulaVolumeCache.bindGroupLayout],
   });
   const phenomenonBindGroup = device.createBindGroup({
     label: 'phenomenon params',
@@ -967,8 +980,14 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     ? galaxyDiscBasis(options.v2GalaxyRecipe.orientation).normal
     : null;
   const volPhenomDrawBindGroups: GPUBindGroup[] = [];
+  const volPhenomVolBindGroups: GPUBindGroup[] = [];
   const sharpBehindVolBindGroups: GPUBindGroup[] = [];
+  const sharpBehindVolVolBindGroups: GPUBindGroup[] = [];
   const sharpPhenomDrawBindGroups: GPUBindGroup[] = [];
+  const sharpPhenomVolBindGroups: GPUBindGroup[] = [];
+  let fgStarBindGroupActive = false;
+  let lastGalaxyScaleM = 1e15;
+  const volBoxGainScratch: [number, number, number, number] = [0, 0, 0, 0];
   const phenomVisibleScratch: Array<{
     target: ApproachPhenomenon;
     dist: number;
@@ -979,6 +998,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
   }> = [];
   const phenomDrawPool = Array.from({ length: MAX_NEARBY_PHENOMENA + 1 }, () => ({
     bindGroup: null as unknown as GPUBindGroup,
+    volBindGroup: nebulaVolumeCache.fallbackBindGroup,
     dist: 0,
     volumetric: false,
   }));
@@ -1288,6 +1308,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     } else {
       params.fill(0, 28, 36);
     }
+    params.fill(0, 36, 40);
   }
 
   function galaxyViewCamera(): Camera {
@@ -1332,6 +1353,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     if (key !== lastGalaxyKey || !lastGalaxy) {
       const aspect = width / Math.max(1, height);
       const scaleM = system ? displayScaleM(system) : 1e15;
+      lastGalaxyScaleM = scaleM;
       const metaKey = `${width},${height},${qualityTier},${scaleM}`;
       const camDistM = Math.hypot(viewCam.x, viewCam.y, viewCam.z);
       const camDeltaM = Math.hypot(
@@ -1624,6 +1646,24 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     return lastV2Bodies;
   }
 
+  function resolveBakedVolume(desc: V2PhenomenonDescriptor): GPUBindGroup {
+    if (desc.kind === 'nebula' && desc.renderAsset?.kind === 'nebula-volume' && desc.renderAsset.uri) {
+      const loaded = nebulaVolumeCache.getOrRequest(desc.renderAsset.uri);
+      if (loaded) {
+        volBoxGainScratch[0] = loaded.header.aspectX;
+        volBoxGainScratch[1] = loaded.header.aspectY;
+        volBoxGainScratch[2] = loaded.header.aspectZ;
+        volBoxGainScratch[3] = loaded.header.emissionGain;
+        return loaded.bindGroup;
+      }
+    }
+    volBoxGainScratch[0] = 0;
+    volBoxGainScratch[1] = 0;
+    volBoxGainScratch[2] = 0;
+    volBoxGainScratch[3] = 0;
+    return nebulaVolumeCache.fallbackBindGroup;
+  }
+
   function writePhenomenon(
     time: number,
     width: number,
@@ -1631,11 +1671,27 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     frameSpinTime?: number,
   ): void {
     volPhenomDrawBindGroups.length = 0;
+    volPhenomVolBindGroups.length = 0;
     sharpBehindVolBindGroups.length = 0;
+    sharpBehindVolVolBindGroups.length = 0;
     sharpPhenomDrawBindGroups.length = 0;
-    if (options.precision) return;
+    sharpPhenomVolBindGroups.length = 0;
+    const clearFgStarClip = (): void => {
+      if (galaxyParams[36] !== 0) {
+        galaxyParams.fill(0, 36, 40);
+        device.queue.writeBuffer(galaxyUniform, 36 * 4, galaxyParams, 36, 4);
+      }
+    };
+    fgStarBindGroupActive = false;
+    if (options.precision) {
+      clearFgStarClip();
+      return;
+    }
     const phenom = options.phenomenon ?? null;
-    if (!phenom && nearbyPhenomena.length === 0) return;
+    if (!phenom && nearbyPhenomena.length === 0) {
+      clearFgStarClip();
+      return;
+    }
 
     const aspect = width / Math.max(1, height);
     const animTime = frameSpinTime ?? (options.getSpinTime ? wrapSpinTimeS(options.getSpinTime()) : time);
@@ -1658,20 +1714,29 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     const nodeOffZ = options.nodeOffsetM?.z ?? 0;
     const drawList = phenomDrawListScratch;
     drawList.length = 0;
+    let nearestVolCutoffM = Infinity;
+    const considerVolCutoff = (dist: number, radiusM: number, opacity: number, kind: V2PhenomenonDescriptor['kind']): void => {
+      if (!isVolumetricPhenomenonKind(kind) || opacity <= 0.08 || dist >= 1_500 * LY_M) return;
+      const cutM = Math.max(0.05 * LY_M, dist - radiusM * 0.22);
+      if (cutM < nearestVolCutoffM) nearestVolCutoffM = cutM;
+    };
     const pushDrawEntry = (
       bindGroup: GPUBindGroup,
+      volBindGroup: GPUBindGroup,
       dist: number,
       volumetric: boolean,
     ): void => {
       const slot = phenomDrawPool[drawList.length];
       if (!slot) return;
       slot.bindGroup = bindGroup;
+      slot.volBindGroup = volBindGroup;
       slot.dist = dist;
       slot.volumetric = volumetric;
       drawList.push(slot);
     };
 
     if (phenom && !isTransparentLandmarkAnchor(phenom)) {
+      const volBg = resolveBakedVolume(phenom);
       writePhenomenonUniform(
         phenomenonParams,
         phenom,
@@ -1681,11 +1746,15 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
         phenomenonOpacity,
         undefined,
         sharedView,
+        volBoxGainScratch,
       );
       device.queue.writeBuffer(phenomenonUniform, 0, phenomenonParams);
+      const dist = Math.sqrt(camera.x * camera.x + camera.y * camera.y + camera.z * camera.z);
+      considerVolCutoff(dist, phenom.radiusM, phenomenonOpacity, phenom.kind);
       pushDrawEntry(
         phenomenonBindGroup,
-        Math.sqrt(camera.x * camera.x + camera.y * camera.y + camera.z * camera.z),
+        volBg,
+        dist,
         isVolumetricPhenomenonKind(phenom.kind),
       );
     }
@@ -1805,6 +1874,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
         const entry = selected[i]!;
         if (entry.opacity <= 0.001 || isTransparentLandmarkAnchor(entry.target.desc)) continue;
         const slot = nearbyPhenomSlots[i]!;
+        const volBg = resolveBakedVolume(entry.target.desc);
         writePhenomenonUniform(
           slot.params,
           entry.target.desc,
@@ -1814,10 +1884,13 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
           entry.opacity,
           entry.liveOffsetM,
           sharedView,
+          volBoxGainScratch,
         );
         device.queue.writeBuffer(slot.uniform, 0, slot.params);
+        considerVolCutoff(entry.dist, entry.target.desc.radiusM, entry.opacity, entry.target.desc.kind);
         pushDrawEntry(
           slot.bindGroup,
+          volBg,
           entry.dist,
           isVolumetricPhenomenonKind(entry.target.desc.kind),
         );
@@ -1830,6 +1903,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
       const entry = drawList[i]!;
       if (entry.volumetric) {
         volPhenomDrawBindGroups.push(entry.bindGroup);
+        volPhenomVolBindGroups.push(entry.volBindGroup);
         if (entry.dist < nearestVolDist) nearestVolDist = entry.dist;
       }
     }
@@ -1838,9 +1912,35 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
       if (entry.volumetric) continue;
       if (volPhenomDrawBindGroups.length > 0 && entry.dist > nearestVolDist) {
         sharpBehindVolBindGroups.push(entry.bindGroup);
+        sharpBehindVolVolBindGroups.push(entry.volBindGroup);
       } else {
         sharpPhenomDrawBindGroups.push(entry.bindGroup);
+        sharpPhenomVolBindGroups.push(entry.volBindGroup);
       }
+    }
+
+    if (
+      volPhenomDrawBindGroups.length > 0 &&
+      nearestVolCutoffM < 1_500 * LY_M &&
+      lastGalaxy !== null &&
+      lastGalaxy.count > 0 &&
+      lastGalaxyScaleM > 0
+    ) {
+      const fgCutoffUnits = nearestVolCutoffM / lastGalaxyScaleM;
+      galaxyParams[36] = fgCutoffUnits;
+      galaxyParams[37] = 0;
+      device.queue.writeBuffer(galaxyUniform, 36 * 4, galaxyParams, 36, 4);
+
+      fgGalaxyParams.set(galaxyParams);
+      fgGalaxyParams[36] = 0;
+      fgGalaxyParams[37] = fgCutoffUnits;
+      fgGalaxyParams[38] = 0;
+      fgGalaxyParams[39] = 0;
+      device.queue.writeBuffer(fgGalaxyUniform, 0, fgGalaxyParams);
+      fgStarBindGroupActive = true;
+    } else if (galaxyParams[36] !== 0) {
+      galaxyParams.fill(0, 36, 40);
+      device.queue.writeBuffer(galaxyUniform, 36 * 4, galaxyParams, 36, 4);
     }
   }
 
@@ -2511,27 +2611,31 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
       frameDrawCalls += 1;
     }
 
-    if (sharpBehindVolBindGroups.length > 0 && !options.precision) {
-      pass.setPipeline(phenomenonPipeline);
-      pass.setBindGroup(1, phenomenonLutBindGroup);
-      for (const bindGroup of sharpBehindVolBindGroups) {
-        pass.setBindGroup(0, bindGroup);
-        pass.draw(6);
+    const encodePhenomenonBatch = (
+      targetPass: GPURenderPassEncoder,
+      pipeline: GPURenderPipeline,
+      drawGroups: readonly GPUBindGroup[],
+      volGroups: readonly GPUBindGroup[],
+    ): void => {
+      targetPass.setPipeline(pipeline);
+      targetPass.setBindGroup(1, phenomenonLutBindGroup);
+      for (let idx = 0; idx < drawGroups.length; idx += 1) {
+        targetPass.setBindGroup(0, drawGroups[idx]!);
+        targetPass.setBindGroup(2, volGroups[idx]!);
+        targetPass.draw(6);
         frameDrawCalls += 1;
       }
+    };
+
+    if (sharpBehindVolBindGroups.length > 0 && !options.precision) {
+      encodePhenomenonBatch(pass, phenomenonPipeline, sharpBehindVolBindGroups, sharpBehindVolVolBindGroups);
     }
 
     if (hasVolPhenom) {
       pass.end();
 
       const { pass: volPass } = volumetricPass.beginHalfResPass(encoder, width, height);
-      volPass.setPipeline(volPhenomenonPipeline);
-      volPass.setBindGroup(1, phenomenonLutBindGroup);
-      for (const bindGroup of volPhenomDrawBindGroups) {
-        volPass.setBindGroup(0, bindGroup);
-        volPass.draw(6);
-        frameDrawCalls += 1;
-      }
+      encodePhenomenonBatch(volPass, volPhenomenonPipeline, volPhenomDrawBindGroups, volPhenomVolBindGroups);
       volPass.end();
 
       volumetricPass.encodeBilateralUpsample(
@@ -2569,14 +2673,18 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
       });
     }
 
+    if (fgStarBindGroupActive && lastGalaxy && lastGalaxy.count > 0 && !options.precision) {
+      pass.setPipeline(fgStarPipeline);
+      pass.setBindGroup(0, fgGalaxyBindGroup);
+      pass.setBindGroup(1, skyBindGroup);
+      pass.setBindGroup(2, phenomenonLutBindGroup);
+      pass.setVertexBuffer(0, galaxyInstanceBuffer);
+      pass.draw(6, lastGalaxy.count);
+      frameDrawCalls += 1;
+    }
+
     if (sharpPhenomDrawBindGroups.length > 0 && !options.precision) {
-      pass.setPipeline(phenomenonPipeline);
-      pass.setBindGroup(1, phenomenonLutBindGroup);
-      for (const bindGroup of sharpPhenomDrawBindGroups) {
-        pass.setBindGroup(0, bindGroup);
-        pass.draw(6);
-        frameDrawCalls += 1;
-      }
+      encodePhenomenonBatch(pass, phenomenonPipeline, sharpPhenomDrawBindGroups, sharpPhenomVolBindGroups);
     }
 
     if ((system || activeSceneUsesApproach) && lastScene) {
@@ -2834,6 +2942,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
       if (disposed || token !== reloadToken) return;
       galaxyPipeline = next.galaxyPipeline;
       galaxyCompositePipeline = next.galaxyCompositePipeline;
+      fgStarPipeline = next.fgStarPipeline;
       generation += 1;
       options.onPipeline(generation, null);
       console.info(`[ugb] galaxy rebuilt → pipeline generation ${generation}`);
@@ -3633,8 +3742,10 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     sceneUniform.destroy();
     galaxyUniform.destroy();
     fieldUniform.destroy();
+    fgGalaxyUniform.destroy();
     v2BodyUniform.destroy();
     phenomenonUniform.destroy();
+    nebulaVolumeCache.dispose();
     for (const slot of nearbyPhenomSlots) {
       slot.uniform.destroy();
     }
@@ -3860,27 +3971,32 @@ async function buildGalaxyPipelines(
   source: string,
   layout: GPUPipelineLayout,
   compositeLayout: GPUPipelineLayout,
-): Promise<{ galaxyPipeline: GPURenderPipeline; galaxyCompositePipeline: GPURenderPipeline }> {
+): Promise<{
+  galaxyPipeline: GPURenderPipeline;
+  galaxyCompositePipeline: GPURenderPipeline;
+  fgStarPipeline: GPURenderPipeline;
+}> {
   const module = await compileModule(device, 'galaxy', skyDustSource + source);
+  const starVertex: GPUVertexState = {
+    module,
+    entryPoint: 'vs_star',
+    buffers: [
+      {
+        arrayStride: GALAXY_INSTANCE_FLOATS * 4,
+        stepMode: 'instance',
+        attributes: [
+          { shaderLocation: 0, offset: 0, format: 'float32x3' },
+          { shaderLocation: 1, offset: 3 * 4, format: 'float32' },
+          { shaderLocation: 2, offset: 4 * 4, format: 'float32x4' },
+        ],
+      },
+    ],
+  };
   const galaxyPipeline = await guardPipeline(device, 'galaxy', () =>
     device.createRenderPipelineAsync({
       label: 'galaxy impostors',
       layout,
-      vertex: {
-        module,
-        entryPoint: 'vs_star',
-        buffers: [
-          {
-            arrayStride: GALAXY_INSTANCE_FLOATS * 4,
-            stepMode: 'instance',
-            attributes: [
-              { shaderLocation: 0, offset: 0, format: 'float32x3' },
-              { shaderLocation: 1, offset: 3 * 4, format: 'float32' },
-              { shaderLocation: 2, offset: 4 * 4, format: 'float32x4' },
-            ],
-          },
-        ],
-      },
+      vertex: starVertex,
       fragment: {
         module,
         entryPoint: 'fs_star',
@@ -3895,6 +4011,28 @@ async function buildGalaxyPipelines(
         ],
       },
       primitive: { topology: 'triangle-list', cullMode: 'none' },
+    }),
+  );
+  const fgStarPipeline = await guardPipeline(device, 'galaxy fg stars', () =>
+    device.createRenderPipelineAsync({
+      label: 'galaxy foreground stars',
+      layout,
+      vertex: starVertex,
+      fragment: {
+        module,
+        entryPoint: 'fs_star_fg',
+        targets: [
+          {
+            format: SCENE_HDR_FORMAT,
+            blend: {
+              color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+              alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+            },
+          },
+        ],
+      },
+      primitive: { topology: 'triangle-list', cullMode: 'none' },
+      depthStencil: { format: DEPTH_FORMAT, depthWriteEnabled: false, depthCompare: 'always' },
     }),
   );
   const galaxyCompositePipeline = await guardPipeline(device, 'galaxy composite', () =>
@@ -3919,7 +4057,7 @@ async function buildGalaxyPipelines(
       depthStencil: { format: DEPTH_FORMAT, depthWriteEnabled: false, depthCompare: 'always' },
     }),
   );
-  return { galaxyPipeline, galaxyCompositePipeline };
+  return { galaxyPipeline, galaxyCompositePipeline, fgStarPipeline };
 }
 
 async function buildGalaxyBodyPipelines(

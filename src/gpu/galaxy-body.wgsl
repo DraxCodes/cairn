@@ -16,6 +16,7 @@ struct Galaxy {
   frame_info: vec4f,
   disc_centre_radius: vec4f,
   disc_normal_spin: vec4f,
+  fg_clip: vec4f,
 };
 
 @group(0) @binding(0) var<uniform> galaxy: Galaxy;

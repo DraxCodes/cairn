@@ -368,17 +368,26 @@ describe('v2-phenomenon-scene', () => {
     expect(kept).toEqual(['curated-rosette', 'openngc-far']);
   });
 
-  it('packs 72-float light pocket uniforms and resolves dedicated POI subkinds 12, 13, and 14', () => {
+  it('packs 76-float light pocket and volumeBoxGain uniforms and resolves dedicated POI subkinds 12, 13, and 14', () => {
     const nebAddr = findNodeOfKind('nebula');
     const desc = resolveV2Phenomenon('ugb-0', nebAddr)!;
     const buf = new Float32Array(PHENOMENON_FLOATS);
-    expect(PHENOMENON_FLOATS).toBe(72);
+    expect(PHENOMENON_FLOATS).toBe(76);
     writePhenomenonUniform(buf, desc, defaultPhenomenonCamera(desc), 16 / 9, 12.5);
     for (let i = 0; i < PHENOMENON_FLOATS; i += 1) {
       expect(Number.isFinite(buf[i]!)).toBe(true);
     }
     expect(desc.lights?.length ?? 0).toBeGreaterThanOrEqual(1);
     expect(buf[55]).toBeGreaterThan(0);
+    expect(buf[72]).toBe(0);
+    expect(buf[75]).toBe(0);
+
+    // Explicit baked volume bounding extents & emission gain pack into slots 72..75.
+    writePhenomenonUniform(buf, desc, defaultPhenomenonCamera(desc), 16 / 9, 12.5, 1, undefined, undefined, [1.38, 1.38, 0.78, 2.45]);
+    expect(buf[72]).toBeCloseTo(1.38, 5);
+    expect(buf[73]).toBeCloseTo(1.38, 5);
+    expect(buf[74]).toBeCloseTo(0.78, 5);
+    expect(buf[75]).toBeCloseTo(2.45, 5);
 
     // Non-light phenomenon zeroes out unused pocket slots.
     const bhAddr = findNodeOfKind('black-hole');

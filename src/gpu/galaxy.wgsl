@@ -22,6 +22,9 @@ struct Galaxy {
   disc_centre_radius: vec4f,
   // xyz: disc plane unit normal, w: core angular drift speed (rad/s; 0 disables rotation).
   disc_normal_spin: vec4f,
+  // x: min camera dist (display units) for inclusion (>0 culls nearer stars from bg pass)
+  // y: max camera dist (display units) for inclusion (>0 culls farther stars from fg pass)
+  fg_clip: vec4f,
 };
 
 @group(0) @binding(0) var<uniform> galaxy: Galaxy;
@@ -86,6 +89,18 @@ fn vs_star(
     }
   }
 
+  let clip_dist = length(rotated_center);
+  if (
+    (galaxy.fg_clip.x > 0.0 && clip_dist < galaxy.fg_clip.x) ||
+    (galaxy.fg_clip.y > 0.0 && clip_dist >= galaxy.fg_clip.y)
+  ) {
+    var out: StarOut;
+    out.position = vec4f(2.0, 2.0, 2.0, 1.0);
+    out.color = vec4f(0.0);
+    out.uv = vec2f(0.0);
+    return out;
+  }
+
   let world = rotated_center
     + galaxy.camera_right.xyz * corner.x * scaled_radius
     + galaxy.camera_up.xyz * corner.y * scaled_radius;
@@ -148,40 +163,66 @@ fn vs_star(
   return out;
 }
 
-@fragment
-fn fs_star(in: StarOut) -> @location(0) vec4f {
+fn eval_star_quad_radiance(in: StarOut) -> vec4f {
   let d = length(in.uv);
   if (d > 1.0) {
-    discard;
+    return vec4f(0.0);
   }
-
-  // Two profiles, blended by `frame_info.x` (the sprite's `resolve`, *not* `lod`):
-  //
-  // - `wide` is the boot sprite: 28% of peak intensity spread across a 9.7 px quad, so the 55k
-  //   disc stars overlap into the smooth dust band behind the orrery (ADR-0015 pins that frame).
-  // - `tight` is a resolved star: a luminous core that reaches half intensity inside ~0.3 of the
-  //   quad, plus a small `(1−r²)⁴` halo that bridges a gap at full density without filling the
-  //   space between stars.
-  //
-  // At `resolve` 0 every star is the wide sprite on the wide footprint and Layer 2's frame is
-  // bit-for-bit what it was. At `resolve` 1 every star is a resolved point. The CPU keeps the flux
-  // constant across the blend (`galaxyGain`), so the band does not brighten or dim as it resolves.
-  //
-  // The blend keys on `resolve` rather than `lod` because `lod` falls to 0 when the camera enters
-  // the disc: keying on it meant flying inward reverted every star to the 9.7 px boot blob and the
-  // approach dissolved into grain. `resolve` never falls once the camera has left the system.
   let r = clamp(d, 0.0, 1.0);
   let edge = 1.0 - r * r;
   let w = edge * edge;
   let sprite = clamp(galaxy.frame_info.x, 0.0, 1.0);
-
   let wide = exp(-r * r * 3.2) * w * 0.72 + w * 0.28;
   let tight = exp(-r * r * 7.5) * w * 0.93 + w * w * 0.07;
   let shape = mix(wide, tight, sprite);
-
-  // Additive into rgba16float HDR: alpha is the reveal, not opacity.
   let intensity = in.color.a * galaxy.frame_info.y * galaxy.frame_info.z;
-  return vec4f(in.color.rgb * intensity * shape, 1.0);
+  return vec4f(in.color.rgb * (intensity * shape), 1.0);
+}
+
+@fragment
+fn fs_star(in: StarOut) -> @location(0) vec4f {
+  // Two profiles blended by `frame_info.x` (`resolve`): wide boot sprite vs tight resolved pinpoint.
+  let star = eval_star_quad_radiance(in);
+  if (star.a <= 0.0) {
+    discard;
+  }
+  return star;
+}
+
+fn tone_map_star_radiance(hdr: vec3f, sprite: f32) -> vec4f {
+  let lum = dot(hdr, vec3f(0.2126, 0.7152, 0.0722));
+  if (lum <= 1e-6) {
+    return vec4f(0.0);
+  }
+  let knee = 0.38;
+  let ceil_lum = mix(0.79, 0.86, sprite);
+  var mapped_lum = lum;
+  if (lum > knee) {
+    let excess = lum - knee;
+    let headroom = ceil_lum - knee;
+    mapped_lum = knee + headroom * (excess / (excess + headroom));
+  }
+  var color = hdr * (mapped_lum / lum);
+  let desat_lo = mix(0.75, 0.45, sprite);
+  let desat_hi = mix(4.5, 2.8, sprite);
+  let desat_max = mix(0.55, 0.72, sprite);
+  let desat = smoothstep(desat_lo, desat_hi, lum) * desat_max;
+  let warm_core = mix(vec3f(1.0, 0.94, 0.82), vec3f(1.0, 0.96, 0.90), sprite) * mapped_lum;
+  color = mix(color, warm_core, desat);
+  let lin_color = pow(max(color, vec3f(0.0)), vec3f(2.05));
+  let hdr_excess = max(0.0, lum - 0.55);
+  let core_boost = 1.0 + 1.85 * (hdr_excess / (hdr_excess + 1.6)) * (0.35 + 0.65 * sprite);
+  return vec4f(lin_color * core_boost, mapped_lum);
+}
+
+@fragment
+fn fs_star_fg(in: StarOut) -> @location(0) vec4f {
+  let star = eval_star_quad_radiance(in);
+  if (star.a <= 0.0) {
+    discard;
+  }
+  let sprite = clamp(galaxy.frame_info.x, 0.0, 1.0);
+  return vec4f(tone_map_star_radiance(star.rgb, sprite).rgb, 0.0);
 }
 
 @vertex
@@ -197,48 +238,12 @@ fn vs_composite(@builtin(vertex_index) index: u32) -> @builtin(position) vec4f {
 @fragment
 fn fs_composite(@builtin(position) frag: vec4f) -> @location(0) vec4f {
   let hdr = textureLoad(galaxy_hdr, vec2i(frag.xy), 0).rgb;
-  let lum = dot(hdr, vec3f(0.2126, 0.7152, 0.0722));
-  if (lum <= 1e-6) {
+  let sprite = clamp(galaxy.frame_info.x, 0.0, 1.0);
+  let mapped = tone_map_star_radiance(hdr, sprite);
+  if (mapped.a <= 1e-6) {
     return vec4f(0.0, 0.0, 0.0, 0.0);
   }
-
-  let sprite = clamp(galaxy.frame_info.x, 0.0, 1.0);
-  // Galaxy-only soft-shoulder HDR tone curve:
-  // - Exact linear identity below `knee` (lanes, faint stars, and boot dust band untouched).
-  // - At `resolve == 0`, matches the pinned Layer 2 baseline bit-for-bit (`ceil_lum = 0.79`, `peak = 0.93`).
-  // - At resolved scales, lifts photographic headroom slightly while rolling bulge highlights to warm ivory.
-  let knee = 0.38;
-  let ceil_lum = mix(0.79, 0.86, sprite);
-  var mapped_lum = lum;
-  if (lum > knee) {
-    let excess = lum - knee;
-    let headroom = ceil_lum - knee;
-    mapped_lum = knee + headroom * (excess / (excess + headroom));
-  }
-
-  var color = hdr * (mapped_lum / lum);
-
-  // Photographic warm-ivory highlight roll-off in the core only: avoids harsh per-channel
-  // orange-to-yellow clipping while preserving arm/lane hue separation in mid-tones.
-  let desat_lo = mix(0.75, 0.45, sprite);
-  let desat_hi = mix(4.5, 2.8, sprite);
-  let desat_max = mix(0.55, 0.72, sprite);
-  let desat = smoothstep(desat_lo, desat_hi, lum) * desat_max;
-  let warm_core = mix(vec3f(1.0, 0.94, 0.82), vec3f(1.0, 0.96, 0.90), sprite) * mapped_lum;
-  color = mix(color, warm_core, desat);
-
-  // Convert perceptual curve to linear scene HDR while giving dense galactic cores/stars smooth
-  // HDR headroom so AgX + bloom give luminous cores without lifting faint spiral lanes.
-  let lin_color = pow(max(color, vec3f(0.0)), vec3f(2.05));
-  let hdr_excess = max(0.0, lum - 0.55);
-  let core_boost = 1.0 + 1.85 * (hdr_excess / (hdr_excess + 1.6)) * (0.35 + 0.65 * sprite);
-  color = lin_color * core_boost;
-
-  // Premultiplied-alpha optical depth gated by the sprite's resolve: at resolve 0 or in dark
-  // lanes, alpha is 0 (pure additive over sky); in the dense luminous core once the field is
-  // resolved, background infinity stars are occluded behind the bulge so they never poke clipped
-  // 1 px pinpricks through it.
   let band_w = clamp(sky_params.cam_forward.w, 0.0, 1.0);
-  let core_alpha = smoothstep(0.08, 0.48, mapped_lum) * sprite * (1.0 - 0.82 * band_w);
-  return vec4f(color, core_alpha);
+  let core_alpha = smoothstep(0.08, 0.48, mapped.a) * sprite * (1.0 - 0.82 * band_w);
+  return vec4f(mapped.rgb, core_alpha);
 }

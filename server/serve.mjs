@@ -16,6 +16,7 @@ const MIME_TYPES = {
   '.webp': 'image/webp',
   '.wgsl': 'text/plain; charset=utf-8',
   '.glb': 'model/gltf-binary',
+  '.cvol': 'application/octet-stream',
 };
 
 const rootDir = process.cwd();

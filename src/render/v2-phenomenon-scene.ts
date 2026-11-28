@@ -8,7 +8,9 @@ import { orbitTo } from '../input/orbit-controls';
 import { fnv1a32 } from '../lib/hash';
 import type { Camera } from '../state/url-state';
 import { resolveSystem } from '../universe/authored';
+import { DEFAULT_CATALOG_REGISTRY } from '../universe/catalog';
 import { LY_M } from '../universe/disc';
+import { ACTIVE_WORLD_CACHE, type RenderAssetRef } from '../universe/persistence';
 import {
   V2_OBJECT_DEPTH,
   blackHoleRecipe,
@@ -45,8 +47,8 @@ export type PhenomenonKind =
   | 'megastructure'
   | 'rogue-planet';
 
-/** 72 floats (288 bytes): mat4 + 14 vec4f. */
-export const PHENOMENON_FLOATS = 72;
+/** 76 floats (304 bytes): mat4 + 15 vec4f. */
+export const PHENOMENON_FLOATS = 76;
 export const PHENOMENON_BYTES = PHENOMENON_FLOATS * 4;
 
 const NEAR_UNITS = 0.002;
@@ -120,6 +122,14 @@ export interface V2PhenomenonDescriptor {
   readonly seedSalt: number;
   readonly lights?: readonly NebulaLightPocket[];
   readonly parentMorphologyCode?: number;
+  readonly renderAsset?: RenderAssetRef;
+}
+
+function resolveNebulaRenderAsset(address: Address): RenderAssetRef | undefined {
+  return (
+    ACTIVE_WORLD_CACHE.nodeByAddr(address)?.renderAsset ??
+    DEFAULT_CATALOG_REGISTRY.nodeByAddress(address)?.entry.renderAsset
+  );
 }
 
 function buildDescriptor(
@@ -132,6 +142,7 @@ function buildDescriptor(
 
   if (kind === 'nebula') {
     const r = nebulaRecipe(seed, address);
+    const renderAsset = resolveNebulaRenderAsset(address);
     return {
       kind,
       address,
@@ -149,6 +160,7 @@ function buildDescriptor(
       colorC: r.outerColor,
       seedSalt: salt,
       lights: selectNebulaLightPockets(seed, address),
+      ...(renderAsset ? { renderAsset } : {}),
     };
   }
 
@@ -442,6 +454,7 @@ export function writePhenomenonUniform(
   opacity: number = 1,
   centerOffsetM: Vec3 = { x: 0, y: 0, z: 0 },
   sharedView?: { readonly basis: CameraBasis; readonly viewProj: Float32Array },
+  volumeBoxGain?: readonly [number, number, number, number],
 ): void {
   const scaleM = Math.max(desc.radiusM, 1);
   const basis = sharedView?.basis ?? cameraBasis(camera.yaw, camera.pitch);
@@ -525,6 +538,11 @@ export function writePhenomenonUniform(
       out[base + 7] = 0;
     }
   }
+
+  out[72] = volumeBoxGain?.[0] ?? 0;
+  out[73] = volumeBoxGain?.[1] ?? 0;
+  out[74] = volumeBoxGain?.[2] ?? 0;
+  out[75] = volumeBoxGain?.[3] ?? 0;
 }
 
 /**

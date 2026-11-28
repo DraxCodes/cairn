@@ -5,6 +5,7 @@
 import type { Address } from '../../frame/address';
 import type { Vec3 } from '../disc';
 import type { RootPosition } from '../layout';
+import type { RenderAssetRef } from '../persistence/types';
 import type { StarSystem } from '../system';
 import type {
   BlackHoleRecipe,
@@ -135,6 +136,7 @@ export interface CatalogNodeEntry {
     readonly planets?: readonly CatalogStarPlanetSpec[];
   };
   readonly pois?: readonly CatalogPoiEntry[];
+  readonly renderAsset?: RenderAssetRef;
   readonly meta?: CatalogMeta;
 }
 

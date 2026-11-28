@@ -7,6 +7,7 @@
     "subtitle": "diffuse star-forming nebula · Orion",
     "coord": { "galactic": { "lDeg": 209.01, "bDeg": -19.38, "distanceLy": 1344 } },
     "radiusLy": 12,
+    "renderAsset": { "kind": "nebula-volume", "uri": "/assets/packs/cairn-real-world/nebulae/m42-orion.cvol" },
     "nebulaRecipe": {
       "morphology": "diffuse",
       "cavityRadius": 0.24,
@@ -34,6 +35,7 @@
     "subtitle": "pillars star-forming region · Serpens",
     "coord": { "galactic": { "lDeg": 16.95, "bDeg": 0.79, "distanceLy": 5700 } },
     "radiusLy": 35,
+    "renderAsset": { "kind": "nebula-volume", "uri": "/assets/packs/cairn-real-world/nebulae/m16-eagle.cvol" },
     "nebulaRecipe": {
       "morphology": "pillars",
       "cavityRadius": 0.3,
@@ -109,6 +111,7 @@
     "subtitle": "IC 434 ionization wall & dark headland · Orion",
     "coord": { "galactic": { "lDeg": 206.95, "bDeg": -16.79, "distanceLy": 1375 } },
     "radiusLy": 36,
+    "renderAsset": { "kind": "nebula-volume", "uri": "/assets/packs/cairn-real-world/nebulae/b33-horsehead.cvol" },
     "nebulaRecipe": {
       "morphology": "horsehead",
       "cavityRadius": 0.16,
