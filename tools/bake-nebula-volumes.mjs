@@ -1104,24 +1104,21 @@ function evaluateMacroBlocks(px, py, pz, blocks, aspect) {
   const ridgFine = sampleRidgedLUT(px * 2.1 + 0.41, py * 2.1, pz * 2.1 - 0.19);
   const billow = clamp(worl * 0.50 + f0 * 0.32 + f1 * 0.18, 0, 1);
 
-  // Turbulent 3D envelope: dissolves ragged tentacles organically into space without oval slicing or box clipping.
+  // Feathered 3D turbulent envelope: dense core with ragged streamers fading seamlessly into the WGSL ISM skirt (no sharp box/pillow rim).
   const rBox = Math.max(
-    Math.abs(px) / (aspect[0] * 0.96),
-    Math.abs(py) / (aspect[1] * 0.96),
-    Math.abs(pz) / (aspect[2] * 0.96),
+    Math.abs(px) / (aspect[0] * 0.98),
+    Math.abs(py) / (aspect[1] * 0.98),
+    Math.abs(pz) / (aspect[2] * 0.98),
   );
   const rSph = Math.hypot(
-    px / (aspect[0] * 0.98),
-    py / (aspect[1] * 0.98),
-    pz / (aspect[2] * 0.98),
+    px / (aspect[0] * 1.02),
+    py / (aspect[1] * 1.02),
+    pz / (aspect[2] * 1.02),
   );
-  const boxEdge =
-    rSph * 0.65 +
-    rBox * 0.35 +
-    (f0 - 0.5) * 0.30 +
-    (worl - 0.5) * 0.22 +
-    (ridg - 0.5) * 0.12;
-  const outerEnv = smoothstep(1.08, 0.74, boxEdge) * smoothstep(1.0, 0.87, rBox);
+  const envNoise = (f0 - 0.5) * 0.44 + (worl - 0.5) * 0.28 + (ridg - 0.5) * 0.22;
+  const boxEdge = rSph * 0.66 + rBox * 0.34 + envNoise;
+  const outerStreamer = 0.44 + 0.56 * smoothstep(0.26, 0.78, ridg * 0.58 + f1 * 0.42);
+  const outerEnv = smoothstep(1.04, 0.40, boxEdge) * smoothstep(0.99, 0.75, rBox) * outerStreamer;
   if (outerEnv <= 0.002) {
     return { dust: 0, gas: 0, tintR: 0.85, tintG: 0.32, tintB: 0.44 };
   }
@@ -1186,11 +1183,22 @@ function evaluateMacroBlocks(px, py, pz, blocks, aspect) {
         smoothstep(scR, scR * 0.45, Math.hypot(px - scX, py - scY)) *
           smoothstep(scZ, scZ + 0.14, pz);
 
+      let archBayClear = 1;
+      if (blk.bayCarve) {
+        const bc = blk.bayCarve.center;
+        const br = blk.bayCarve.radii;
+        const bDist =
+          Math.hypot((px - bc[0]) / br[0], (py - bc[1]) / br[1], (pz - bc[2]) / br[2]) +
+          (f0 - 0.5) * 0.28;
+        archBayClear = 1 - smoothstep(1.06, 0.36, bDist) * (blk.bayCarve.strength ?? 0.90);
+      }
+
       const str = 0.16 + 0.92 * Math.pow(smoothstep(0.36, 0.86, ridg * 0.62 + billow * 0.38), 1.65);
       const archShape =
         Math.max(shellBand * upperVault * 1.15 * (0.45 + 0.55 * zVault), Math.max(rightPillar * 0.92, leftPlume * 0.78)) *
         str *
-        archSightClear;
+        archSightClear *
+        archBayClear;
       const gVal = archShape * (blk.gasGain ?? 0.58);
       const dVal = archShape * smoothstep(0.44, 0.82, f1 * 0.55 + worlFine * 0.45) * (blk.dustGain ?? 0.08);
       gas = Math.max(gas, gVal);
@@ -1449,6 +1457,136 @@ function evaluateMacroBlocks(px, py, pz, blocks, aspect) {
         const glow = Math.exp(-nrWarped * nrWarped * 2.1) * (0.20 + 0.95 * ragged) * haloFade * (blk.gasGain ?? 0.48);
         gas = Math.max(gas, glow);
       }
+    } else if (blk.type === 'amphitheater-cavern') {
+      const [cx, cy, cz] = blk.center ?? [0, 0, 0];
+      const wx = px - cx + (f0 - 0.5) * 0.34 + (worl - 0.5) * 0.22 + (ridg - 0.5) * 0.14;
+      const wy = py - cy + (f1 - 0.5) * 0.28 + (ridg - 0.5) * 0.14;
+      const wz = pz - cz + (f0 - 0.5) * 0.34 + (worl - 0.5) * 0.22;
+      // Asymmetric swept canyon walls (NO circular doughnut!) opening forward & up into NGC 6611 bay
+      const armL = Math.exp(-Math.pow(Math.hypot((wx + 0.62) * 0.86, (wy + 0.08) * 0.72, (wz + 0.14) * 0.84) / 0.62, 2));
+      const armR = Math.exp(-Math.pow(Math.hypot((wx - 0.72) * 0.82, (wy - 0.12) * 0.74, (wz + 0.24) * 0.86) / 0.66, 2));
+      const backCliffs = Math.exp(-Math.pow(Math.hypot(wx * 0.72, (wy - 0.08) * 0.82, (wz + 0.54) * 0.94) / 0.74, 2));
+      const skyMouth =
+        smoothstep(0.68, 0.14, Math.hypot((wx + 0.04) * 1.05, (wy - 0.18) * 0.90)) *
+        smoothstep(-0.28, 0.24, wz);
+      const texContrast = Math.pow(smoothstep(0.32, 0.84, ridg * 0.52 + worl * 0.32 + f1 * 0.16), 1.65);
+      // Continuous ragged dark bedrock floor beneath [-0.08, -0.45..-1.05, 0.08] so pillars never float
+      const baseFloor =
+        smoothstep(-0.28, -0.78, wy + (f0 - 0.5) * 0.20) *
+        smoothstep(1.38, 0.32, Math.hypot((wx + 0.08) * 0.85, (wz - 0.06) * 0.95));
+      const cliffBody = Math.max(armL, Math.max(armR, backCliffs)) * texContrast * (1 - skyMouth * 0.86);
+      const cavGas =
+        Math.exp(-Math.pow(Math.hypot((wx - 0.04) * 0.92, (wy - 0.28) * 0.88, (wz + 0.10) * 0.92) / 0.68, 2)) *
+        Math.pow(smoothstep(0.30, 0.82, ridg * 0.58 + f1 * 0.42), 1.45) *
+        (blk.gasGain ?? 0.74);
+      const dWall = Math.max(cliffBody * 0.78, baseFloor * 0.96) * (0.45 + 0.55 * worl) * (blk.dustGain ?? 0.90);
+      const gWall = Math.max(cavGas * (1 - dWall * 0.62), cliffBody * 0.56);
+      gas = Math.max(gas, gWall);
+      dust = Math.max(dust, dWall);
+      const ionT = smoothstep(-0.22, 0.52, wy - Math.hypot(wx, wz) * 0.20);
+      addTint(blk.tintCavity ?? [0.16, 0.78, 0.94], cavGas * ionT * 1.65);
+      addTint(blk.tintWall ?? [0.98, 0.56, 0.18], (gWall * (1 - ionT * 0.6) + dWall * 0.45) * 1.25);
+      addTint(blk.tintOuter ?? [0.44, 0.14, 0.09], (baseFloor + cliffBody * 0.45) * 0.85);
+    } else if (blk.type === 'blister-cavity') {
+      const [cx, cy, cz] = blk.center ?? [0, 0, 0];
+      const wx = px - cx + (f0 - 0.5) * 0.34 + (worl - 0.5) * 0.24 + (ridg - 0.5) * 0.14;
+      const wy = py - cy + (f1 - 0.5) * 0.30 + (ridg - 0.5) * 0.16;
+      const wz = pz - cz + (f0 - 0.5) * 0.34 + (worl - 0.5) * 0.22;
+      // Sweeping asymmetric Orion butterfly-wing nebula with craggy dark rifts & crisp localized Trapezium cavity (ZERO cotton ball!)
+      const pWingE = Math.hypot((wx - 0.44) * 0.80, (wy - 0.08) * 0.96, (wz + 0.08) * 0.95);
+      const pWingW = Math.hypot((wx + 0.48) * 0.78, (wy - 0.14) * 0.92, (wz + 0.14) * 0.96);
+      const pSouth = Math.hypot((wx - 0.10) * 0.92, (wy + 0.46) * 0.88, (wz + 0.18) * 0.95);
+      const pM43 = Math.hypot((wx + 0.32) * 1.35, (wy - 0.62) * 1.25, (wz - 0.08) * 1.25);
+      const wingLobe =
+        Math.exp(-pWingE * pWingE * 2.2) * 0.85 +
+        Math.exp(-pWingW * pWingW * 2.0) * 0.88 +
+        Math.exp(-pSouth * pSouth * 2.4) * 0.80 +
+        Math.exp(-pM43 * pM43 * 3.8) * 0.62;
+      const cavCut = smoothstep(0.32, 0.08, Math.hypot(wx * 1.15, wy * 1.15, (wz - 0.08) * 1.05));
+      const filament = Math.pow(smoothstep(0.38, 0.88, ridg * 0.56 + worl * 0.26 + f1 * 0.18), 1.85);
+      const darkRift = Math.pow(smoothstep(0.46, 0.86, worl * 0.58 + f0 * 0.42), 1.65);
+      const frontOpen = 1 - smoothstep(-0.14, 0.38, wz) * smoothstep(0.50, 0.12, Math.hypot(wx, wy)) * 0.58;
+      const gBl = wingLobe * filament * (1 - cavCut * 0.68) * frontOpen * (blk.gasGain ?? 0.64);
+      const backDust = smoothstep(0.10, -0.52, wz) * Math.exp(-(wx * wx + wy * wy) * 0.85);
+      const dBl = Math.max(backDust * 0.72, wingLobe * darkRift * 0.62) * (0.45 + 0.55 * worlFine) * (blk.dustGain ?? 0.82);
+      gas = Math.max(gas, gBl);
+      dust = Math.max(dust, dBl);
+      const coreCyan = Math.exp(-Math.hypot(wx, wy, wz) * 2.4);
+      addTint(blk.tintInner ?? [0.22, 0.84, 0.96], gBl * coreCyan * 2.2);
+      addTint(blk.tintMid ?? [0.96, 0.24, 0.56], gBl * (1 - coreCyan * 0.55) * 1.8);
+      addTint(blk.tintOuter ?? [0.58, 0.08, 0.24], (wingLobe * (1 - coreCyan) + dBl * 0.6) * 1.2);
+    } else if (blk.type === 'carina-cliffs-complex') {
+      const wx = px + (f0 - 0.5) * 0.34 + (worl - 0.5) * 0.22 + (ridg - 0.5) * 0.12;
+      const wy = py + (f1 - 0.5) * 0.28 + (ridg - 0.5) * 0.14;
+      const wz = pz + (f0 - 0.5) * 0.34 + (worl - 0.5) * 0.20;
+      const rCar = Math.hypot(wx * 0.76, wy * 0.86, wz * 0.84);
+      // Undulating diagonal Cosmic Cliffs cutting irregularly through teal/amber canyon bays (NO 50/50 dome!)
+      const cliffLine = -0.14 + 0.28 * wx - 0.18 * wz + 0.16 * Math.sin(wx * 2.6 + wz * 1.4) + (f0 - 0.5) * 0.26;
+      const cliffDelta = wy - cliffLine;
+      const underCliff = smoothstep(0.14, -0.34, cliffDelta) * smoothstep(1.32, 0.26, Math.hypot(wx, wz));
+      const cliffCrest = Math.exp(-Math.pow(cliffDelta / 0.16, 2)) * Math.pow(smoothstep(0.32, 0.86, ridg * 0.6 + worl * 0.4), 1.45);
+      const cavBlue =
+        (Math.exp(-Math.pow(Math.hypot((wx - 0.20) * 0.9, (wy - 0.26) * 0.9, (wz + 0.12) * 0.9) / 0.70, 2)) +
+          Math.exp(-Math.pow(Math.hypot((wx + 0.28) * 1.0, (wy - 0.10) * 0.9, (wz + 0.22) * 0.9) / 0.64, 2)) * 0.72) *
+        Math.pow(smoothstep(0.30, 0.84, ridg * 0.55 + f1 * 0.45), 1.55);
+      const canyonFloor = Math.exp(-rCar * rCar * 1.35) * Math.pow(smoothstep(0.36, 0.86, worl * 0.5 + ridg * 0.5), 1.5) * 0.58;
+      const keyHoleGap = smoothstep(0.30, 0.08, Math.hypot(wx, wy, wz));
+      const gCar = Math.max(cavBlue * 0.88, cliffCrest * 1.05, canyonFloor) * (1 - keyHoleGap * 0.42) * (blk.gasGain ?? 0.76);
+      const dCar = Math.max(underCliff * 0.92, canyonFloor * smoothstep(0.45, 0.95, worlFine) * 0.75) * (0.45 + 0.55 * worl) * (blk.dustGain ?? 0.88);
+      gas = Math.max(gas, gCar);
+      dust = Math.max(dust, dCar);
+      addTint(blk.tintCavity ?? [0.20, 0.78, 0.96], cavBlue * 1.8);
+      addTint(blk.tintGold ?? [1.0, 0.48, 0.16], (cliffCrest * 1.75 + underCliff * 0.52));
+      addTint(blk.tintOuter ?? [0.58, 0.14, 0.10], (canyonFloor + dCar * 0.55) * 0.95);
+    } else if (blk.type === 'trifid-macro') {
+      const [cx, cy, cz] = blk.center ?? [0, -0.14, 0];
+      const [rcx, rcy, rcz] = blk.reflCenter ?? [-0.08, 0.56, 0.08];
+      const ex = px - cx + (f0 - 0.5) * 0.22 + (worl - 0.5) * 0.14;
+      const ey = py - cy + (f1 - 0.5) * 0.20 + (ridg - 0.5) * 0.10;
+      const ez = pz - cz + (f0 - 0.5) * 0.22 + (worl - 0.5) * 0.14;
+      const rEm = Math.hypot(ex * 1.12, ey * 1.10, ez * 1.14);
+      const ang = Math.atan2(ey, ex);
+      const laneW = Math.max(
+        Math.exp(-Math.pow(Math.sin((ang - 0.28) * 0.5) * rEm / 0.10, 2)),
+        Math.max(
+          Math.exp(-Math.pow(Math.sin((ang - 2.38) * 0.5) * rEm / 0.10, 2)),
+          Math.exp(-Math.pow(Math.sin((ang - 4.45) * 0.5) * rEm / 0.10, 2)),
+        ),
+      ) * smoothstep(0.05, 0.24, rEm) * smoothstep(0.95, 0.45, Math.abs(ez));
+      const cloudTex = Math.pow(smoothstep(0.30, 0.84, ridg * 0.5 + billow * 0.5), 1.45);
+      const emCloud = Math.exp(-rEm * rEm * 2.5) * (0.28 + 0.86 * cloudTex) * (1 - laneW * 0.88) * (blk.gasGain ?? 0.80);
+      const dLane = laneW * smoothstep(0.92, 0.25, rEm) * (0.50 + 0.50 * worlFine) * (blk.dustGain ?? 0.86);
+
+      const rx = px - rcx + (f0 - 0.5) * 0.24;
+      const ry = py - rcy + (f1 - 0.5) * 0.22;
+      const rz = pz - rcz + (f0 - 0.5) * 0.24;
+      const rRef = Math.hypot(rx * 1.18, ry * 1.12, rz * 1.18);
+      const refCloud = Math.exp(-rRef * rRef * 2.8) * (0.30 + 0.86 * (ridg * 0.6 + f1 * 0.4)) * (blk.gasGain ?? 0.80);
+
+      gas = Math.max(gas, emCloud, refCloud * 0.86);
+      dust = Math.max(dust, dLane);
+      addTint(blk.tintEmission ?? [1.0, 0.22, 0.44], emCloud * 2.1);
+      addTint(blk.tintReflection ?? [0.28, 0.72, 1.0], refCloud * 2.2);
+      addTint(blk.tintOuter ?? [0.56, 0.12, 0.28], (emCloud * smoothstep(0.35, 0.95, rEm) + dLane * 0.4));
+    } else if (blk.type === 'rosette-wreath') {
+      const [cx, cy, cz] = blk.center ?? [0, 0, 0];
+      const wx = px - cx + (f0 - 0.5) * 0.26 + (worl - 0.5) * 0.16;
+      const wy = py - cy + (f1 - 0.5) * 0.26 + (ridg - 0.5) * 0.14;
+      const wz = pz - cz + (f0 - 0.5) * 0.26 + (worl - 0.5) * 0.16;
+      const r3 = Math.hypot(wx * 0.92, wy * 0.96, wz * 0.96);
+      const cavR = blk.cavityRadius ?? 0.50;
+      const cavClear = smoothstep(cavR * 0.86, cavR * 1.38, r3 + (worl - 0.5) * 0.14);
+      const petalMod = 0.68 + 0.32 * Math.sin(Math.atan2(wy, wx) * 5.0 + wz * 1.6) * Math.cos(Math.atan2(wz, wx) * 3.0);
+      const texPetal = Math.pow(smoothstep(0.36, 0.86, ridg * 0.56 + f1 * 0.44), 1.68);
+      const wreathBand = Math.exp(-Math.pow((r3 - 0.84) / 0.34, 2)) * petalMod * cavClear * texPetal;
+      const gRos = wreathBand * (blk.gasGain ?? 0.72);
+      const dRos = wreathBand * smoothstep(cavR * 1.02, 0.98, r3) * (0.45 + 0.55 * worl) * (blk.dustGain ?? 0.84);
+      gas = Math.max(gas, gRos);
+      dust = Math.max(dust, dRos);
+      const rimT = smoothstep(cavR + 0.26, cavR + 0.02, r3);
+      addTint(blk.tintInner ?? [0.26, 0.82, 0.98], gRos * rimT * 1.9);
+      addTint(blk.tintPetal ?? [1.0, 0.18, 0.34], gRos * (1 - rimT * 0.55) * 1.75);
+      addTint(blk.tintOuter ?? [0.56, 0.10, 0.20], dRos * 0.85);
     }
   }
 
@@ -1580,6 +1718,169 @@ function evaluateHeroSample(lx, ly, lz, heroSpec) {
     const gas = clamp(rawGas * (1 - smoothstep(0.05, 0.22, dust)) * heroFeather, 0, 1.35);
 
     return { dust, gas };
+  }
+
+  if (heroSpec.type === 'hero-pillars-trio') {
+    const wx = lx + (f0 - 0.5) * 0.08 + (worl - 0.5) * 0.055 + (ridg - 0.5) * 0.032;
+    const wy = ly + (f1 - 0.5) * 0.07 + (worlFine - 0.5) * 0.042 + (ridg - 0.5) * 0.025;
+    const wz = lz + (f0 - 0.5) * 0.08 + (worl - 0.5) * 0.055 + (worlFine - 0.5) * 0.038;
+
+    // Pillar I (left/tallest, 7 ly) + forked knobby EGG fingers + 3D Z offset
+    let d1 = sdCapsuleTapered(wx, wy, wz, -0.44, -0.92, -0.08, -0.30, 0.14, 0.04, 0.23, 0.13);
+    d1 = smin(d1, sdCapsuleTapered(wx, wy, wz, -0.30, 0.14, 0.04, -0.24, 0.62, 0.10, 0.13, 0.105), 0.055);
+    d1 = smin(d1, sdEllipsoid(wx, wy, wz, -0.24, 0.60, 0.10, 0.135, 0.125, 0.125), 0.045);
+    d1 = smin(d1, sdCapsuleTapered(wx, wy, wz, -0.29, 0.58, 0.12, -0.37, 0.77, 0.15, 0.052, 0.024), 0.028);
+    d1 = smin(d1, sdCapsuleTapered(wx, wy, wz, -0.19, 0.56, 0.08, -0.13, 0.74, 0.05, 0.048, 0.022), 0.028);
+
+    // Pillar II (middle spire)
+    let d2 = sdCapsuleTapered(wx, wy, wz, 0.02, -0.92, 0.00, 0.08, 0.04, 0.06, 0.18, 0.095);
+    d2 = smin(d2, sdCapsuleTapered(wx, wy, wz, 0.08, 0.04, 0.06, 0.12, 0.36, 0.08, 0.095, 0.082), 0.045);
+    d2 = smin(d2, sdEllipsoid(wx, wy, wz, 0.13, 0.36, 0.08, 0.115, 0.105, 0.105), 0.038);
+    d2 = smin(d2, sdCapsuleTapered(wx, wy, wz, 0.10, 0.38, 0.09, 0.07, 0.52, 0.10, 0.042, 0.018), 0.024);
+
+    // Pillar III (right/compact eastern column)
+    let d3 = sdCapsuleTapered(wx, wy, wz, 0.36, -0.92, 0.04, 0.41, -0.12, 0.11, 0.16, 0.085);
+    d3 = smin(d3, sdCapsuleTapered(wx, wy, wz, 0.41, -0.12, 0.11, 0.42, 0.14, 0.14, 0.085, 0.076), 0.038);
+    d3 = smin(d3, sdEllipsoid(wx, wy, wz, 0.42, 0.13, 0.14, 0.098, 0.095, 0.095), 0.032);
+
+    // Shared sculptural base bridge blending smoothly into the dark M16 cavity wall
+    const baseFoot = sdEllipsoid(wx, wy, wz, 0.0, -0.82, -0.02, 0.62, 0.24, 0.32);
+    let d = Math.min(d1, Math.min(d2, d3));
+    d = smin(d, baseFoot, 0.10);
+    // Undercut concave erosions around mid-waists for dramatic 3D relief
+    d = smax(d, -sdEllipsoid(wx, wy, wz, -0.14, 0.18, 0.12, 0.12, 0.16, 0.20), 0.04);
+    d = smax(d, -sdEllipsoid(wx, wy, wz, 0.26, -0.02, 0.12, 0.11, 0.14, 0.18), 0.04);
+
+    const crag = (0.5 - worl) * 0.095 + (0.5 - worlFine) * 0.068 + (0.5 - ridg) * 0.044;
+    const dSculpt = d + crag;
+    const dustMask = smoothstep(0.036, -0.032, dSculpt);
+    const rimEvap = Math.exp(-Math.pow(dSculpt / 0.048, 2)) * (0.48 + 0.52 * ridg) * smoothstep(-0.62, 0.22, wy);
+    const skinBillow = mixVal(0.82, 1.0, smoothstep(0.18, 0.76, worl * 0.55 + worlFine * 0.45));
+    const dust = clamp(dustMask * mixVal(skinBillow, 1.0, smoothstep(-0.02, -0.14, dSculpt)) * feather, 0, 1);
+    const gas = clamp(rimEvap * 0.88 * feather * (1 - smoothstep(0.30, 0.80, dust)), 0, 1);
+    return { dust, gas };
+  }
+
+  if (heroSpec.type === 'hero-eagle-spire') {
+    const wx = lx + (f0 - 0.5) * 0.09 + (worl - 0.5) * 0.06;
+    const wy = ly + (f1 - 0.5) * 0.08 + (worlFine - 0.5) * 0.04;
+    const wz = lz + (f0 - 0.5) * 0.09 + (worl - 0.5) * 0.06;
+    let d = sdCapsuleTapered(wx, wy, wz, 0.04, -0.88, 0.02, -0.12, -0.18, -0.06, 0.34, 0.16);
+    d = smin(d, sdCapsuleTapered(wx, wy, wz, -0.12, -0.18, -0.06, 0.06, 0.38, 0.04, 0.16, 0.11), 0.06);
+    d = smin(d, sdCapsuleTapered(wx, wy, wz, 0.06, 0.38, 0.04, -0.04, 0.72, 0.08, 0.11, 0.048), 0.04);
+    d = smin(d, sdCapsuleTapered(wx, wy, wz, -0.06, 0.12, -0.02, -0.34, 0.26, 0.10, 0.08, 0.03), 0.04);
+    const crag = (0.5 - worl) * 0.095 + (0.5 - worlFine) * 0.062;
+    const dSculpt = d + crag;
+    const dust = clamp(smoothstep(0.038, -0.032, dSculpt) * feather, 0, 1);
+    const rimEvap = Math.exp(-Math.pow(dSculpt / 0.052, 2)) * (0.4 + 0.6 * ridg);
+    const gas = clamp(rimEvap * 0.90 * feather * (1 - smoothstep(0.30, 0.80, dust)), 0, 1);
+    return { dust, gas };
+  }
+
+  if (heroSpec.type === 'hero-orion-core') {
+    const wx = lx + (f0 - 0.5) * 0.16 + (worl - 0.5) * 0.11;
+    const wy = ly + (f1 - 0.5) * 0.16 + (ridg - 0.5) * 0.08;
+    const wz = lz + (f0 - 0.5) * 0.16 + (worl - 0.5) * 0.11;
+
+    // Orion Bar: crisp inclined ionization front diagonal shelf in +X/-Y
+    const barDist = (wx - 0.28) * 0.66 - (wy + 0.36) * 0.75;
+    const barMask =
+      Math.exp(-Math.pow(barDist / 0.11, 2)) *
+      smoothstep(0.75, 0.15, Math.hypot((wx - 0.28) * 0.7, (wy + 0.36) * 0.7, (wz - 0.10) * 0.85));
+    const barDust =
+      Math.exp(-Math.pow((barDist + 0.09) / 0.08, 2)) *
+      smoothstep(0.72, 0.22, Math.hypot(wx - 0.28, wy + 0.36, wz - 0.08)) *
+      (0.45 + 0.55 * worlFine);
+
+    // Fish's Mouth: narrow winding branching dark molecular fissure (NOT a floating round potato!)
+    let dMouth = sdCapsuleTapered(wx, wy, wz, 0.74, 0.44, 0.20, 0.32, 0.32, 0.24, 0.11, 0.055);
+    dMouth = smin(dMouth, sdCapsuleTapered(wx, wy, wz, 0.32, 0.32, 0.24, -0.02, 0.20, 0.26, 0.055, 0.024), 0.035);
+    dMouth = smin(dMouth, sdCapsuleTapered(wx, wy, wz, 0.48, 0.38, 0.22, 0.22, 0.54, 0.14, 0.065, 0.022), 0.03);
+    const mouthSculpt = dMouth + (0.5 - worlFine) * 0.075 + (0.5 - ridg) * 0.045;
+    const mouthDust = smoothstep(0.042, -0.028, mouthSculpt) * smoothstep(0.84, 0.38, rLocal);
+
+    const trapClear = smoothstep(0.16, 0.38, Math.hypot(wx + 0.25, wy - 0.09, wz + 0.12));
+    const barRim = barMask * (0.45 + 0.55 * (ridg * 0.6 + worlFine * 0.4)) * 1.15;
+    const dust = clamp(Math.max(mouthDust * 0.92, barDust * 0.42) * feather * trapClear, 0, 1);
+    const gas = clamp(barRim * feather * (1 - dust * 0.55) * trapClear, 0, 1.05);
+    return { dust, gas };
+  }
+
+  if (heroSpec.type === 'hero-keyhole') {
+    const wx = lx + (f0 - 0.5) * 0.14 + (worl - 0.5) * 0.095;
+    const wy = ly + (f1 - 0.5) * 0.14 + (worlFine - 0.5) * 0.075;
+    const wz = lz + (f0 - 0.5) * 0.14 + (worl - 0.5) * 0.095;
+    // Keyhole craggy branching dark molecular silhouette (lacy filament walls, no smooth pebble!)
+    let dKey = sdCapsuleTapered(wx, wy, wz, -0.18, 0.28, 0.14, -0.26, -0.14, 0.18, 0.12, 0.09);
+    dKey = smin(dKey, sdCapsuleTapered(wx, wy, wz, -0.26, -0.14, 0.18, -0.42, -0.68, 0.22, 0.09, 0.16), 0.05);
+    dKey = smin(dKey, sdCapsuleTapered(wx, wy, wz, -0.24, -0.04, 0.16, -0.54, 0.16, 0.08, 0.075, 0.025), 0.035);
+    const dKeySculpt = dKey + (0.5 - worl) * 0.105 + (0.5 - worlFine) * 0.068 + (0.5 - ridg) * 0.035;
+    const keyDust = smoothstep(0.042, -0.034, dKeySculpt) * smoothstep(0.86, 0.40, rLocal);
+    const rHom1 = Math.hypot((wx - 0.04) * 1.35, (wy - 0.08) * 1.15, (wz - 0.02) * 1.35);
+    const rHom2 = Math.hypot((wx + 0.04) * 1.35, (wy + 0.08) * 1.15, (wz + 0.02) * 1.35);
+    const homShell = Math.max(Math.exp(-Math.pow((rHom1 - 0.12) / 0.045, 2)), Math.exp(-Math.pow((rHom2 - 0.12) / 0.045, 2)));
+    const dust = clamp(keyDust * 0.94 * feather, 0, 1);
+    const gas = clamp((homShell * 1.0 + Math.exp(-Math.pow(dKeySculpt / 0.05, 2)) * 0.58) * feather * (1 - dust * 0.45), 0, 1.05);
+    return { dust, gas };
+  }
+
+  if (heroSpec.type === 'hero-mystic-mountain') {
+    const wx = lx + (f0 - 0.5) * 0.12 + (worl - 0.5) * 0.085;
+    const wy = ly + (f1 - 0.5) * 0.12 + (worlFine - 0.5) * 0.065;
+    const wz = lz + (f0 - 0.5) * 0.12 + (worl - 0.5) * 0.085;
+    let d = sdCapsuleTapered(wx, wy, wz, -0.06, -0.92, -0.02, -0.02, 0.06, 0.04, 0.40, 0.17);
+    d = smin(d, sdCapsuleTapered(wx, wy, wz, -0.02, 0.06, 0.04, 0.02, 0.62, 0.06, 0.17, 0.052), 0.055);
+    d = smin(d, sdCapsuleTapered(wx, wy, wz, 0.02, 0.18, 0.04, 0.36, 0.34, -0.08, 0.12, 0.032), 0.045);
+    d = smin(d, sdCapsuleTapered(wx, wy, wz, -0.04, -0.12, 0.02, -0.38, 0.14, 0.10, 0.13, 0.036), 0.045);
+    const dSculpt = d + (0.5 - worl) * 0.11 + (0.5 - worlFine) * 0.072 + (0.5 - ridg) * 0.042;
+    const bottomMerge = smoothstep(-0.96, -0.45, ly);
+    const dust = clamp(smoothstep(0.040, -0.036, dSculpt) * feather * bottomMerge, 0, 1);
+    const jetD = sdCapsuleTapered(wx, wy, wz, -0.26, 0.72, -0.02, 0.32, 0.52, 0.14, 0.028, 0.028);
+    const jetGas = smoothstep(0.042, -0.015, jetD) * (0.4 + 0.6 * f1) * 1.15;
+    const rimGas = Math.exp(-Math.pow(dSculpt / 0.048, 2)) * (0.4 + 0.6 * ridg) * 0.88;
+    const gas = clamp((rimGas + jetGas) * feather * (1 - dust * 0.55), 0, 1.15);
+    return { dust, gas };
+  }
+
+  if (heroSpec.type === 'hero-trifid-canyon') {
+    const wx = lx + (f0 - 0.5) * 0.10 + (worl - 0.5) * 0.06;
+    const wy = ly + (f1 - 0.5) * 0.10 + (worlFine - 0.5) * 0.05;
+    const wz = lz + (f0 - 0.5) * 0.10 + (worl - 0.5) * 0.06;
+    let d = sdCapsuleTapered(wx, wy, wz, 0.0, 0.0, 0.0, 0.68, 0.22, 0.16, 0.095, 0.038);
+    d = smin(d, sdCapsuleTapered(wx, wy, wz, 0.0, 0.0, 0.0, -0.52, 0.58, -0.18, 0.095, 0.034), 0.05);
+    d = smin(d, sdCapsuleTapered(wx, wy, wz, 0.0, 0.0, 0.0, -0.26, -0.72, 0.14, 0.10, 0.038), 0.05);
+    // Secondary dark root branches through depth Z so side/top-down views preserve the canyon web
+    d = smin(d, sdCapsuleTapered(wx, wy, wz, 0.04, 0.02, -0.58, -0.04, -0.04, 0.58, 0.068, 0.068), 0.05);
+    d = smin(d, sdCapsuleTapered(wx, wy, wz, 0.34, 0.12, 0.08, 0.56, -0.24, -0.26, 0.052, 0.022), 0.035);
+    d = smin(d, sdCapsuleTapered(wx, wy, wz, -0.28, 0.30, -0.10, -0.58, 0.08, 0.26, 0.052, 0.022), 0.035);
+    const dSculpt = d + (0.5 - worlFine) * 0.065 + (0.5 - ridg) * 0.04;
+    const dust = clamp(smoothstep(0.048, -0.028, dSculpt) * feather, 0, 1);
+    const rimGas = Math.exp(-Math.pow(dSculpt / 0.065, 2)) * (0.35 + 0.65 * (worl * 0.55 + f0 * 0.45)) * 0.65;
+    return { dust, gas: clamp(rimGas * feather * (1 - dust * 0.7), 0, 1) };
+  }
+
+  if (heroSpec.type === 'hero-rosette-trunks') {
+    const isWest = heroSpec.variant === 1;
+    const wx = lx + (f0 - 0.5) * 0.14 + (worl - 0.5) * 0.085;
+    const wy = ly + (f1 - 0.5) * 0.14 + (worlFine - 0.5) * 0.065;
+    const wz = lz + (f0 - 0.5) * 0.14 + (worl - 0.5) * 0.085;
+    // Asymmetric sinuous elephant trunks & trailing wind-sculpted comet globules (zero mirror-image hands!)
+    let d;
+    if (!isWest) {
+      d = sdCapsuleTapered(wx, wy, wz, 0.54, 0.32, 0.06, -0.24, 0.14, -0.08, 0.14, 0.036);
+      d = smin(d, sdCapsuleTapered(wx, wy, wz, 0.48, -0.22, -0.06, -0.18, -0.34, 0.10, 0.12, 0.030), 0.04);
+      d = smin(d, sdCapsuleTapered(wx, wy, wz, 0.16, 0.06, 0.02, -0.08, -0.06, 0.14, 0.065, 0.022), 0.03);
+      d = Math.min(d, sdEllipsoid(wx, wy, wz, -0.28, 0.38, 0.14, 0.075, 0.070, 0.065));
+    } else {
+      d = sdCapsuleTapered(wx, wy, wz, -0.52, -0.16, -0.06, 0.26, -0.04, 0.08, 0.15, 0.038);
+      d = smin(d, sdCapsuleTapered(wx, wy, wz, -0.44, 0.28, 0.10, 0.12, 0.42, -0.12, 0.11, 0.028), 0.04);
+      d = Math.min(d, sdEllipsoid(wx, wy, wz, 0.22, -0.36, -0.16, 0.072, 0.068, 0.065));
+      d = Math.min(d, sdEllipsoid(wx, wy, wz, -0.04, 0.08, 0.20, 0.065, 0.060, 0.058));
+    }
+    const dSculpt = d + (0.5 - worl) * 0.09 + (0.5 - worlFine) * 0.058;
+    const dust = clamp(smoothstep(0.042, -0.030, dSculpt) * feather, 0, 1);
+    const evap = Math.exp(-Math.pow(dSculpt / 0.052, 2)) * (0.45 + 0.55 * ridg) * 0.85;
+    return { dust, gas: clamp(evap * feather * (1 - dust * 0.55), 0, 1.0) };
   }
 
   return { dust: 0, gas: 0 };

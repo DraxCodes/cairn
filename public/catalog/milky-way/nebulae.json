@@ -6,7 +6,7 @@
     "name": "Orion Nebula (M42)",
     "subtitle": "diffuse star-forming nebula · Orion",
     "coord": { "galactic": { "lDeg": 209.01, "bDeg": -19.38, "distanceLy": 1344 } },
-    "radiusLy": 12,
+    "radiusLy": 20,
     "renderAsset": { "kind": "nebula-volume", "uri": "/assets/packs/cairn-real-world/nebulae/m42-orion.cvol" },
     "nebulaRecipe": {
       "morphology": "diffuse",
@@ -21,9 +21,10 @@
     },
     "pois": [
       { "name": "Theta¹ Orionis C · Trapezium Core", "subtitle": "O6Vp ionizing giant · 39,000 K", "kind": "stellar-nursery-core", "offsetLy": { "x": 0.0, "y": 0.0, "z": 0.0 }, "radiusAu": 0.45, "tempK": 39000, "color": [0.72, 0.88, 1.0], "brightness": 1.0, "size": 1.5, "lightRadius": 0.56, "lightIntensity": 1.35 },
-      { "name": "Theta¹ Orionis A", "subtitle": "Trapezium B0.5V star", "kind": "ob-star", "offsetLy": { "x": 0.12, "y": 0.05, "z": -0.08 }, "radiusAu": 0.28, "tempK": 29000, "color": [0.78, 0.9, 1.0] },
-      { "name": "Becklin-Neugebauer Object", "subtitle": "embedded massive protostar", "kind": "protostar", "offsetLy": { "x": -0.22, "y": 0.18, "z": 0.15 }, "radiusAu": 0.35, "tempK": 3400, "color": [1.0, 0.65, 0.35], "lightRadius": 0.36, "lightIntensity": 1.1 },
-      { "name": "Orion Bar · Ionization Front", "subtitle": "photo-dissociation ridge · M42", "kind": "landmark", "offsetLy": { "x": 2.8, "y": -2.4, "z": 1.2 }, "radiusLy": 1.8, "color": [1.0, 0.48, 0.68] }
+      { "name": "Theta¹ Orionis A", "subtitle": "Trapezium B0.5V star", "kind": "ob-star", "offsetLy": { "x": 0.22, "y": 0.08, "z": -0.14 }, "radiusAu": 0.28, "tempK": 29000, "color": [0.78, 0.9, 1.0] },
+      { "name": "Becklin-Neugebauer Object", "subtitle": "embedded massive protostar", "kind": "protostar", "offsetLy": { "x": -0.35, "y": 0.28, "z": 0.24 }, "radiusAu": 0.35, "tempK": 3400, "color": [1.0, 0.65, 0.35], "lightRadius": 0.36, "lightIntensity": 1.1 },
+      { "name": "Orion Bar · Ionization Front", "subtitle": "photo-dissociation ridge · M42", "kind": "landmark", "offsetLy": { "x": 8.06, "y": -4.59, "z": 1.37 }, "radiusLy": 2.6, "color": [1.0, 0.48, 0.68] },
+      { "name": "Fish's Mouth · Dark Dust Lane", "subtitle": "foreground molecular dust wedge · M42", "kind": "bok-globule", "offsetLy": { "x": 4.88, "y": 3.94, "z": 2.12 }, "radiusLy": 2.8, "color": [0.82, 0.38, 0.26] }
     ],
     "meta": { "catalogIds": ["M42", "NGC 1976"], "constellation": "Orion", "distanceLy": 1344 }
   },
@@ -34,7 +35,7 @@
     "name": "Eagle Nebula (M16)",
     "subtitle": "pillars star-forming region · Serpens",
     "coord": { "galactic": { "lDeg": 16.95, "bDeg": 0.79, "distanceLy": 5700 } },
-    "radiusLy": 35,
+    "radiusLy": 52,
     "renderAsset": { "kind": "nebula-volume", "uri": "/assets/packs/cairn-real-world/nebulae/m16-eagle.cvol" },
     "nebulaRecipe": {
       "morphology": "pillars",
@@ -48,10 +49,11 @@
       "outerColor": [0.58, 0.22, 0.14]
     },
     "pois": [
-      { "name": "Pillar I · Elephant Trunk", "subtitle": "photoevaporating molecular pillar", "kind": "landmark", "localOffset": { "x": -0.27, "y": 0.06, "z": 0.14 }, "radiusLy": 4.2, "color": [0.95, 0.68, 0.36] },
-      { "name": "Pillar II · Middle Spire", "subtitle": "star-forming dust column", "kind": "landmark", "localOffset": { "x": 0.06, "y": 0.02, "z": 0.06 }, "radiusLy": 3.4, "color": [0.92, 0.56, 0.28] },
-      { "name": "Pillar III · Eastern Column", "subtitle": "dense Bok globule tower", "kind": "bok-globule", "localOffset": { "x": 0.32, "y": 0.02, "z": 0.16 }, "radiusLy": 2.2, "color": [0.88, 0.5, 0.26] },
-      { "name": "NGC 6611 · Ionizing Cluster", "subtitle": "young OB open cluster", "kind": "stellar-nursery-core", "localOffset": { "x": 0.12, "y": 0.68, "z": -0.18 }, "radiusAu": 0.6, "tempK": 34000, "color": [0.74, 0.92, 1.0], "brightness": 1.0, "size": 1.55, "lightRadius": 0.72, "lightIntensity": 1.45 }
+      { "name": "Pillar I · Elephant Trunk", "subtitle": "photoevaporating molecular pillar · 7 ly", "kind": "landmark", "offsetLy": { "x": -9.33, "y": 20.33, "z": 5.90 }, "radiusLy": 5.5, "color": [0.95, 0.68, 0.36] },
+      { "name": "Pillar II · Middle Spire", "subtitle": "star-forming dust column", "kind": "landmark", "offsetLy": { "x": 0.83, "y": 12.16, "z": 3.17 }, "radiusLy": 4.2, "color": [0.92, 0.56, 0.28] },
+      { "name": "Pillar III · Eastern Column", "subtitle": "dense Bok globule tower", "kind": "bok-globule", "offsetLy": { "x": 10.14, "y": 4.89, "z": 2.29 }, "radiusLy": 3.2, "color": [0.88, 0.5, 0.26] },
+      { "name": "Stellar Spire · Fairy Pillar", "subtitle": "9.5-ly evaporating dust column", "kind": "landmark", "offsetLy": { "x": 27.66, "y": 0.68, "z": -27.25 }, "radiusLy": 5.2, "color": [0.96, 0.64, 0.34] },
+      { "name": "NGC 6611 · Ionizing Cluster", "subtitle": "young OB open cluster", "kind": "stellar-nursery-core", "offsetLy": { "x": 1.82, "y": 33.80, "z": -3.54 }, "radiusAu": 0.6, "tempK": 34000, "color": [0.74, 0.92, 1.0], "brightness": 1.0, "size": 1.55, "lightRadius": 0.72, "lightIntensity": 1.45 }
     ],
     "meta": { "catalogIds": ["M16", "NGC 6611", "IC 4703"], "constellation": "Serpens", "distanceLy": 5700 }
   },
@@ -62,7 +64,8 @@
     "name": "Carina Nebula (NGC 3372)",
     "subtitle": "giant diffuse H II complex · Carina",
     "coord": { "galactic": { "lDeg": 287.6, "bDeg": -0.57, "distanceLy": 8500 } },
-    "radiusLy": 110,
+    "radiusLy": 115,
+    "renderAsset": { "kind": "nebula-volume", "uri": "/assets/packs/cairn-real-world/nebulae/ngc3372-carina.cvol" },
     "nebulaRecipe": {
       "morphology": "diffuse",
       "cavityRadius": 0.28,
@@ -74,9 +77,9 @@
     },
     "pois": [
       { "name": "Eta Carinae · Homunculus", "subtitle": "luminous blue variable binary", "kind": "ob-star", "offsetLy": { "x": 0.0, "y": 0.0, "z": 0.0 }, "radiusAu": 0.85, "tempK": 36000, "color": [0.82, 0.92, 1.0], "brightness": 1.0, "size": 1.55, "lightRadius": 0.55, "lightIntensity": 1.7 },
-      { "name": "Mystic Mountain (HH 901)", "subtitle": "3-ly dust pillar & Herbig-Haro jet", "kind": "herbig-haro", "offsetLy": { "x": -11.0, "y": 5.5, "z": 4.0 }, "radiusLy": 3.0, "color": [1.0, 0.68, 0.38] },
-      { "name": "Trumpler 14 · Super Star Cluster", "subtitle": "dense O-star cluster · 38,000 K", "kind": "stellar-nursery-core", "offsetLy": { "x": 22.0, "y": 18.0, "z": -12.0 }, "radiusAu": 0.75, "tempK": 38000, "color": [0.68, 0.88, 1.0], "brightness": 1.0, "size": 1.55, "lightRadius": 0.62, "lightIntensity": 1.45 },
-      { "name": "Keyhole Nebula · Dark Globule", "subtitle": "sculpted molecular dust cloud", "kind": "bok-globule", "offsetLy": { "x": -16.0, "y": -12.0, "z": 8.0 }, "radiusLy": 4.5, "color": [0.86, 0.42, 0.24] }
+      { "name": "Mystic Mountain (HH 901)", "subtitle": "3-ly dust pillar & Herbig-Haro jet", "kind": "herbig-haro", "offsetLy": { "x": -30.4, "y": 12.0, "z": 33.5 }, "radiusLy": 6.5, "color": [1.0, 0.68, 0.38] },
+      { "name": "Trumpler 14 · Super Star Cluster", "subtitle": "dense O-star cluster · 38,000 K", "kind": "stellar-nursery-core", "offsetLy": { "x": 16.2, "y": 19.3, "z": -25.8 }, "radiusAu": 0.75, "tempK": 38000, "color": [0.68, 0.88, 1.0], "brightness": 1.0, "size": 1.55, "lightRadius": 0.62, "lightIntensity": 1.45 },
+      { "name": "Keyhole Nebula · Dark Globule", "subtitle": "sculpted molecular dust cloud", "kind": "bok-globule", "offsetLy": { "x": -10.0, "y": -8.8, "z": 17.4 }, "radiusLy": 8.0, "color": [0.86, 0.42, 0.24] }
     ],
     "meta": { "catalogIds": ["NGC 3372", "Caldwell 92"], "constellation": "Carina", "distanceLy": 8500 }
   },
@@ -110,7 +113,7 @@
     "name": "Horsehead Nebula (B33 / IC 434)",
     "subtitle": "IC 434 ionization wall & dark headland · Orion",
     "coord": { "galactic": { "lDeg": 206.95, "bDeg": -16.79, "distanceLy": 1375 } },
-    "radiusLy": 72,
+    "radiusLy": 58,
     "renderAsset": { "kind": "nebula-volume", "uri": "/assets/packs/cairn-real-world/nebulae/b33-horsehead.cvol" },
     "nebulaRecipe": {
       "morphology": "horsehead",
@@ -139,7 +142,8 @@
     "name": "Rosette Nebula (NGC 2237)",
     "subtitle": "wind-carved H II wreath · Monoceros",
     "coord": { "galactic": { "lDeg": 206.31, "bDeg": -2.07, "distanceLy": 5200 } },
-    "radiusLy": 65,
+    "radiusLy": 78,
+    "renderAsset": { "kind": "nebula-volume", "uri": "/assets/packs/cairn-real-world/nebulae/ngc2237-rosette.cvol" },
     "nebulaRecipe": {
       "morphology": "rosette",
       "cavityRadius": 0.38,
@@ -151,7 +155,7 @@
     },
     "pois": [
       { "name": "NGC 2244 · Central Cavity Cluster", "subtitle": "young O-star cluster", "kind": "stellar-nursery-core", "offsetLy": { "x": 0, "y": 0, "z": 0 }, "radiusAu": 0.5, "tempK": 33000, "color": [0.76, 0.89, 1.0], "lightRadius": 0.62, "lightIntensity": 1.55 },
-      { "name": "HD 46223 · O4V Ionizing Giant", "subtitle": "primary UV wind sculptress · 42,000 K", "kind": "ob-star", "offsetLy": { "x": 9.0, "y": -6.0, "z": 5.0 }, "radiusAu": 0.55, "tempK": 42000, "color": [0.66, 0.86, 1.0], "lightRadius": 0.48, "lightIntensity": 1.25 }
+      { "name": "HD 46223 · O4V Ionizing Giant", "subtitle": "primary UV wind sculptress · 42,000 K", "kind": "ob-star", "offsetLy": { "x": 14.5, "y": -4.4, "z": 1.9 }, "radiusAu": 0.55, "tempK": 42000, "color": [0.66, 0.86, 1.0], "lightRadius": 0.48, "lightIntensity": 1.25 }
     ],
     "meta": { "catalogIds": ["NGC 2237", "Caldwell 49"], "constellation": "Monoceros", "distanceLy": 5200 }
   },
@@ -223,7 +227,8 @@
     "name": "Trifid Nebula (M20)",
     "subtitle": "emission + reflection trifurcated nebula · Sagittarius",
     "coord": { "galactic": { "lDeg": 7.0, "bDeg": -0.24, "distanceLy": 4100 } },
-    "radiusLy": 21,
+    "radiusLy": 28,
+    "renderAsset": { "kind": "nebula-volume", "uri": "/assets/packs/cairn-real-world/nebulae/m20-trifid.cvol" },
     "nebulaRecipe": {
       "morphology": "reflection",
       "cavityRadius": 0.2,
@@ -234,8 +239,8 @@
       "outerColor": [0.58, 0.16, 0.34]
     },
     "pois": [
-      { "name": "HD 164492 · Trifid Central O-Star", "subtitle": "O7.5III ionizing triple system", "kind": "stellar-nursery-core", "offsetLy": { "x": 0.2, "y": -0.3, "z": 0.1 }, "radiusAu": 0.42, "tempK": 35000, "color": [0.76, 0.88, 1.0], "brightness": 1.0, "size": 1.5, "lightRadius": 0.55, "lightIntensity": 1.5 },
-      { "name": "Trifid North Reflection Pocket", "subtitle": "blue scattered dust envelope", "kind": "ob-star", "offsetLy": { "x": -1.2, "y": 7.5, "z": 1.8 }, "radiusAu": 0.35, "tempK": 18000, "color": [0.52, 0.8, 1.0], "brightness": 0.92, "size": 1.38, "lightRadius": 0.45, "lightIntensity": 1.25 }
+      { "name": "HD 164492 · Trifid Central O-Star", "subtitle": "O7.5III ionizing triple system", "kind": "stellar-nursery-core", "offsetLy": { "x": 0.9, "y": -3.6, "z": 1.3 }, "radiusAu": 0.42, "tempK": 35000, "color": [0.76, 0.88, 1.0], "brightness": 1.0, "size": 1.5, "lightRadius": 0.55, "lightIntensity": 1.5 },
+      { "name": "Trifid North Reflection Pocket", "subtitle": "blue scattered dust envelope", "kind": "ob-star", "offsetLy": { "x": -2.8, "y": 15.7, "z": 0.4 }, "radiusAu": 0.35, "tempK": 18000, "color": [0.52, 0.8, 1.0], "brightness": 0.92, "size": 1.38, "lightRadius": 0.45, "lightIntensity": 1.25 }
     ],
     "meta": { "catalogIds": ["M20", "NGC 6514"], "constellation": "Sagittarius", "distanceLy": 4100 }
   },
