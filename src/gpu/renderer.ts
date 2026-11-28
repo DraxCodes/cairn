@@ -1651,7 +1651,8 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     return lastV2Bodies;
   }
 
-  function computeLocalLightDir(desc: V2PhenomenonDescriptor): void {
+  function computeLocalLightDir(desc: V2PhenomenonDescriptor, isPrimary: boolean): void {
+    const lodFlag = isPrimary ? 1.0 : 0.35;
     const lights = desc.lights;
     let best = lights?.[0];
     if (lights && lights.length > 1) {
@@ -1666,7 +1667,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
       volLightDirScratch[0] = -0.16;
       volLightDirScratch[1] = 0.92;
       volLightDirScratch[2] = 0.34;
-      volLightDirScratch[3] = 1.0;
+      volLightDirScratch[3] = lodFlag;
       return;
     }
     const len = Math.hypot(best.pos.x, best.pos.y, best.pos.z);
@@ -1674,7 +1675,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
       volLightDirScratch[0] = -0.16;
       volLightDirScratch[1] = 0.92;
       volLightDirScratch[2] = 0.34;
-      volLightDirScratch[3] = 1.0;
+      volLightDirScratch[3] = lodFlag;
       return;
     }
     const wx = best.pos.x / len;
@@ -1696,10 +1697,10 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     volLightDirScratch[0] = wx * fxX + wz * fxZ;
     volLightDirScratch[1] = wx * fyX + wy * fyY + wz * fyZ;
     volLightDirScratch[2] = wx * fzX + wy * fzY + wz * fzZ;
-    volLightDirScratch[3] = 1.0;
+    volLightDirScratch[3] = lodFlag;
   }
 
-  function resolveBakedVolume(desc: V2PhenomenonDescriptor): GPUBindGroup {
+  function resolveBakedVolume(desc: V2PhenomenonDescriptor, isPrimary: boolean): GPUBindGroup {
     if (desc.kind === 'nebula' && desc.renderAsset?.kind === 'nebula-volume' && desc.renderAsset.uri) {
       const loaded = nebulaVolumeCache.getOrRequest(desc.renderAsset.uri);
       if (loaded) {
@@ -1707,17 +1708,13 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
         volBoxGainScratch[1] = loaded.header.aspectY;
         volBoxGainScratch[2] = loaded.header.aspectZ;
         volBoxGainScratch[3] = loaded.header.emissionGain;
-        const heroes: readonly NebulaHeroDescriptor[] = loaded.header.heroes ?? [];
-        if (heroes.length > 0) {
-          computeLocalLightDir(desc);
-          volHeroMetaScratch = {
-            heroes,
-            heroTileSize: loaded.header.heroH || 128,
-            primaryLightDir: volLightDirScratch,
-          };
-        } else {
-          volHeroMetaScratch = undefined;
-        }
+        computeLocalLightDir(desc, isPrimary);
+        const heroes: readonly NebulaHeroDescriptor[] = isPrimary ? (loaded.header.heroes ?? []) : [];
+        volHeroMetaScratch = {
+          heroes,
+          heroTileSize: loaded.header.heroH || 128,
+          primaryLightDir: volLightDirScratch,
+        };
         return loaded.bindGroup;
       }
     }
@@ -1725,7 +1722,15 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     volBoxGainScratch[1] = 0;
     volBoxGainScratch[2] = 0;
     volBoxGainScratch[3] = 0;
-    volHeroMetaScratch = undefined;
+    volLightDirScratch[0] = -0.16;
+    volLightDirScratch[1] = 0.92;
+    volLightDirScratch[2] = 0.34;
+    volLightDirScratch[3] = isPrimary ? 1.0 : 0.35;
+    volHeroMetaScratch = {
+      heroes: [],
+      heroTileSize: 128,
+      primaryLightDir: volLightDirScratch,
+    };
     return nebulaVolumeCache.fallbackBindGroup;
   }
 
@@ -1801,7 +1806,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     };
 
     if (phenom && !isTransparentLandmarkAnchor(phenom)) {
-      const volBg = resolveBakedVolume(phenom);
+      const volBg = resolveBakedVolume(phenom, true);
       writePhenomenonUniform(
         phenomenonParams,
         phenom,
@@ -1869,7 +1874,9 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
         const forwardDot = dx * fwdX + dy * fwdY + dz * fwdZ;
         const rightDot = dx * rightX + dy * rightY + dz * rightZ;
         const upDot = dx * upX + dy * upY + dz * upZ;
-        const boundR = target.desc.radiusM * (target.desc.kind === 'black-hole' ? 4.2 : 3.6);
+        const boundR =
+          target.desc.radiusM *
+          (target.desc.kind === 'black-hole' ? 4.2 : target.desc.kind === 'nebula' ? 5.2 : 3.6);
         if (
           !target.alwaysVisible &&
           !isPhenomenonInFrustum(rightDot, upDot, forwardDot, dist, boundR, tanHalfFovY, aspect)
@@ -1926,7 +1933,12 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
       const mainDist = Math.hypot(camera.x, camera.y, camera.z);
       const phenomArea =
         phenom && (phenom.kind === 'nebula' || phenom.kind === 'supernova')
-          ? phenomenonScreenAreaFrac(mainDist, phenom.radiusM * 3.6, tanHalfFovY, aspect)
+          ? phenomenonScreenAreaFrac(
+              mainDist,
+              phenom.radiusM * (phenom.kind === 'nebula' ? 5.0 : 3.6),
+              tanHalfFovY,
+              aspect,
+            )
           : 0;
       const effectiveSlots =
         phenom?.kind === 'black-hole' && mainDist < phenom.radiusM * 14
@@ -1940,7 +1952,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
         const entry = selected[i]!;
         if (entry.opacity <= 0.001 || isTransparentLandmarkAnchor(entry.target.desc)) continue;
         const slot = nearbyPhenomSlots[i]!;
-        const volBg = resolveBakedVolume(entry.target.desc);
+        const volBg = resolveBakedVolume(entry.target.desc, false);
         writePhenomenonUniform(
           slot.params,
           entry.target.desc,

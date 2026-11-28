@@ -133,10 +133,13 @@ export interface V2PhenomenonDescriptor {
 }
 
 function resolveNebulaRenderAsset(address: Address): RenderAssetRef | undefined {
-  return (
-    ACTIVE_WORLD_CACHE.nodeByAddr(address)?.renderAsset ??
-    DEFAULT_CATALOG_REGISTRY.nodeByAddress(address)?.entry.renderAsset
-  );
+  const auth = ACTIVE_WORLD_CACHE.nodeByAddr(address);
+  const cat = DEFAULT_CATALOG_REGISTRY.nodeByAddress(address);
+  // `cairn-real-world` DB rows are an ingested cache of `public/catalog/` Layer 1 JSON; prefer live Layer 1 edits when present.
+  if (auth?.packId === 'cairn-real-world' && cat?.entry.renderAsset) {
+    return cat.entry.renderAsset;
+  }
+  return auth?.renderAsset ?? cat?.entry.renderAsset;
 }
 
 function buildDescriptor(

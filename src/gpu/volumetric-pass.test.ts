@@ -17,7 +17,7 @@ describe('volumetric-pass', () => {
   it('computes adaptive volumetric target sizes correctly', () => {
     expect(computeVolumetricTargetSize(1920, 1080)).toEqual({ width: 1920, height: 1080 });
     expect(computeVolumetricTargetSize(2560, 1440)).toEqual({ width: 2560, height: 1440 });
-    expect(computeVolumetricTargetSize(3840, 2160)).toEqual({ width: 2496, height: 1404 });
+    expect(computeVolumetricTargetSize(3840, 2160)).toEqual({ width: 2112, height: 1188 });
     expect(computeVolumetricTargetSize(1, 1)).toEqual({ width: 1, height: 1 });
   });
 
@@ -32,9 +32,9 @@ describe('volumetric-pass', () => {
     expect(buf[5]).toBe(1080);
     expect(buf[6]).toBeCloseTo(0.002, 7);
 
-    // Test packVolUpsampleParams with explicit adaptive target dims (2496, 1404) carrying slots 4 and 5.
-    packVolUpsampleParams(buf, 3840, 2160, 0.002, 2496, 1404);
-    expect(buf[4]).toBe(2496);
-    expect(buf[5]).toBe(1404);
+    // Test packVolUpsampleParams with explicit adaptive target dims (2112, 1188) carrying slots 4 and 5.
+    packVolUpsampleParams(buf, 3840, 2160, 0.002, 2112, 1188);
+    expect(buf[4]).toBe(2112);
+    expect(buf[5]).toBe(1188);
   });
 });

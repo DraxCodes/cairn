@@ -494,7 +494,7 @@ describe('v2-phenomenon-scene', () => {
       name: 'Horsehead Nebula (B33 / IC 434)',
       subtitle: 'IC 434 ionization wall & dark headland · Orion',
       coord: { galactic: { lDeg: 206.95, bDeg: -16.79, distanceLy: 1375 } },
-      radiusLy: 72,
+      radiusLy: 58,
       renderAsset: { kind: 'nebula-volume', uri: '/assets/packs/cairn-real-world/nebulae/b33-horsehead.cvol' },
       nebulaRecipe: {
         morphology: 'horsehead',
@@ -526,11 +526,11 @@ describe('v2-phenomenon-scene', () => {
       const desc = resolveV2Phenomenon('ugb-0', addr)!;
       expect(desc).not.toBeNull();
       expect(desc.subkindCode).toBe(NEBULA_MORPHOLOGY_CODE.horsehead);
-      expect(desc.radiusM).toBeCloseTo(72 * LY_M, 2);
+      expect(desc.radiusM).toBeCloseTo(58 * LY_M, 2);
 
       const cam = defaultPhenomenonCamera(desc);
       const camDistM = Math.hypot(cam.x - cam.target.x, cam.y - cam.target.y, cam.z - cam.target.z);
-      expect(camDistM / LY_M).toBeCloseTo(180, 3);
+      expect(camDistM / LY_M).toBeCloseTo(145, 3);
 
       const interior = generateNebulaInterior('ugb-0', addr);
       expect(interior.pois.length).toBeGreaterThanOrEqual(5);
@@ -549,6 +549,25 @@ describe('v2-phenomenon-scene', () => {
       expect(alnitak.name).toContain('Alnitak');
       expect(alnitak.kind).toBe('ob-star');
       expect(desc.lights?.[0]?.intensity).toBeCloseTo(1.75, 4);
+
+      const uBuf = new Float32Array(PHENOMENON_FLOATS);
+      writePhenomenonUniform(
+        uBuf,
+        desc,
+        cam,
+        16 / 9,
+        0,
+        1.0,
+        { x: 0, y: 0, z: 0 },
+        undefined,
+        [1.85, 1.62, 1.68, 1.92],
+        { heroes: [], heroTileSize: 128, primaryLightDir: [0.1, 0.9, 0.2, 0.35] },
+      );
+      expect(uBuf[75]).toBeCloseTo(1.92, 5);
+      expect(uBuf[99]).toBeCloseTo(0.35, 5);
+      for (let i = 76; i < 96; i += 1) {
+        expect(uBuf[i]).toBe(0);
+      }
     } finally {
       DEFAULT_CATALOG_REGISTRY.clear();
     }

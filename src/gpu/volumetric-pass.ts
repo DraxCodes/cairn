@@ -3,7 +3,7 @@
  * bilateral upsample pass.
  *
  * Volumetric nebula raymarchers render premultiplied `(emission.rgb, transmittance.a)` at native
- * 1:1 resolution up to 2560x1440 (and 0.65 adaptive scale above, e.g. 2496x1404 at 4K) to
+ * 1:1 resolution up to 2560x1440 (and 0.55 adaptive scale above, e.g. 2112x1188 at 4K) to
  * eliminate diagonal half-res stippling, while star prominences continue to use half-res.
  */
 
@@ -36,8 +36,8 @@ export function computeVolumetricTargetSize(
     return { width: safeW, height: safeH };
   }
   return {
-    width: Math.max(1, Math.round(safeW * 0.65)),
-    height: Math.max(1, Math.round(safeH * 0.65)),
+    width: Math.max(1, Math.round(safeW * 0.55)),
+    height: Math.max(1, Math.round(safeH * 0.55)),
   };
 }
 
