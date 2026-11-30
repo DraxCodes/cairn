@@ -6,11 +6,19 @@
 import { formatAddress, type Address } from '../frame/address';
 import { orbitTo } from '../input/orbit-controls';
 import { fnv1a32 } from '../lib/hash';
+import { createRng } from '../lib/random';
 import type { Camera } from '../state/url-state';
 import { resolveSystem } from '../universe/authored';
 import { DEFAULT_CATALOG_REGISTRY } from '../universe/catalog';
 import { LY_M } from '../universe/disc';
 import { ACTIVE_WORLD_CACHE, type RenderAssetRef } from '../universe/persistence';
+import {
+  SYSTEM_VERSION,
+  starProfile,
+  type Star,
+  type StarClass,
+  type StarSystem,
+} from '../universe/system';
 import {
   V2_OBJECT_DEPTH,
   blackHoleRecipe,
@@ -857,4 +865,53 @@ export function selectBudgetedPhenomena<
     applyPhenomenonAreaBudget(visible, maxScreenArea);
   }
   return visible;
+}
+
+/**
+ * Resolve any `rogue-star` v2 address (intra-galactic or intergalactic) into a planetless
+ * `StarSystem` so rogue stars render with the full 3D Living Star photosphere, prominence,
+ * spicule, and corona pipeline rather than the legacy phenomenon sphere fallback.
+ */
+export function resolveRogueStarSystem(seed: string, address: Address): StarSystem {
+  const r = rogueStarRecipe(seed, address);
+  const cls: StarClass =
+    r.tempK >= 22_000
+      ? 'O'
+      : r.tempK >= 10_500
+        ? 'B'
+        : r.tempK >= 7_400
+          ? 'A'
+          : r.tempK >= 6_300
+            ? 'F'
+            : r.tempK >= 5_100
+              ? 'G'
+              : r.tempK >= 3_800
+                ? 'K'
+                : 'M';
+  const rng = createRng(fnv1a32(`${seed}|${formatAddress(address)}|rogue-morph|v2`));
+  const roll = rng.next();
+  let star: Star;
+  if (roll < 0.06) {
+    star = starProfile('D', 'white-dwarf');
+  } else if (roll < 0.11) {
+    star = starProfile('L', 'brown-dwarf');
+  } else if (roll < 0.14) {
+    star = starProfile('D', 'pulsar');
+  } else if (roll < 0.165 && r.tempK >= 10_500) {
+    star = starProfile('O', 'wolf-rayet');
+  } else if (roll < 0.25 && r.tempK <= 5_200) {
+    star = { ...starProfile(cls, 'giant'), temperatureK: r.tempK, color: r.color };
+  } else {
+    star = {
+      ...starProfile(cls),
+      temperatureK: r.tempK,
+      color: r.color,
+      ...(cls === 'A' || cls === 'B' ? { oblateness: rng.range(0.84, 0.96) } : {}),
+    };
+  }
+  return {
+    version: SYSTEM_VERSION,
+    star,
+    planets: [],
+  };
 }

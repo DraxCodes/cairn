@@ -104,6 +104,7 @@ import {
   deduplicateStaticNebulae,
   defaultPhenomenonCamera,
   phenomenonMaxVisibleDistM,
+  resolveRogueStarSystem,
   resolveV2Phenomenon,
   type V2PhenomenonDescriptor,
 } from './render/v2-phenomenon-scene';
@@ -1215,6 +1216,9 @@ function openingCamera(
         return orbitTo(0, -0.35, dist, worldPos);
       }
     }
+    if (system.planets.length === 0) {
+      return orbitTo(0.22, -0.18, 0.56 * displayScaleM(system));
+    }
     return defaultSystemCamera(system);
   }
   if (phenomenon) return defaultPhenomenonCamera(phenomenon);
@@ -1243,6 +1247,10 @@ function plainCamera(): Camera {
  */
 function arrivalCamera(seed: string, address: Address): Camera {
   const phenomenon = isV2Address(address) ? resolveV2Phenomenon(seed, address) : null;
+  if (phenomenon?.kind === 'rogue-star') {
+    const rogueSys = resolveRogueStarSystem(seed, address);
+    return openingCamera(seed, address, rogueSys, null) ?? plainCamera();
+  }
   if (phenomenon) return defaultPhenomenonCamera(phenomenon);
   const systemAllowed = isV2Address(address)
     ? v2KindOf(address) === 'node' && classifyNode(seed, address) === 'star-system'
@@ -1515,7 +1523,16 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
       const destIsStarSystem = isV2Address(address)
         ? v2KindOf(address) === 'node' && classifyNode(state.seed, address) === 'star-system'
         : hasSystemScene(address);
-      const approachSys = destIsStarSystem ? resolveSystem(state.seed, address) : null;
+      const destIsRogueStar =
+        isV2Address(address) &&
+        ((v2KindOf(address) === 'node' && classifyNode(state.seed, address) === 'rogue-star') ||
+          (v2KindOf(address) === 'intergalactic' &&
+            classifyIntergalactic(state.seed, address) === 'rogue-star'));
+      const approachSys = destIsStarSystem
+        ? resolveSystem(state.seed, address)
+        : destIsRogueStar
+          ? resolveRogueStarSystem(state.seed, address)
+          : null;
       const outerApproachM = approachSys
         ? Math.max(endDistM * 25, displayScaleM(approachSys) * 420)
         : endDistM * 25;
@@ -2000,11 +2017,19 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
     // otherwise catalog/generator does. A shared link reproduces any layer cleanly.
     const v2IsGalaxy = Boolean(v2Obj && classifyIntergalactic(state.seed, v2Obj) === 'galaxy');
     const phenomenon = !probe && v2Mode ? resolveV2Phenomenon(state.seed, state.address) : null;
+    const isRogueStarFocal = Boolean(phenomenon && phenomenon.kind === 'rogue-star');
+    const rendererPhenomenon = isRogueStarFocal ? null : phenomenon;
     const systemAllowed = v2Mode
       ? v2KindOf(state.address) === 'node' && classifyNode(state.seed, state.address) === 'star-system'
       : hasSystemScene(state.address);
 
-    const system = probe || !systemAllowed ? null : resolveSystem(state.seed, state.address);
+    const system = probe
+      ? null
+      : isRogueStarFocal
+        ? resolveRogueStarSystem(state.seed, state.address)
+        : systemAllowed
+          ? resolveSystem(state.seed, state.address)
+          : null;
     const v2Recipe: GalaxyRecipe | null =
       !probe && v2Obj && v2IsGalaxy ? galaxyRecipe(state.seed, v2Obj) : null;
     // Lock stars to the co-moving galactic frame inside star systems & phenomena so interior or
@@ -2552,7 +2577,7 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
       v2GalaxyAddress: v2Obj,
       v2GalaxyRecipe: v2Recipe,
       nodeOffsetM,
-      phenomenon,
+      phenomenon: rendererPhenomenon,
       galaxyTier: GALAXY_TIER,
       precision: probe,
       precisionMode: state.precision ?? 'fixed',
@@ -2739,7 +2764,12 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
         hud.setSystemBodies?.([], [], null, orbitScaleMode);
         return;
       }
-      const starLabel = v2Mode ? v2NodeName(state.seed, state.address, 'star-system') : 'Star';
+      const starLabel =
+        phenomenon?.kind === 'rogue-star'
+          ? phenomenon.name
+          : v2Mode
+            ? v2NodeName(state.seed, state.address, 'star-system')
+            : 'Star';
       const bodyOpts: HudSystemBodyOption[] = [
         { id: 'sun', label: starLabel, title: `Focus ${starLabel} (${system.star.class}-type star)`, kind: 'star' },
         ...system.planets.map((p) => ({

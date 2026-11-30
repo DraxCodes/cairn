@@ -203,5 +203,48 @@
     "size": 1.65,
     "starSystem": { "spectralClass": "B" },
     "meta": { "catalogIds": ["Beta Orionis", "HIP 24436"], "constellation": "Orion", "distanceLy": 863 }
+  },
+  {
+    "id": "vela-pulsar",
+    "nodeIndex": 100215,
+    "kind": "star-system",
+    "name": "Vela Pulsar",
+    "subtitle": "PSR B0833-45 · 11.2 Hz spinning neutron pulsar · 936 ly",
+    "coord": { "galactic": { "lDeg": 263.55, "bDeg": -2.79, "distanceLy": 936 } },
+    "color": [0.64, 0.88, 1.0],
+    "brightness": 1.0,
+    "size": 1.1,
+    "starSystem": { "spectralClass": "B" },
+    "meta": {
+      "catalogIds": ["PSR B0833-45", "PSR J0835-4510"],
+      "constellation": "Vela",
+      "spectralType": "PSR",
+      "distanceLy": 936
+    }
+  },
+  {
+    "id": "lich-pulsar",
+    "nodeIndex": 100216,
+    "kind": "star-system",
+    "name": "Lich (PSR B1257+12)",
+    "subtitle": "PSR B1257+12 · millisecond pulsar with 3 planets · 2300 ly",
+    "coord": { "galactic": { "lDeg": 57.63, "bDeg": 75.41, "distanceLy": 2300 } },
+    "color": [0.64, 0.88, 1.0],
+    "brightness": 1.0,
+    "size": 1.1,
+    "starSystem": {
+      "spectralClass": "B",
+      "planets": [
+        { "name": "Draugr", "class": "rock", "semiMajorAxisAu": 0.19, "radiusM": 2.1e6, "spinPeriodS": 180000, "tiltDeg": 2, "atmosphere": 0.02 },
+        { "name": "Poltergeist", "class": "super-earth", "semiMajorAxisAu": 0.36, "radiusM": 9.2e6, "spinPeriodS": 92000, "tiltDeg": 4, "atmosphere": 0.25 },
+        { "name": "Phobetor", "class": "super-earth", "semiMajorAxisAu": 0.46, "radiusM": 8.9e6, "spinPeriodS": 105000, "tiltDeg": 3, "atmosphere": 0.20 }
+      ]
+    },
+    "meta": {
+      "catalogIds": ["PSR B1257+12", "PSR J1300+1240"],
+      "constellation": "Virgo",
+      "spectralType": "PSR",
+      "distanceLy": 2300
+    }
   }
 ]

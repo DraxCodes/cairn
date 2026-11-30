@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { parseAddressOrThrow } from '../frame/address';
+import { resolveRogueStarSystem } from '../render/v2-phenomenon-scene';
 import {
   CATALOG_BINARY_COMPANIONS,
   parseCatalogSpectralType,
@@ -94,5 +96,14 @@ describe('star-morphology', () => {
     expect(CATALOG_BINARY_COMPANIONS['alpha-centauri']?.name).toBe('Alpha Centauri B');
     expect(resolveCatalogBinaryCompanion('Sirius')?.star.archetype).toBe('white-dwarf');
     expect(resolveCatalogBinaryCompanion('Procyon')?.star.temperatureK).toBe(7740);
+
+    const vela = parseCatalogSpectralType('B', 'PSR', 'vela-pulsar', 'PSR B0833-45 · 11.2 Hz spinning neutron pulsar');
+    expect(vela.archetype).toBe('pulsar');
+    expect(resolveStarMorphology(vela).exoticMode).toBe(1);
+
+    const rogueSys = resolveRogueStarSystem('ugb-0', parseAddressOrThrow('v2/0.0.0.0.0.1'));
+    expect(rogueSys.planets.length).toBe(0);
+    expect(Number.isFinite(rogueSys.star.temperatureK) && rogueSys.star.temperatureK > 0).toBe(true);
+    expect(Number.isFinite(rogueSys.star.radiusM) && rogueSys.star.radiusM > 0).toBe(true);
   });
 });

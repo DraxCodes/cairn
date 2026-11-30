@@ -1168,6 +1168,14 @@ export function parseCatalogSpectralType(
   }
 
   const raw = `${spectralType ?? ''} ${subtitle ?? ''}`;
+  if (/\bpulsar\b|\bPSR\b/i.test(raw)) {
+    const base = starProfile('D', 'pulsar');
+    return { ...base, ...(spectralType ? { spectralType } : {}) };
+  }
+  if (/\bwolf[- ]?rayet\b|\bW[NCO][0-9]?/i.test(raw)) {
+    const base = starProfile('O', 'wolf-rayet');
+    return { ...base, ...(spectralType ? { spectralType } : {}) };
+  }
   let archetype: StarArchetype = 'main-sequence';
   let luminosityClass: StarLuminosityClass = 'V';
   let resolvedClass: StarClass = spectralClass;
