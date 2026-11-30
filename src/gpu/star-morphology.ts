@@ -60,7 +60,7 @@ export function resolveStarMorphology(star: Star): StarMorphologyParams {
       windStyle: 1.0,
       prominenceMode: 3,
       oblateness: 1.0,
-      displayRadiusScale: 0.34,
+      displayRadiusScale: 0.22,
       exoticMode: 1,
     };
   }

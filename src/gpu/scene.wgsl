@@ -1538,6 +1538,13 @@ fn fs_star(in: StarOut) -> @location(0) vec4f {
   let inner_corona = core_mask * exp(-max(0.0, b_impact - 1.0) / 0.36) * inner_env * 0.34 * (1.0 - prom_fade);
   raw = (raw + inner_corona + pinpoint) * quad_fade;
 
+  // Compact relativistic pulsars replace fuzzy solar starburst streamers with crisp core bloom
+  let is_pulsar = smoothstep(58000.0, 72000.0, scene.star_info.x);
+  let pulsar_glare = core_mask
+    * (pow(1.0 + max(0.0, b_impact - 1.0) * 3.8, -2.8) * 0.36 + exp(-max(0.0, b_impact - 1.0) * 1.8) * 0.06)
+    * (1.0 - distant_t);
+  raw = mix(raw, (pulsar_glare + pinpoint) * quad_fade, is_pulsar * (1.0 - distant_t));
+
   let star_lin = pow(max(scene.star_color.rgb, vec3f(0.0)), vec3f(1.85));
   let planck_col = planck_blackbody_rgb(max(scene.star_info.x * 0.96, 2000.0));
   let base_tint = mix(planck_col, star_lin, 0.25);
@@ -1548,6 +1555,7 @@ fn fs_star(in: StarOut) -> @location(0) vec4f {
   let rsg_shroud = smoothstep(4050.0, 3400.0, scene.star_info.x) * (1.0 - distant_t);
   corona_tint = mix(corona_tint, vec3f(1.18, 0.34, 0.14), rsg_shroud * 0.55);
   corona_tint = mix(corona_tint, vec3f(0.62, 0.84, 1.25), wind_style * 0.62 * (1.0 - distant_t));
+  corona_tint = mix(corona_tint, vec3f(0.58, 0.88, 1.35), is_pulsar * (1.0 - distant_t));
   let identity = vec3f(0.70, 0.88, 1.0);
   let tinted = mix(corona_tint, identity * dot(base_tint, vec3f(0.3333)), 0.72 * galaxy_handoff);
   let exit_vis = clamp(scene.star_info.w, 0.0, 1.0);

@@ -54,6 +54,12 @@ fn star_to_world(v: vec3f, spin: f32) -> vec3f {
   return vec3f(cs * v.x + ss * v.z, v.y, -ss * v.x + cs * v.z);
 }
 
+const PULSAR_MAG_AXIS = vec3f(0.4616, 0.8429, 0.2764);
+
+fn pulsar_spin_angle(spin: f32, t_fluid: f32) -> f32 {
+  return spin + t_fluid * 2.2;
+}
+
 fn star_planck_rgb(temp_k: f32) -> vec3f {
   let t = clamp(temp_k, 1200.0, 50000.0);
   let c = vec3f(23395.0, 26644.0, 31621.0);
@@ -430,13 +436,22 @@ fn fs_star_surface(in: StarSurfaceOut) -> StarSurfaceFragOut {
 
   let exotic_mode = i32(round(activity.meta3.w));
   if (exotic_mode == 1) {
-    // Inclined dipolar magnetic hot-spots rotating with the neutron star
-    let mag_axis = normalize(vec3f(0.45, 0.85, 0.26));
-    let mag_align = abs(dot(rot_n, mag_axis));
-    let polar_cap = pow(mag_align, 5.5);
-    let eq_band = exp(-mag_align * mag_align * 9.0) * 0.28;
-    let crust_base = vec3f(0.32, 0.72, 1.48) * (0.65 + 0.35 * gran_val) * limb;
-    hdr_col = crust_base + vec3f(2.4, 3.8, 5.2) * polar_cap + vec3f(0.28, 0.62, 1.35) * eq_band;
+    // Magnetized neutron star: cohesive iron crust plates with magnetic fractures + white-hot polar caps + auroral ovals
+    let fast_spin = pulsar_spin_angle(spin, t_fluid);
+    let p_rot = normalize(star_to_local(hit_unit, fast_spin));
+    let m_ax = normalize(PULSAR_MAG_AXIS);
+    let mag_abs = abs(dot(p_rot, m_ax));
+    let crust_relief = sample_detail(M_COARSE * (p_rot * 4.2)).r;
+    let crust_veins = sample_detail(M_FINE * (p_rot * 6.5) + vec3f(0.0, t_fluid * 0.04, 0.0)).b;
+    let vein_glow = pow(smoothstep(0.52, 0.92, crust_veins), 2.1);
+    let crust_base = mix(vec3f(0.03, 0.08, 0.28), vec3f(0.45, 1.15, 2.55), vein_glow)
+      * (0.45 + 0.55 * smoothstep(0.22, 0.82, crust_relief)) * limb;
+    let polar_cap = pow(mag_abs, 16.0) * vec3f(4.5, 5.5, 7.0);
+    let aurora_ring = exp(-pow((mag_abs - 0.90) / 0.036, 2.0))
+      * (0.45 + 0.85 * sample_detail(p_rot * 12.0).b)
+      * vec3f(0.85, 1.85, 3.60);
+    let mag_sheath = pow(one_minus_mu, 2.8) * vec3f(0.38, 0.95, 2.40);
+    hdr_col = crust_base + polar_cap + aurora_ring + mag_sheath;
   } else if (exotic_mode == 2) {
     // Wolf-Rayet high-velocity ionized helium/nitrogen wind ripples + bright radiative core
     let wr_flow = sample_detail(M_COARSE * (rot_n * 5.2) + vec3f(0.0, t_fluid * 0.24, 0.0)).b;
@@ -729,40 +744,6 @@ fn vs_star_exotic(@builtin(vertex_index) vertex_index: u32) -> ExoticOut {
   let t_fluid = scene.star_info.y;
 
   if (exotic_mode == 1) {
-    // Pulsar: quad 0/1 = opposing relativistic lighthouse beams, quad 2 = magnetospheric halo
-    if (quad_id < 2u) {
-      let sign_pole = select(-1.0, 1.0, quad_id == 0u);
-      let mag_axis = normalize(vec3f(0.45, 0.85, 0.26));
-      let fast_spin = spin + t_fluid * 4.5;
-      let beam_dir = normalize(star_to_world(mag_axis, fast_spin)) * sign_pole;
-      let beam_start = scene.star_center.xyz + beam_dir * (core_r * 0.88);
-      let u_along = c.y * 0.5 + 0.5;
-      let w_pos = beam_start + beam_dir * (u_along * core_r * 7.2);
-      let view_dir = normalize(-w_pos);
-      let side_raw = cross(beam_dir, view_dir);
-      let side = normalize(select(scene.camera_right.xyz, side_raw, dot(side_raw, side_raw) > 1e-6));
-      let half_w = core_r * mix(0.22, 1.32, pow(u_along, 0.85));
-      let v_world = w_pos + side * (c.x * half_w);
-
-      var out: ExoticOut;
-      out.position = scene.view_proj * vec4f(v_world, 1.0);
-      out.uv = vec2f(c.x, u_along);
-      out.tint_kind = vec4f(0.42, 1.15, 2.55, fade);
-      out.flow_seed = vec2f(t_fluid * 0.65, f32(quad_id) * 0.37);
-      return out;
-    }
-    if (quad_id == 2u) {
-      let rad = core_r * 2.8;
-      let v_world = scene.star_center.xyz
-        + scene.camera_right.xyz * (c.x * rad)
-        + scene.camera_up.xyz * (c.y * rad);
-      var out: ExoticOut;
-      out.position = scene.view_proj * vec4f(v_world, 1.0);
-      out.uv = c;
-      out.tint_kind = vec4f(0.28, 0.72, 1.85, -fade);
-      out.flow_seed = vec2f(t_fluid * 0.32, 0.13);
-      return out;
-    }
     return hidden_exotic_vert();
   }
 
@@ -829,7 +810,7 @@ fn fs_star_exotic(in: ExoticOut) -> @location(0) vec4f {
     }
     let fade = -k;
     let inner_hole = smoothstep(0.24, 0.36, r);
-    let outer_edge = pow(smoothstep(1.0, 0.28, r), 1.9);
+    let outer_edge = pow(1.0 - smoothstep(0.28, 1.0, r), 1.9);
     let dir_uv = in.uv / max(r, 1e-4);
     let shell_wave = 0.58 + 0.42 * sin(r * 16.0 - fract(in.flow_seed.x) * 6.2831853);
     let wisps = sample_detail(vec3f(dir_uv * 1.45 + vec2f(r * 0.45), r * 1.4 - fract(in.flow_seed.x * 0.4))).b;
@@ -840,9 +821,9 @@ fn fs_star_exotic(in: ExoticOut) -> @location(0) vec4f {
   if (k > 1.5) {
     // Tidal Roche-lobe plasma stream bridging close binary companions
     let fade = k - 2.0;
-    let x_win = smoothstep(1.0, 0.45, abs(in.uv.x));
+    let x_win = 1.0 - smoothstep(0.45, 1.0, abs(in.uv.x));
     let perp = exp(-in.uv.x * in.uv.x * 3.8) * x_win;
-    let end_fade = pow(smoothstep(0.0, 0.16, in.uv.y) * smoothstep(1.0, 0.84, in.uv.y), 0.7);
+    let end_fade = pow(smoothstep(0.0, 0.16, in.uv.y) * (1.0 - smoothstep(0.84, 1.0, in.uv.y)), 0.7);
     let stream_a = sample_detail(vec3f(in.uv.y * 4.2 - fract(in.flow_seed.x), in.uv.x * 2.2, 0.37)).b;
     let stream_b = sample_detail(vec3f(in.uv.y * 7.5 - fract(in.flow_seed.x * 1.5), in.uv.x * 3.5, 0.71)).a;
     let knots = smoothstep(0.16, 0.86, stream_a * 0.65 + stream_b * 0.35);
@@ -851,13 +832,200 @@ fn fs_star_exotic(in: ExoticOut) -> @location(0) vec4f {
     return vec4f(hot_col * intensity, 0.0);
   }
 
-  // Relativistic pulsar synchrotron lighthouse jet
+  // Fallback minimal glow
   let fade = k;
-  let x_win = smoothstep(1.0, 0.30, abs(in.uv.x));
+  let x_win = 1.0 - smoothstep(0.30, 1.0, abs(in.uv.x));
   let spine = exp(-in.uv.x * in.uv.x * 9.5);
-  let cone = exp(-in.uv.x * in.uv.x * 2.6) * 0.42;
-  let axial = smoothstep(0.0, 0.08, in.uv.y) * pow(smoothstep(0.96, 0.08, in.uv.y), 2.2);
-  let shock = sample_detail(vec3f(in.uv.y * 4.8 - fract(in.flow_seed.x), in.uv.x * 2.0, in.flow_seed.y)).b;
-  let intensity = (spine + cone) * x_win * axial * (0.55 + 0.75 * shock) * fade * 0.96;
-  return vec4f(in.tint_kind.rgb * intensity, 0.0);
+  let axial = smoothstep(0.0, 0.08, in.uv.y) * pow(1.0 - smoothstep(0.08, 0.96, in.uv.y), 2.2);
+  return vec4f(in.tint_kind.rgb * (spine * x_win * axial * fade * 0.5), 0.0);
+}
+
+// ============================================================================
+// 5. True 3D Volumetric Relativistic Pulsar (Helical Jets, Dipole Field, Torus)
+// ============================================================================
+
+struct PulsarVolOut {
+  @builtin(position) position: vec4f,
+  @location(0) world_pos: vec3f,
+};
+
+@vertex
+fn vs_star_pulsar_vol(@location(0) local: vec3f) -> PulsarVolOut {
+  let bound_r = 14.0;
+  let world = scene.star_center.xyz + local * (scene.star_color.w * bound_r);
+  var out: PulsarVolOut;
+  out.position = scene.view_proj * vec4f(world, 1.0);
+  out.world_pos = world;
+  return out;
+}
+
+@fragment
+fn fs_star_pulsar_vol(in: PulsarVolOut) -> @location(0) vec4f {
+  let exotic_mode = i32(round(activity.meta3.w));
+  let exit_vis = clamp(scene.star_info.w, 0.0, 1.0);
+  let fade = (1.0 - smoothstep(0.45, 0.72, scene.lod_meta.x)) * exit_vis;
+  if (exotic_mode != 1 || fade <= 0.01) {
+    discard;
+  }
+
+  let core_r = max(scene.star_color.w, 1e-6);
+  let ro_w = -scene.star_center.xyz / core_r;
+  let rd_w = normalize(in.world_pos);
+
+  let r_out = 13.4;
+  let outer_hit = intersect_scaled_sphere(ro_w, rd_w, r_out);
+  if (outer_hit.y < 0.0 || outer_hit.x > outer_hit.y) {
+    discard;
+  }
+
+  let inner_hit = intersect_scaled_sphere(ro_w, rd_w, 1.000);
+  let t_start = max(0.0, outer_hit.x);
+  var t_end = outer_hit.y;
+  if (inner_hit.x <= inner_hit.y && inner_hit.x > 0.0 && inner_hit.x < t_end) {
+    t_end = inner_hit.x;
+  }
+  if (t_end <= t_start + 1e-4) {
+    discard;
+  }
+
+  let spin = scene.camera_forward.w;
+  let t_fluid = scene.star_info.y;
+  let fast_spin = pulsar_spin_angle(spin, t_fluid);
+  let ro_d = star_to_local(ro_w, fast_spin);
+  let rd_d = normalize(star_to_local(rd_w, fast_spin));
+
+  // Co-rotating orthonormal basis around inclined dipole axis PULSAR_MAG_AXIS
+  let m_ax = normalize(PULSAR_MAG_AXIS);
+  let up_ref = select(vec3f(0.0, 0.0, 1.0), vec3f(1.0, 0.0, 0.0), abs(m_ax.x) < 0.85);
+  let m_u = normalize(cross(up_ref, m_ax));
+  let m_v = cross(m_ax, m_u);
+
+  // Relativistic Doppler beaming factor from line-of-sight alignment of the jet axis
+  let jet_world = normalize(star_to_world(m_ax, fast_spin));
+  let to_eye_w = normalize(-scene.star_center.xyz);
+  let doppler_cos = dot(jet_world, to_eye_w);
+
+  let t_scroll = fract(t_fluid * 0.42);
+  let t_ring = fract(t_fluid * 0.28) * 6.2831853;
+  let t_wind = fract(t_fluid * 0.12);
+  let t_twist = fract(t_fluid * 0.35) * 6.2831853;
+
+  let steps = 88;
+  let dt = (t_end - t_start) / f32(steps);
+  let jitter = ign_jitter(in.position.xy);
+
+  let eff_core_floor = dt * 0.34;
+  let eff_sheath_floor = dt * 0.46;
+  let eff_arc_w = max(0.038, dt * 0.36);
+  let eff_torus_h = max(0.055, dt * 0.38);
+
+  var accum = vec3f(0.0);
+  var opt_depth = 0.0;
+
+  for (var i = 0; i < steps; i = i + 1) {
+    let t = t_start + (f32(i) + jitter) * dt;
+    let p_w = ro_w + rd_w * t;
+    let p_d = ro_d + rd_d * t;
+    let r2 = dot(p_d, p_d);
+    if (r2 < 0.99 || r2 > r_out * r_out) {
+      continue;
+    }
+    let r_len = sqrt(r2);
+
+    var step_emit = vec3f(0.0);
+    var step_density = 0.0;
+
+    // 1. Collimated Twin Relativistic Synchrotron Jets along +/- m_ax
+    let z_ax = dot(p_d, m_ax);
+    let z_abs = abs(z_ax);
+    let px = dot(p_d, m_u);
+    let pz = dot(p_d, m_v);
+    let rho = sqrt(px * px + pz * pz);
+
+    if (z_abs > 0.88 && z_abs < 13.0 && rho < 0.36 + 0.24 * pow(z_abs, 0.85)) {
+      let kink_a = z_ax * 0.72 - t_twist;
+      let kink_amp = 0.011 * pow(max(z_abs - 1.8, 1e-5), 1.05);
+      let px_k = px - cos(kink_a) * kink_amp;
+      let pz_k = pz - sin(kink_a) * kink_amp;
+      let rho_k = sqrt(px_k * px_k + pz_k * pz_k);
+
+      let r_core = max(0.058 + 0.028 * pow(z_abs, 0.68), eff_core_floor);
+      let r_sheath = max(0.18 + 0.12 * pow(z_abs, 0.80), eff_sheath_floor);
+
+      let twist_a = z_ax * 1.45 - t_twist;
+      let ct = cos(twist_a);
+      let st = sin(twist_a);
+      let hx = px_k * ct - pz_k * st;
+      let hz = px_k * st + pz_k * ct;
+
+      let filament = sample_detail(vec3f(hx * 1.55, z_abs * 0.34 - t_scroll, hz * 1.55)).b;
+      let shock_knot = sample_detail(vec3f(px_k * 0.78, z_abs * 0.44 - t_scroll * 1.45, pz_k * 0.78)).a;
+      let knot_pulse = pow(max(smoothstep(0.28, 0.82, filament * 0.60 + shock_knot * 0.40), 1e-5), 1.45);
+
+      let axial_env = smoothstep(0.90, 1.18, z_abs) * pow(max(1.0 - smoothstep(1.4, 12.6, z_abs), 1e-5), 2.1);
+      let spine = exp(-(rho_k * rho_k) / (r_core * r_core)) * (0.48 + 0.95 * knot_pulse);
+      let sheath = exp(-(rho_k * rho_k) / (r_sheath * r_sheath)) * (0.18 + 0.92 * knot_pulse);
+
+      let pole_sign = select(-1.0, 1.0, z_ax >= 0.0);
+      let beam_cos = pole_sign * doppler_cos;
+      let doppler_gain = clamp(1.0 + 0.52 * beam_cos, 0.38, 1.58);
+      let approach_w = clamp(0.5 + 0.5 * beam_cos, 0.0, 1.0);
+
+      let core_col = mix(vec3f(0.65, 1.15, 2.55), vec3f(2.05, 3.00, 4.10), approach_w);
+      let sheath_col = mix(vec3f(0.18, 0.26, 1.35), vec3f(0.36, 1.05, 2.65), approach_w);
+      let jet_col = core_col * (spine * 1.65) + sheath_col * (sheath * 0.72);
+      let jet_w = axial_env * doppler_gain;
+      step_emit = step_emit + jet_col * jet_w;
+      step_density = step_density + (spine + sheath) * axial_env * 0.42;
+    }
+
+    // 2. Delicate 3D Dipolar Magnetic Flux Threads (r = L * sin^2(theta))
+    if (r_len > 1.04 && r_len < 5.4) {
+      let sin_th = rho / r_len;
+      if (sin_th > 0.16) {
+        let l_shell = r_len / (sin_th * sin_th);
+        let d_l1 = abs(l_shell - 2.0);
+        let d_l2 = abs(l_shell - 3.2);
+        let d_l3 = abs(l_shell - 4.6);
+        let d_shell = min(d_l1, min(d_l2, d_l3));
+        let arc_band = exp(-(d_shell * d_shell) / (eff_arc_w * eff_arc_w * 1.4));
+        if (arc_band > 0.04) {
+          let phi = atan2(pz, px);
+          let flux_ribs = pow(max(0.5 + 0.5 * cos(phi * 12.0 + z_ax * 0.50), 1e-5), 7.5);
+          let arc_wisp = sample_detail(p_d * 0.65 + vec3f(0.0, t_wind, 0.0)).b;
+          let arc_fade = smoothstep(1.04, 1.38, r_len) * (1.0 - smoothstep(1.9, 5.2, r_len)) * (1.0 - 0.40 * abs(z_ax) / r_len);
+          let arc_i = arc_band * (0.06 + 1.15 * flux_ribs * arc_wisp) * arc_fade * 0.26;
+          step_emit = step_emit + vec3f(0.28, 0.74, 2.35) * arc_i;
+          step_density = step_density + arc_i * 0.08;
+        }
+      }
+    }
+
+    // 3. Equatorial Relativistic Pulsar Wind Torus & Termination Shock Ring (Chandra/Vela style)
+    let r_eq = length(p_w.xz);
+    let y_eq = p_w.y;
+    if (r_eq > 1.45 && r_eq < 9.8 && abs(y_eq) < 1.35) {
+      let h_scale = max(0.11 + 0.032 * r_eq, eff_torus_h);
+      let sheet = exp(-(y_eq * y_eq) / (h_scale * h_scale));
+      let r_ring_env = smoothstep(1.5, 2.25, r_eq) * pow(max(1.0 - smoothstep(2.3, 9.4, r_eq), 1e-5), 2.35);
+      let term_shock = exp(-pow((r_eq - 2.35) / 0.24, 2.0)) * 1.45;
+      let shock_rings = 0.28 + 0.56 * pow(max(0.5 + 0.5 * sin(r_eq * 5.2 - t_ring), 1e-5), 2.0) + term_shock;
+      let wind_dir = p_w / max(length(p_w), 1e-4);
+      let eq_phi = atan2(p_w.z, p_w.x);
+      let swirl_ribs = 0.72 + 0.38 * sin(eq_phi * 6.0 - r_eq * 1.1 + t_ring);
+      let wind_wisp = sample_detail(p_w * 0.45 - wind_dir * t_wind).b;
+      let torus_i = sheet * r_ring_env * shock_rings * swirl_ribs * (0.30 + 0.90 * wind_wisp) * 0.58;
+      let torus_col = mix(vec3f(0.75, 1.85, 3.40), vec3f(0.24, 0.30, 1.35), smoothstep(2.1, 6.4, r_eq));
+      step_emit = step_emit + torus_col * torus_i;
+      step_density = step_density + torus_i * 0.10;
+    }
+
+    if (step_density > 0.001) {
+      let soft_att = exp(-opt_depth * 0.16);
+      accum = accum + step_emit * soft_att * dt;
+      opt_depth = opt_depth + step_density * dt;
+    }
+  }
+
+  return vec4f(max(accum * fade, vec3f(0.0)), 0.0);
 }

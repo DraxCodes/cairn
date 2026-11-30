@@ -779,6 +779,12 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     async () =>
       buildStarExoticPipeline(device, SCENE_HDR_FORMAT, await getStarSurfaceModule(), starSurfacePipelineLayout),
   );
+  let starPulsarVolPipeline = await getOrCreateCachedPipeline(
+    device,
+    shaderCacheKey('star-pulsar-vol', starSurfaceSource, SCENE_HDR_FORMAT),
+    async () =>
+      buildStarPulsarVolPipeline(device, SCENE_HDR_FORMAT, await getStarSurfaceModule(), starSurfacePipelineLayout),
+  );
 
   const volDepthMetaLayout = getOrCreateBindGroupLayout(device, 'vol-prom-depth', () =>
     device.createBindGroupLayout({
@@ -3372,7 +3378,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
 
         // Draw additive spicule horizon AFTER opaque planets so background planets are visible
         // beneath spicules while foreground transiting planets cleanly depth-occlude them.
-        if (lastScene.lod < 0.62) {
+        if (lastScene.lod < 0.62 && currentStarExoticMode !== 1) {
           const starMesh = bodyMeshes[BODY_MESH_KIND.sphere]!;
           pass.setBindGroup(2, starCubemaps.bindGroup);
           pass.setPipeline(starSpiculePipeline);
@@ -3383,7 +3389,16 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
           pass.setBindGroup(2, atmoLuts.bindGroup);
         }
 
-        if (currentStarExoticMode > 0) {
+        if (currentStarExoticMode === 1) {
+          const starMesh = bodyMeshes[BODY_MESH_KIND.sphere]!;
+          pass.setBindGroup(2, starCubemaps.bindGroup);
+          pass.setPipeline(starPulsarVolPipeline);
+          pass.setVertexBuffer(0, starMesh.vertexBuffer);
+          pass.setIndexBuffer(starMesh.indexBuffer, 'uint16');
+          pass.drawIndexed(starMesh.mesh.indexCount);
+          frameDrawCalls += 1;
+          pass.setBindGroup(2, atmoLuts.bindGroup);
+        } else if (currentStarExoticMode === 2) {
           pass.setBindGroup(2, starCubemaps.bindGroup);
           pass.setPipeline(starExoticPipeline);
           pass.draw(18);
@@ -3432,6 +3447,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
       (system || activeSceneUsesApproach) &&
       lastScene &&
       lastScene.lod < 0.62 &&
+      currentStarExoticMode !== 1 &&
       !options.precision
     ) {
       const half = computeHalfResSize(width, height);
@@ -3689,6 +3705,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
       invalidateDevicePipelines(device, 'star-spicule|');
       invalidateDevicePipelines(device, 'star-rain|');
       invalidateDevicePipelines(device, 'star-exotic|');
+      invalidateDevicePipelines(device, 'star-pulsar-vol|');
       const mod = await compileModule(device, 'star-surface', source);
       const nextSurf = await buildStarSurfacePipeline(
         device,
@@ -3714,11 +3731,18 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
         mod,
         starSurfacePipelineLayout,
       );
+      const nextPulsarVol = await buildStarPulsarVolPipeline(
+        device,
+        SCENE_HDR_FORMAT,
+        mod,
+        starSurfacePipelineLayout,
+      );
       if (disposed || token !== reloadToken) return;
       starSurfacePipeline = nextSurf;
       starSpiculePipeline = nextSpic;
       starRainPipeline = nextRain;
       starExoticPipeline = nextExotic;
+      starPulsarVolPipeline = nextPulsarVol;
       generation += 1;
       options.onPipeline(generation, null);
     } catch (error) {
@@ -5094,6 +5118,45 @@ async function buildStarExoticPipeline(
       },
       primitive: { topology: 'triangle-list', cullMode: 'none' },
       depthStencil: { format: DEPTH_FORMAT, depthWriteEnabled: false, depthCompare: 'greater' },
+    }),
+  );
+}
+
+async function buildStarPulsarVolPipeline(
+  device: GPUDevice,
+  format: GPUTextureFormat,
+  module: GPUShaderModule,
+  layout: GPUPipelineLayout,
+): Promise<GPURenderPipeline> {
+  return guardPipeline(device, 'star pulsar vol', () =>
+    device.createRenderPipelineAsync({
+      label: 'star pulsar volumetric magnetosphere',
+      layout,
+      vertex: {
+        module,
+        entryPoint: 'vs_star_pulsar_vol',
+        buffers: [
+          {
+            arrayStride: 6 * 4,
+            attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' }],
+          },
+        ],
+      },
+      fragment: {
+        module,
+        entryPoint: 'fs_star_pulsar_vol',
+        targets: [
+          {
+            format,
+            blend: {
+              color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+              alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+            },
+          },
+        ],
+      },
+      primitive: { topology: 'triangle-list', frontFace: 'ccw', cullMode: 'front' },
+      depthStencil: { format: DEPTH_FORMAT, depthWriteEnabled: false, depthCompare: 'always' },
     }),
   );
 }
