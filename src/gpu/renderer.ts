@@ -14,7 +14,24 @@ import { computeStarRotationAngleRad } from './star-activity';
 import { createStarCubemapManager } from './star-cubemap';
 import { computeHalfResSize, createVolumetricPassManager } from './volumetric-pass';
 import type { NebulaHeroDescriptor } from './nebula-volume-format';
-import { createNebulaVolumeCache } from './nebula-volume-cache';
+import { getOrCreateNebulaVolumeCache, type LoadedNebulaVolume } from './nebula-volume-cache';
+import { createNebulaSplatRenderer } from './nebula-splats';
+import { createNebulaStarRenderer } from './nebula-stars';
+import { getOrCreateProceduralNebulaBaker } from './procedural-nebula-baker';
+import {
+  computeImpostorBlend,
+  computeImpostorBoundR,
+  computeImpostorRange,
+  getOrCreateNebulaImpostorCache,
+  type NebulaImpostorCache,
+} from './nebula-impostor-cache';
+import {
+  getOrCreateBindGroupLayout,
+  getOrCreateCachedPipeline,
+  getOrCreatePipelineLayout,
+  invalidateDevicePipelines,
+  shaderCacheKey,
+} from './pipeline-cache';
 import {
   createPlanetCubemapManager,
   isCubemapBakeableProfile,
@@ -95,7 +112,6 @@ import {
   isPhenomenonInFrustum,
   isTransparentLandmarkAnchor,
   phenomenonMaxVisibleDistM,
-  phenomenonScreenAreaFrac,
   selectBudgetedPhenomena,
   writePhenomenonUniform,
   type NebulaVolumeHeroUniforms,
@@ -113,7 +129,11 @@ import {
   wrapSpinTimeS,
   type GalaxyRecipe,
 } from '../universe/v2';
-import type { Address } from '../frame/address';
+import {
+  generateNebulaInterior,
+  type NebulaAmbientStar,
+} from '../universe/v2/nebula-interior';
+import { formatAddress, type Address } from '../frame/address';
 import {
   createMaskController,
   type MaskController,
@@ -296,7 +316,7 @@ const SCENE_BYTES = SCENE_FLOATS * 4;
 /** 40 floats: view-projection (16), camera basis (8), meta (4), disc centre+radius (4), disc normal+spin (4), fg_clip (4). */
 const GALAXY_FLOATS = 40;
 const GALAXY_BYTES = GALAXY_FLOATS * 4;
-const MAX_NEARBY_PHENOMENA = 8;
+const MAX_NEARBY_PHENOMENA = 12;
 
 function isVolumetricPhenomenonKind(kind: V2PhenomenonDescriptor['kind']): boolean {
   return kind === 'nebula' || kind === 'supernova';
@@ -344,6 +364,7 @@ type Reload = {
 let activeReload: Reload | null = null;
 
 interface Noise3dLut {
+  readonly texture: GPUTexture;
   readonly view: GPUTextureView;
   readonly sampler: GPUSampler;
 }
@@ -393,6 +414,7 @@ async function getOrCreateNoise3dLut(device: GPUDevice): Promise<Noise3dLut> {
     device.queue.submit([encoder.finish()]);
 
     return {
+      texture,
       view: texture.createView({ dimension: '3d' }),
       sampler,
     };
@@ -476,21 +498,23 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
   const planetCubemaps = await createPlanetCubemapManager(device, noiseLut, {
     macroOverlayProvider: options.macroOverlayProvider,
   });
-  const phenomenonLutLayout = device.createBindGroupLayout({
-    label: 'phenomenon 3d lut layout',
-    entries: [
-      {
-        binding: 0,
-        visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
-        texture: { viewDimension: '3d', sampleType: 'float' },
-      },
-      {
-        binding: 1,
-        visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
-        sampler: { type: 'filtering' },
-      },
-    ],
-  });
+  const phenomenonLutLayout = getOrCreateBindGroupLayout(device, 'phenomenon-lut', () =>
+    device.createBindGroupLayout({
+      label: 'phenomenon 3d lut layout',
+      entries: [
+        {
+          binding: 0,
+          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+          texture: { viewDimension: '3d', sampleType: 'float' },
+        },
+        {
+          binding: 1,
+          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+          sampler: { type: 'filtering' },
+        },
+      ],
+    }),
+  );
   const phenomenonLutBindGroup = device.createBindGroup({
     label: 'phenomenon 3d lut bind',
     layout: phenomenonLutLayout,
@@ -501,20 +525,28 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
   });
 
   // ---- Sky (deep space + in-galaxy Milky Way gas & dust band) ---------------
-  const skyUniformLayout = device.createBindGroupLayout({
-    label: 'stage0 uniform layout',
-    entries: [
-      {
-        binding: 0,
-        visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
-        buffer: { type: 'uniform' },
-      },
-    ],
-  });
-  const skyPipelineLayout = device.createPipelineLayout({
-    bindGroupLayouts: [skyUniformLayout, phenomenonLutLayout],
-  });
-  let skyPipeline = await buildSkyPipeline(device, SCENE_HDR_FORMAT, stage0Source, skyPipelineLayout);
+  const skyUniformLayout = getOrCreateBindGroupLayout(device, 'sky-uniform', () =>
+    device.createBindGroupLayout({
+      label: 'stage0 uniform layout',
+      entries: [
+        {
+          binding: 0,
+          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+          buffer: { type: 'uniform' },
+        },
+      ],
+    }),
+  );
+  const skyPipelineLayout = getOrCreatePipelineLayout(device, 'sky-pipeline', () =>
+    device.createPipelineLayout({
+      bindGroupLayouts: [skyUniformLayout, phenomenonLutLayout],
+    }),
+  );
+  let skyPipeline = await getOrCreateCachedPipeline(
+    device,
+    shaderCacheKey('sky', noiseSource + skyDustSource + stage0Source, SCENE_HDR_FORMAT),
+    () => buildSkyPipeline(device, SCENE_HDR_FORMAT, stage0Source, skyPipelineLayout),
+  );
   let skyBindGroup = device.createBindGroup({
     label: 'stage0 params',
     layout: skyUniformLayout,
@@ -522,7 +554,9 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
   });
 
   // ---- Scene (system) -------------------------------------------------------
-  const sceneModule = await compileModule(device, 'scene', noiseSource + sceneSource);
+  let sceneModulePromise: Promise<GPUShaderModule> | null = null;
+  const getSceneModule = () =>
+    (sceneModulePromise ??= compileModule(device, 'scene', noiseSource + sceneSource));
 
   const createMeshBuffers = <T extends { readonly vertices: Float32Array; readonly indices: Uint16Array }>(
     label: string,
@@ -614,68 +648,107 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
   let beltInstanceCount = beltInit.length / BELT_INSTANCE_FLOATS;
   let beltBuffer = createVertexBuffer('minor body belts', beltInit);
 
-  const sceneLayout = device.createBindGroupLayout({
-    label: 'scene layout',
-    entries: [
-      {
-        binding: 0,
-        visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
-        buffer: { type: 'uniform' },
-      },
-    ],
-  });
-  const scenePipelineLayout = device.createPipelineLayout({
-    bindGroupLayouts: [
-      sceneLayout,
-      phenomenonLutLayout,
-      atmoLuts.bindGroupLayout,
-      planetCubemaps.bindGroupLayout,
-    ],
-  });
+  const sceneLayout = getOrCreateBindGroupLayout(device, 'scene-layout', () =>
+    device.createBindGroupLayout({
+      label: 'scene layout',
+      entries: [
+        {
+          binding: 0,
+          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+          buffer: { type: 'uniform' },
+        },
+      ],
+    }),
+  );
+  const scenePipelineLayout = getOrCreatePipelineLayout(device, 'scene-pipeline', () =>
+    device.createPipelineLayout({
+      bindGroupLayouts: [
+        sceneLayout,
+        phenomenonLutLayout,
+        atmoLuts.bindGroupLayout,
+        planetCubemaps.bindGroupLayout,
+      ],
+    }),
+  );
   const sceneBindGroup = device.createBindGroup({
     label: 'scene params',
     layout: sceneLayout,
     entries: [{ binding: 0, resource: { buffer: sceneUniform } }],
   });
 
-  let planetPipeline = await buildPlanetPipeline(device, SCENE_HDR_FORMAT, sceneModule, scenePipelineLayout);
-  let atmospherePipeline = await buildAtmospherePipeline(device, SCENE_HDR_FORMAT, sceneModule, scenePipelineLayout);
-  let ringPipeline = await buildRingPipeline(device, SCENE_HDR_FORMAT, sceneModule, scenePipelineLayout);
-  let starPipeline = await buildStarPipeline(device, SCENE_HDR_FORMAT, sceneModule, scenePipelineLayout);
-  let orbitPipeline = await buildOrbitPipeline(device, SCENE_HDR_FORMAT, sceneModule, scenePipelineLayout);
-  let beltPipeline = await buildBeltPipeline(device, SCENE_HDR_FORMAT, sceneModule, scenePipelineLayout);
-  let cometPipeline = await buildCometPipeline(device, SCENE_HDR_FORMAT, sceneModule, scenePipelineLayout);
+  const sceneFullSource = noiseSource + sceneSource;
+  let planetPipeline = await getOrCreateCachedPipeline(
+    device,
+    shaderCacheKey('scene-planet', sceneFullSource, SCENE_HDR_FORMAT),
+    async () => buildPlanetPipeline(device, SCENE_HDR_FORMAT, await getSceneModule(), scenePipelineLayout),
+  );
+  let atmospherePipeline = await getOrCreateCachedPipeline(
+    device,
+    shaderCacheKey('scene-atmo', sceneFullSource, SCENE_HDR_FORMAT),
+    async () => buildAtmospherePipeline(device, SCENE_HDR_FORMAT, await getSceneModule(), scenePipelineLayout),
+  );
+  let ringPipeline = await getOrCreateCachedPipeline(
+    device,
+    shaderCacheKey('scene-ring', sceneFullSource, SCENE_HDR_FORMAT),
+    async () => buildRingPipeline(device, SCENE_HDR_FORMAT, await getSceneModule(), scenePipelineLayout),
+  );
+  let starPipeline = await getOrCreateCachedPipeline(
+    device,
+    shaderCacheKey('scene-star', sceneFullSource, SCENE_HDR_FORMAT),
+    async () => buildStarPipeline(device, SCENE_HDR_FORMAT, await getSceneModule(), scenePipelineLayout),
+  );
+  let orbitPipeline = await getOrCreateCachedPipeline(
+    device,
+    shaderCacheKey('scene-orbit', sceneFullSource, SCENE_HDR_FORMAT),
+    async () => buildOrbitPipeline(device, SCENE_HDR_FORMAT, await getSceneModule(), scenePipelineLayout),
+  );
+  let beltPipeline = await getOrCreateCachedPipeline(
+    device,
+    shaderCacheKey('scene-belt', sceneFullSource, SCENE_HDR_FORMAT),
+    async () => buildBeltPipeline(device, SCENE_HDR_FORMAT, await getSceneModule(), scenePipelineLayout),
+  );
+  let cometPipeline = await getOrCreateCachedPipeline(
+    device,
+    shaderCacheKey('scene-comet', sceneFullSource, SCENE_HDR_FORMAT),
+    async () => buildCometPipeline(device, SCENE_HDR_FORMAT, await getSceneModule(), scenePipelineLayout),
+  );
 
-  const starSurfaceModule = await compileModule(device, 'star-surface', starSurfaceSource);
-  const starSurfacePipelineLayout = device.createPipelineLayout({
-    bindGroupLayouts: [sceneLayout, phenomenonLutLayout, starCubemaps.bindGroupLayout],
-  });
-  let starSurfacePipeline = await buildStarSurfacePipeline(
-    device,
-    SCENE_HDR_FORMAT,
-    starSurfaceModule,
-    starSurfacePipelineLayout,
+  let starSurfaceModulePromise: Promise<GPUShaderModule> | null = null;
+  const getStarSurfaceModule = () =>
+    (starSurfaceModulePromise ??= compileModule(device, 'star-surface', starSurfaceSource));
+  const starSurfacePipelineLayout = getOrCreatePipelineLayout(device, 'star-surface-pipeline', () =>
+    device.createPipelineLayout({
+      bindGroupLayouts: [sceneLayout, phenomenonLutLayout, starCubemaps.bindGroupLayout],
+    }),
   );
-  let starSpiculePipeline = await buildStarSpiculePipeline(
+  let starSurfacePipeline = await getOrCreateCachedPipeline(
     device,
-    SCENE_HDR_FORMAT,
-    starSurfaceModule,
-    starSurfacePipelineLayout,
+    shaderCacheKey('star-surface', starSurfaceSource, SCENE_HDR_FORMAT),
+    async () =>
+      buildStarSurfacePipeline(device, SCENE_HDR_FORMAT, await getStarSurfaceModule(), starSurfacePipelineLayout),
   );
-  let starRainPipeline = await buildStarRainPipeline(
+  let starSpiculePipeline = await getOrCreateCachedPipeline(
     device,
-    SCENE_HDR_FORMAT,
-    starSurfaceModule,
-    starSurfacePipelineLayout,
+    shaderCacheKey('star-spicule', starSurfaceSource, SCENE_HDR_FORMAT),
+    async () =>
+      buildStarSpiculePipeline(device, SCENE_HDR_FORMAT, await getStarSurfaceModule(), starSurfacePipelineLayout),
+  );
+  let starRainPipeline = await getOrCreateCachedPipeline(
+    device,
+    shaderCacheKey('star-rain', starSurfaceSource, SCENE_HDR_FORMAT),
+    async () =>
+      buildStarRainPipeline(device, SCENE_HDR_FORMAT, await getStarSurfaceModule(), starSurfacePipelineLayout),
   );
 
-  const volDepthMetaLayout = device.createBindGroupLayout({
-    label: 'volumetric prom depth layout',
-    entries: [
-      { binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } },
-      { binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
-    ],
-  });
+  const volDepthMetaLayout = getOrCreateBindGroupLayout(device, 'vol-prom-depth', () =>
+    device.createBindGroupLayout({
+      label: 'volumetric prom depth layout',
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } },
+        { binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+      ],
+    }),
+  );
   const volDepthData = new Float32Array(4);
   const volDepthUniform = device.createBuffer({
     label: 'volumetric prom depth meta',
@@ -699,50 +772,65 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     return cachedVolDepthBg;
   }
 
-  const starPromVolModule = await compileModule(device, 'star-prominence-vol', starPromVolSource);
-  const starPromVolPipelineLayout = device.createPipelineLayout({
-    bindGroupLayouts: [
-      sceneLayout,
-      starCubemaps.bindGroupLayout,
-      phenomenonLutLayout,
-      volDepthMetaLayout,
-    ],
-  });
-  let starPromVolPipeline = await buildStarPromVolPipeline(
+  let starPromVolModulePromise: Promise<GPUShaderModule> | null = null;
+  const getStarPromVolModule = () =>
+    (starPromVolModulePromise ??= compileModule(device, 'star-prominence-vol', starPromVolSource));
+  const starPromVolPipelineLayout = getOrCreatePipelineLayout(device, 'star-prom-vol-pipeline', () =>
+    device.createPipelineLayout({
+      bindGroupLayouts: [
+        sceneLayout,
+        starCubemaps.bindGroupLayout,
+        phenomenonLutLayout,
+        volDepthMetaLayout,
+      ],
+    }),
+  );
+  let starPromVolPipeline = await getOrCreateCachedPipeline(
     device,
-    SCENE_HDR_FORMAT,
-    starPromVolModule,
-    starPromVolPipelineLayout,
+    shaderCacheKey('star-prom-vol', starPromVolSource, SCENE_HDR_FORMAT),
+    async () =>
+      buildStarPromVolPipeline(device, SCENE_HDR_FORMAT, await getStarPromVolModule(), starPromVolPipelineLayout),
   );
 
   // The galaxy accumulates additively into an offscreen rgba16float buffer, then composites onto
   // the swapchain with a soft-shoulder tone curve so Layer 1/2 scenes and the orrery are untouched.
-  const galaxyLayout = device.createBindGroupLayout({
-    label: 'galaxy layout',
-    entries: [
-      {
-        binding: 0,
-        visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
-        buffer: { type: 'uniform' },
-      },
-    ],
-  });
-  const galaxyCompositeTexLayout = device.createBindGroupLayout({
-    label: 'galaxy hdr texture layout',
-    entries: [
-      {
-        binding: 0,
-        visibility: GPUShaderStage.FRAGMENT,
-        texture: { sampleType: 'unfilterable-float' },
-      },
-    ],
-  });
-  const galaxyPipelineLayout = device.createPipelineLayout({
-    bindGroupLayouts: [galaxyLayout, skyUniformLayout, phenomenonLutLayout],
-  });
-  const galaxyCompositePipelineLayout = device.createPipelineLayout({
-    bindGroupLayouts: [galaxyLayout, skyUniformLayout, phenomenonLutLayout, galaxyCompositeTexLayout],
-  });
+  const galaxyLayout = getOrCreateBindGroupLayout(device, 'galaxy-layout', () =>
+    device.createBindGroupLayout({
+      label: 'galaxy layout',
+      entries: [
+        {
+          binding: 0,
+          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+          buffer: { type: 'uniform' },
+        },
+      ],
+    }),
+  );
+  const galaxyCompositeTexLayout = getOrCreateBindGroupLayout(device, 'galaxy-composite-tex', () =>
+    device.createBindGroupLayout({
+      label: 'galaxy hdr texture layout',
+      entries: [
+        {
+          binding: 0,
+          visibility: GPUShaderStage.FRAGMENT,
+          texture: { sampleType: 'unfilterable-float' },
+        },
+      ],
+    }),
+  );
+  const galaxyPipelineLayout = getOrCreatePipelineLayout(device, 'galaxy-pipeline', () =>
+    device.createPipelineLayout({
+      bindGroupLayouts: [galaxyLayout, skyUniformLayout, phenomenonLutLayout],
+    }),
+  );
+  const galaxyCompositePipelineLayout = getOrCreatePipelineLayout(
+    device,
+    'galaxy-composite-pipeline',
+    () =>
+      device.createPipelineLayout({
+        bindGroupLayouts: [galaxyLayout, skyUniformLayout, phenomenonLutLayout, galaxyCompositeTexLayout],
+      }),
+  );
   const galaxyBindGroup = device.createBindGroup({
     label: 'galaxy params',
     layout: galaxyLayout,
@@ -767,12 +855,34 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     layout: galaxyLayout,
     entries: [{ binding: 0, resource: { buffer: fgGalaxyUniform } }],
   });
-  let { galaxyPipeline, galaxyCompositePipeline, fgStarPipeline } = await buildGalaxyPipelines(
+  const galaxyFullSource = skyDustSource + galaxySource;
+  let galaxyPipelinesPromise: Promise<{
+    galaxyPipeline: GPURenderPipeline;
+    galaxyCompositePipeline: GPURenderPipeline;
+    fgStarPipeline: GPURenderPipeline;
+  }> | null = null;
+  const getGalaxyPipelines = () =>
+    (galaxyPipelinesPromise ??= buildGalaxyPipelines(
+      device,
+      SCENE_HDR_FORMAT,
+      galaxySource,
+      galaxyPipelineLayout,
+      galaxyCompositePipelineLayout,
+    ));
+  let galaxyPipeline = await getOrCreateCachedPipeline(
     device,
-    SCENE_HDR_FORMAT,
-    galaxySource,
-    galaxyPipelineLayout,
-    galaxyCompositePipelineLayout,
+    shaderCacheKey('galaxy-impostor', galaxyFullSource, GALAXY_HDR_FORMAT),
+    async () => (await getGalaxyPipelines()).galaxyPipeline,
+  );
+  let galaxyCompositePipeline = await getOrCreateCachedPipeline(
+    device,
+    shaderCacheKey('galaxy-composite', galaxyFullSource, SCENE_HDR_FORMAT),
+    async () => (await getGalaxyPipelines()).galaxyCompositePipeline,
+  );
+  let fgStarPipeline = await getOrCreateCachedPipeline(
+    device,
+    shaderCacheKey('galaxy-fg', galaxyFullSource, SCENE_HDR_FORMAT),
+    async () => (await getGalaxyPipelines()).fgStarPipeline,
   );
 
   // ---- v2 Hybrid Galaxy Body + Dense Multi-Galaxy Sky ----------------------
@@ -793,10 +903,26 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     layout: galaxyLayout,
     entries: [{ binding: 0, resource: { buffer: v2BodyUniform } }],
   });
-  let { galaxyBodyPipeline, galaxyDustPipeline } = await buildGalaxyBodyPipelines(
+  const galaxyBodyFullSource = noiseSource + skyDustSource + galaxyBodySource;
+  let galaxyBodyPipelinesPromise: Promise<{
+    galaxyBodyPipeline: GPURenderPipeline;
+    galaxyDustPipeline: GPURenderPipeline;
+  }> | null = null;
+  const getGalaxyBodyPipelines = () =>
+    (galaxyBodyPipelinesPromise ??= buildGalaxyBodyPipelines(
+      device,
+      galaxyBodyFullSource,
+      galaxyPipelineLayout,
+    ));
+  let galaxyBodyPipeline = await getOrCreateCachedPipeline(
     device,
-    noiseSource + skyDustSource + galaxyBodySource,
-    galaxyPipelineLayout,
+    shaderCacheKey('galaxy-body', galaxyBodyFullSource, GALAXY_HDR_FORMAT),
+    async () => (await getGalaxyBodyPipelines()).galaxyBodyPipeline,
+  );
+  let galaxyDustPipeline = await getOrCreateCachedPipeline(
+    device,
+    shaderCacheKey('galaxy-dust', galaxyBodyFullSource, GALAXY_HDR_FORMAT),
+    async () => (await getGalaxyBodyPipelines()).galaxyDustPipeline,
   );
 
   // ---- v2 Focal Phenomenon (nebula, black hole, supernova, rogue star, megastructure)
@@ -806,20 +932,24 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     size: PHENOMENON_BYTES,
     usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
   });
-  const phenomenonLayout = device.createBindGroupLayout({
-    label: 'phenomenon layout',
-    entries: [
-      {
-        binding: 0,
-        visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
-        buffer: { type: 'uniform' },
-      },
-    ],
-  });
-  const nebulaVolumeCache = createNebulaVolumeCache(device, 6);
-  const phenomenonPipelineLayout = device.createPipelineLayout({
-    bindGroupLayouts: [phenomenonLayout, phenomenonLutLayout, nebulaVolumeCache.bindGroupLayout],
-  });
+  const phenomenonLayout = getOrCreateBindGroupLayout(device, 'phenomenon-layout', () =>
+    device.createBindGroupLayout({
+      label: 'phenomenon layout',
+      entries: [
+        {
+          binding: 0,
+          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+          buffer: { type: 'uniform' },
+        },
+      ],
+    }),
+  );
+  const nebulaVolumeCache = getOrCreateNebulaVolumeCache(device, 12);
+  const phenomenonPipelineLayout = getOrCreatePipelineLayout(device, 'phenomenon-pipeline', () =>
+    device.createPipelineLayout({
+      bindGroupLayouts: [phenomenonLayout, phenomenonLutLayout, nebulaVolumeCache.bindGroupLayout],
+    }),
+  );
   const phenomenonBindGroup = device.createBindGroup({
     label: 'phenomenon params',
     layout: phenomenonLayout,
@@ -839,18 +969,32 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     });
     return { params, uniform, bindGroup };
   });
-  let phenomenonPipeline = await buildPhenomenonPipeline(
+  const phenomFullSource = noiseSource + phenomenonSource;
+  let phenomenonPipeline = await getOrCreateCachedPipeline(
+    device,
+    shaderCacheKey('phenomenon-sharp', phenomFullSource, SCENE_HDR_FORMAT),
+    () => buildPhenomenonPipeline(device, SCENE_HDR_FORMAT, phenomFullSource, phenomenonPipelineLayout),
+  );
+  let volPhenomenonPipeline = await getOrCreateCachedPipeline(
+    device,
+    shaderCacheKey('phenomenon-vol', phenomFullSource, SCENE_HDR_FORMAT),
+    () => buildVolPhenomenonPipeline(device, SCENE_HDR_FORMAT, phenomFullSource, phenomenonPipelineLayout),
+  );
+  const nebulaImpostorCache: NebulaImpostorCache = await getOrCreateNebulaImpostorCache(
     device,
     SCENE_HDR_FORMAT,
-    noiseSource + phenomenonSource,
-    phenomenonPipelineLayout,
   );
-  let volPhenomenonPipeline = await buildVolPhenomenonPipeline(
+  const nebulaSplatRenderer = await createNebulaSplatRenderer(
     device,
     SCENE_HDR_FORMAT,
-    noiseSource + phenomenonSource,
-    phenomenonPipelineLayout,
+    nebulaVolumeCache.bindGroupLayout,
   );
+  const nebulaStarRenderer = await createNebulaStarRenderer(
+    device,
+    SCENE_HDR_FORMAT,
+    nebulaVolumeCache.bindGroupLayout,
+  );
+  const proceduralNebulaBaker = await getOrCreateProceduralNebulaBaker(device, nebulaVolumeCache);
   const postProcess: PostProcessHandle = await createPostProcessPipeline(device, format);
 
   // ---- Tier mask (HDR effect + departure/destination composite) -------------
@@ -867,58 +1011,85 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     addressModeU: 'clamp-to-edge',
     addressModeV: 'clamp-to-edge',
   });
-  const maskUniformLayout = device.createBindGroupLayout({
-    label: 'tier mask uniform layout',
-    entries: [
-      {
-        binding: 0,
-        visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
-        buffer: { type: 'uniform' },
-      },
-    ],
-  });
-  const maskCompositeTexLayout = device.createBindGroupLayout({
-    label: 'tier mask composite tex layout',
-    entries: [
-      {
-        binding: 0,
-        visibility: GPUShaderStage.FRAGMENT,
-        texture: { sampleType: 'unfilterable-float' },
-      },
-      {
-        binding: 1,
-        visibility: GPUShaderStage.FRAGMENT,
-        texture: { sampleType: 'float' },
-      },
-      {
-        binding: 2,
-        visibility: GPUShaderStage.FRAGMENT,
-        texture: { sampleType: 'float' },
-      },
-      {
-        binding: 3,
-        visibility: GPUShaderStage.FRAGMENT,
-        sampler: { type: 'filtering' },
-      },
-    ],
-  });
-  const maskHdrPipelineLayout = device.createPipelineLayout({
-    bindGroupLayouts: [maskUniformLayout],
-  });
-  const maskCompositePipelineLayout = device.createPipelineLayout({
-    bindGroupLayouts: [maskUniformLayout, maskCompositeTexLayout],
-  });
+  const maskUniformLayout = getOrCreateBindGroupLayout(device, 'tier-mask-uniform', () =>
+    device.createBindGroupLayout({
+      label: 'tier mask uniform layout',
+      entries: [
+        {
+          binding: 0,
+          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+          buffer: { type: 'uniform' },
+        },
+      ],
+    }),
+  );
+  const maskCompositeTexLayout = getOrCreateBindGroupLayout(device, 'tier-mask-composite-tex', () =>
+    device.createBindGroupLayout({
+      label: 'tier mask composite tex layout',
+      entries: [
+        {
+          binding: 0,
+          visibility: GPUShaderStage.FRAGMENT,
+          texture: { sampleType: 'unfilterable-float' },
+        },
+        {
+          binding: 1,
+          visibility: GPUShaderStage.FRAGMENT,
+          texture: { sampleType: 'float' },
+        },
+        {
+          binding: 2,
+          visibility: GPUShaderStage.FRAGMENT,
+          texture: { sampleType: 'float' },
+        },
+        {
+          binding: 3,
+          visibility: GPUShaderStage.FRAGMENT,
+          sampler: { type: 'filtering' },
+        },
+      ],
+    }),
+  );
+  const maskHdrPipelineLayout = getOrCreatePipelineLayout(device, 'tier-mask-hdr-pipeline', () =>
+    device.createPipelineLayout({
+      bindGroupLayouts: [maskUniformLayout],
+    }),
+  );
+  const maskCompositePipelineLayout = getOrCreatePipelineLayout(
+    device,
+    'tier-mask-composite-pipeline',
+    () =>
+      device.createPipelineLayout({
+        bindGroupLayouts: [maskUniformLayout, maskCompositeTexLayout],
+      }),
+  );
   const maskBindGroup = device.createBindGroup({
     label: 'tier mask params',
     layout: maskUniformLayout,
     entries: [{ binding: 0, resource: { buffer: maskUniform } }],
   });
-  let { maskHdrPipeline, maskCompositePipeline } = await buildTierMaskPipelines(
+  const maskFullSource = noiseSource + tierMaskSource;
+  let maskPipelinesPromise: Promise<{
+    maskHdrPipeline: GPURenderPipeline;
+    maskCompositePipeline: GPURenderPipeline;
+  }> | null = null;
+  const getMaskPipelines = () =>
+    (maskPipelinesPromise ??= buildTierMaskPipelines(
+      device,
+      format,
+      tierMaskSource,
+      maskHdrPipelineLayout,
+      maskCompositePipelineLayout,
+    ));
+  let maskHdrPipeline = await getOrCreateCachedPipeline(
     device,
-    format,
-    tierMaskSource,
-    maskHdrPipelineLayout,
-    maskCompositePipelineLayout,
+    shaderCacheKey('tier-mask-hdr', maskFullSource, GALAXY_HDR_FORMAT),
+    async () => (await getMaskPipelines()).maskHdrPipeline,
+  );
+  let maskCompositePipeline = await getOrCreateCachedPipeline(
+    device,
+    shaderCacheKey('tier-mask-composite', maskFullSource, format),
+    async () => (await getMaskPipelines()).maskCompositePipeline,
   );
 
   let depth: GPUTexture | null = null;
@@ -984,6 +1155,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     : null;
   const volPhenomDrawBindGroups: GPUBindGroup[] = [];
   const volPhenomVolBindGroups: GPUBindGroup[] = [];
+  const volPhenomIsImpostor: boolean[] = [];
   const sharpBehindVolBindGroups: GPUBindGroup[] = [];
   const sharpBehindVolVolBindGroups: GPUBindGroup[] = [];
   const sharpPhenomDrawBindGroups: GPUBindGroup[] = [];
@@ -993,6 +1165,27 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
   const volBoxGainScratch: [number, number, number, number] = [0, 0, 0, 0];
   const volLightDirScratch: [number, number, number, number] = [0.18, 0.86, 0.48, 1.0];
   let volHeroMetaScratch: NebulaVolumeHeroUniforms | undefined;
+  let activePrimaryNebula: {
+    key: string;
+    desc: V2PhenomenonDescriptor;
+    volume: LoadedNebulaVolume | null;
+    volBindGroup: GPUBindGroup;
+    volBoxGain: readonly [number, number, number, number];
+    centerOffsetM: Vec3;
+    opacity: number;
+    splatOpacity: number;
+    distM: number;
+  } | null = null;
+  let cachedAmbientKey = '';
+  let cachedAmbientStars: readonly NebulaAmbientStar[] = [];
+  let cachedVolViewProj: Float32Array = new Float32Array(16);
+  let cachedVolBasis = cameraBasis(camera.yaw, camera.pitch);
+  const prevVolViewProj = new Float32Array(16);
+  const prevVolCamPos: { x: number; y: number; z: number } = { x: camera.x, y: camera.y, z: camera.z };
+  let prevVolYaw = camera.yaw;
+  let prevVolPitch = camera.pitch;
+  let prevVolFocalKey = '';
+  let prevHadVolPhenom = false;
   const phenomVisibleScratch: Array<{
     target: ApproachPhenomenon;
     dist: number;
@@ -1001,11 +1194,12 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     alwaysVisible?: boolean;
     areaFrac?: number;
   }> = [];
-  const phenomDrawPool = Array.from({ length: MAX_NEARBY_PHENOMENA + 1 }, () => ({
+  const phenomDrawPool = Array.from({ length: (MAX_NEARBY_PHENOMENA + 1) * 2 }, () => ({
     bindGroup: null as unknown as GPUBindGroup,
     volBindGroup: nebulaVolumeCache.fallbackBindGroup,
     dist: 0,
     volumetric: false,
+    impostor: false,
   }));
   const phenomDrawListScratch: typeof phenomDrawPool = [];
   let approachSystem: ApproachSystem | null = null;
@@ -1700,9 +1894,17 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     volLightDirScratch[3] = lodFlag;
   }
 
-  function resolveBakedVolume(desc: V2PhenomenonDescriptor, isPrimary: boolean): GPUBindGroup {
-    if (desc.kind === 'nebula' && desc.renderAsset?.kind === 'nebula-volume' && desc.renderAsset.uri) {
-      const loaded = nebulaVolumeCache.getOrRequest(desc.renderAsset.uri);
+  function resolveBakedVolume(
+    desc: V2PhenomenonDescriptor,
+    isPrimary: boolean,
+  ): { readonly bindGroup: GPUBindGroup; readonly volume: LoadedNebulaVolume | null } {
+    if (desc.kind === 'nebula') {
+      let loaded: LoadedNebulaVolume | null = null;
+      if (desc.renderAsset?.kind === 'nebula-volume' && desc.renderAsset.uri) {
+        loaded = nebulaVolumeCache.getOrRequest(desc.renderAsset.uri);
+      } else {
+        loaded = proceduralNebulaBaker.getOrBake(desc, noiseLut.texture, noiseLut.sampler, isPrimary);
+      }
       if (loaded) {
         volBoxGainScratch[0] = loaded.header.aspectX;
         volBoxGainScratch[1] = loaded.header.aspectY;
@@ -1714,8 +1916,9 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
           heroes,
           heroTileSize: loaded.header.heroH || 128,
           primaryLightDir: volLightDirScratch,
+          hasHeroTint: loaded.hasHeroTint,
         };
-        return loaded.bindGroup;
+        return { bindGroup: loaded.bindGroup, volume: loaded };
       }
     }
     volBoxGainScratch[0] = 0;
@@ -1730,8 +1933,9 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
       heroes: [],
       heroTileSize: 128,
       primaryLightDir: volLightDirScratch,
+      hasHeroTint: false,
     };
-    return nebulaVolumeCache.fallbackBindGroup;
+    return { bindGroup: nebulaVolumeCache.fallbackBindGroup, volume: null };
   }
 
   function writePhenomenon(
@@ -1742,10 +1946,14 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
   ): void {
     volPhenomDrawBindGroups.length = 0;
     volPhenomVolBindGroups.length = 0;
+    volPhenomIsImpostor.length = 0;
     sharpBehindVolBindGroups.length = 0;
     sharpBehindVolVolBindGroups.length = 0;
     sharpPhenomDrawBindGroups.length = 0;
     sharpPhenomVolBindGroups.length = 0;
+    activePrimaryNebula = null;
+    proceduralNebulaBaker.beginFrame(frame);
+    nebulaImpostorCache.beginFrame(frame);
     const clearFgStarClip = (): void => {
       if (galaxyParams[36] !== 0) {
         galaxyParams.fill(0, 36, 40);
@@ -1767,6 +1975,8 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     const animTime = frameSpinTime ?? (options.getSpinTime ? wrapSpinTimeS(options.getSpinTime()) : time);
     const basis = cameraBasis(camera.yaw, camera.pitch);
     const viewProj = multiply(reverseZProjection(aspect, NEAR_UNITS), viewFromBasis(basis));
+    cachedVolViewProj.set(viewProj);
+    cachedVolBasis = basis;
     const sharedView = { basis, viewProj };
     const systemExposureCap =
       lastScene !== null ? 0.22 + 0.78 * Math.max(0, Math.min(1, lastScene.lod)) : 1;
@@ -1795,6 +2005,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
       volBindGroup: GPUBindGroup,
       dist: number,
       volumetric: boolean,
+      impostor: boolean = false,
     ): void => {
       const slot = phenomDrawPool[drawList.length];
       if (!slot) return;
@@ -1802,31 +2013,131 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
       slot.volBindGroup = volBindGroup;
       slot.dist = dist;
       slot.volumetric = volumetric;
+      slot.impostor = impostor;
       drawList.push(slot);
     };
 
-    if (phenom && !isTransparentLandmarkAnchor(phenom)) {
-      const volBg = resolveBakedVolume(phenom, true);
+    const enqueuePhenomenon = (
+      desc: V2PhenomenonDescriptor,
+      uniformBuf: GPUBuffer,
+      uniformData: Float32Array,
+      liveBindGroup: GPUBindGroup,
+      rawOpacity: number,
+      dist: number,
+      centerOffsetM?: Vec3,
+      isPrimary: boolean = false,
+    ): void => {
+      const { bindGroup: volBg, volume } = resolveBakedVolume(desc, isPrimary);
+      const volumetric = isVolumetricPhenomenonKind(desc.kind);
+      let liveOpacity = rawOpacity;
+      let splatDistFade = 1;
+      let impostorOnly = false;
+
+      if (desc.kind === 'nebula' && dist > 1e-6) {
+        const hasBaked = volBoxGainScratch[3]! > 0.001;
+        const rBound = computeImpostorBoundR(hasBaked, [
+          volBoxGainScratch[0]!,
+          volBoxGainScratch[1]!,
+          volBoxGainScratch[2]!,
+        ]);
+        const distR = dist / Math.max(desc.radiusM, 1);
+        const { startR } = computeImpostorRange(rBound);
+        const fadeEndR = startR * 0.90;
+        const fadeSpanR = Math.max(0.5, startR * 0.42);
+        const st = Math.max(0, Math.min(1, (fadeEndR - distR) / fadeSpanR));
+        splatDistFade = st * st * (3 - 2 * st);
+
+        const impBlend = computeImpostorBlend(distR, rBound);
+        if (impBlend > 0.001) {
+          const offset = centerOffsetM ?? { x: 0, y: 0, z: 0 };
+          const dir: Vec3 = {
+            x: (offset.x - camera.x) / dist,
+            y: (offset.y - camera.y) / dist,
+            z: (offset.z - camera.z) / dist,
+          };
+          const impCmd = nebulaImpostorCache.requestAndPrepareDraw(
+            {
+              key: formatAddress(desc.address),
+              frameIndex: frame,
+              desc,
+              camera,
+              centerOffsetM: offset,
+              animTime,
+              dir,
+              distR,
+              rBound,
+              bakedAssetReady: hasBaked,
+              volBindGroup: volBg,
+              volumeBoxGain: volBoxGainScratch,
+              volumeHeroMeta: volHeroMetaScratch,
+            },
+            viewProj,
+            rawOpacity * impBlend,
+          );
+          if (impCmd) {
+            pushDrawEntry(impCmd.drawBindGroup, volBg, dist, true, true);
+            if (impBlend >= 0.999) {
+              impostorOnly = true;
+            } else {
+              liveOpacity = rawOpacity * (1 - impBlend);
+            }
+          }
+        }
+      }
+
+      if (isPrimary && desc.kind === 'nebula' && (!activePrimaryNebula || dist < activePrimaryNebula.distM)) {
+        activePrimaryNebula = {
+          key: formatAddress(desc.address),
+          desc,
+          volume,
+          volBindGroup: volBg,
+          volBoxGain: [
+            volBoxGainScratch[0]!,
+            volBoxGainScratch[1]!,
+            volBoxGainScratch[2]!,
+            volBoxGainScratch[3]!,
+          ],
+          centerOffsetM: centerOffsetM ?? { x: 0, y: 0, z: 0 },
+          opacity: rawOpacity,
+          splatOpacity: impostorOnly ? 0 : liveOpacity * splatDistFade,
+          distM: dist,
+        };
+      }
+
+      if (impostorOnly) {
+        return;
+      }
+
+      const temporalMod = volumetric ? (frame % 64) + 1 : 0;
       writePhenomenonUniform(
-        phenomenonParams,
-        phenom,
+        uniformData,
+        desc,
         camera,
         aspect,
         animTime,
-        phenomenonOpacity,
-        undefined,
+        liveOpacity,
+        centerOffsetM,
         sharedView,
         volBoxGainScratch,
         volHeroMetaScratch,
+        temporalMod,
       );
-      device.queue.writeBuffer(phenomenonUniform, 0, phenomenonParams);
+      device.queue.writeBuffer(uniformBuf, 0, uniformData);
+      pushDrawEntry(liveBindGroup, volBg, dist, volumetric, false);
+    };
+
+    if (phenom && !isTransparentLandmarkAnchor(phenom)) {
       const dist = Math.sqrt(camera.x * camera.x + camera.y * camera.y + camera.z * camera.z);
       considerVolCutoff(dist, phenom.radiusM, phenomenonOpacity, phenom.kind);
-      pushDrawEntry(
+      enqueuePhenomenon(
+        phenom,
+        phenomenonUniform,
+        phenomenonParams,
         phenomenonBindGroup,
-        volBg,
+        phenomenonOpacity,
         dist,
-        isVolumetricPhenomenonKind(phenom.kind),
+        undefined,
+        true,
       );
     }
     if (nearbyPhenomena.length > 0) {
@@ -1920,58 +2231,52 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
           !target.alwaysVisible &&
           (target.desc.kind === 'nebula' || target.desc.kind === 'supernova');
         const focusCap = isImmersedNebula ? Math.max(bgGasExposureCap, 0.95) : isBgGas ? bgGasExposureCap : 1;
-        const areaFrac = phenomenonScreenAreaFrac(dist, boundR, tanHalfFovY, aspect);
         visible.push({
           target,
           dist,
           opacity: distFade * backFade * insideFade * focusCap,
           liveOffsetM,
           alwaysVisible: target.alwaysVisible,
-          areaFrac,
         });
       }
       const mainDist = Math.hypot(camera.x, camera.y, camera.z);
-      const phenomArea =
-        phenom && (phenom.kind === 'nebula' || phenom.kind === 'supernova')
-          ? phenomenonScreenAreaFrac(
-              mainDist,
-              phenom.radiusM * (phenom.kind === 'nebula' ? 5.0 : 3.6),
-              tanHalfFovY,
-              aspect,
-            )
-          : 0;
       const effectiveSlots =
         phenom?.kind === 'black-hole' && mainDist < phenom.radiusM * 14
           ? 3
-          : phenom?.kind === 'nebula' && mainDist < phenom.radiusM * 3.5
-            ? 4
-            : MAX_NEARBY_PHENOMENA;
-      const nearbyAreaBudget = Math.max(0.35, 1.5 - phenomArea);
-      const selected = selectBudgetedPhenomena(visible, effectiveSlots, 0.65, nearbyAreaBudget);
+          : MAX_NEARBY_PHENOMENA;
+      const selected = selectBudgetedPhenomena(visible, effectiveSlots, 0.65);
+      const anchorMode = Boolean(phenom && isTransparentLandmarkAnchor(phenom));
+      let primaryNearbyIdx = -1;
+      if (anchorMode) {
+        let bestD = Infinity;
+        for (let i = 0; i < selected.length; i += 1) {
+          const e = selected[i]!;
+          if (
+            e.target.desc.kind === 'nebula' &&
+            e.opacity > 0.001 &&
+            !isTransparentLandmarkAnchor(e.target.desc) &&
+            e.dist < bestD
+          ) {
+            bestD = e.dist;
+            primaryNearbyIdx = i;
+          }
+        }
+      }
       for (let i = 0; i < selected.length; i += 1) {
         const entry = selected[i]!;
         if (entry.opacity <= 0.001 || isTransparentLandmarkAnchor(entry.target.desc)) continue;
         const slot = nearbyPhenomSlots[i]!;
-        const volBg = resolveBakedVolume(entry.target.desc, false);
-        writePhenomenonUniform(
-          slot.params,
-          entry.target.desc,
-          camera,
-          aspect,
-          animTime,
-          entry.opacity,
-          entry.liveOffsetM,
-          sharedView,
-          volBoxGainScratch,
-          volHeroMetaScratch,
-        );
-        device.queue.writeBuffer(slot.uniform, 0, slot.params);
         considerVolCutoff(entry.dist, entry.target.desc.radiusM, entry.opacity, entry.target.desc.kind);
-        pushDrawEntry(
+        const isApproachHero = Boolean(entry.alwaysVisible && entry.target.desc.kind === 'nebula');
+        enqueuePhenomenon(
+          entry.target.desc,
+          slot.uniform,
+          slot.params,
           slot.bindGroup,
-          volBg,
+          entry.opacity,
           entry.dist,
-          isVolumetricPhenomenonKind(entry.target.desc.kind),
+          entry.liveOffsetM,
+          i === primaryNearbyIdx || isApproachHero,
         );
       }
     }
@@ -1983,6 +2288,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
       if (entry.volumetric) {
         volPhenomDrawBindGroups.push(entry.bindGroup);
         volPhenomVolBindGroups.push(entry.volBindGroup);
+        volPhenomIsImpostor.push(entry.impostor);
         if (entry.dist < nearestVolDist) nearestVolDist = entry.dist;
       }
     }
@@ -2712,10 +3018,96 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
 
     if (hasVolPhenom) {
       pass.end();
+      nebulaImpostorCache.encodePendingBakes(encoder, volPhenomenonPipeline, phenomenonLutBindGroup);
 
       const { pass: volPass } = volumetricPass.beginAdaptivePass(encoder, width, height);
-      encodePhenomenonBatch(volPass, volPhenomenonPipeline, volPhenomDrawBindGroups, volPhenomVolBindGroups);
+      let activeVolPipeline: GPURenderPipeline | null = null;
+      for (let idx = 0; idx < volPhenomDrawBindGroups.length; idx += 1) {
+        const isImpostor = volPhenomIsImpostor[idx] === true;
+        const targetPipeline = isImpostor ? nebulaImpostorCache.drawPipeline : volPhenomenonPipeline;
+        if (activeVolPipeline !== targetPipeline) {
+          volPass.setPipeline(targetPipeline);
+          if (isImpostor) {
+            volPass.setBindGroup(1, nebulaImpostorCache.atlasBindGroup);
+          } else {
+            volPass.setBindGroup(1, phenomenonLutBindGroup);
+          }
+          activeVolPipeline = targetPipeline;
+        }
+        volPass.setBindGroup(0, volPhenomDrawBindGroups[idx]!);
+        if (!isImpostor) {
+          volPass.setBindGroup(2, volPhenomVolBindGroups[idx]!);
+        }
+        volPass.draw(6);
+        frameDrawCalls += 1;
+      }
+
+      if (
+        activePrimaryNebula &&
+        activePrimaryNebula.volume?.splatData &&
+        activePrimaryNebula.volume.splatData.length > 0 &&
+        activePrimaryNebula.splatOpacity > 0.004
+      ) {
+        const cOff = activePrimaryNebula.centerOffsetM;
+        const drawnSplats = nebulaSplatRenderer.encode(volPass, {
+          splatData: activePrimaryNebula.volume.splatData,
+          viewProj: cachedVolViewProj,
+          cameraPosM: {
+            x: camera.x - cOff.x,
+            y: camera.y - cOff.y,
+            z: camera.z - cOff.z,
+          },
+          radiusM: activePrimaryNebula.desc.radiusM,
+          basis: cachedVolBasis,
+          subkind: activePrimaryNebula.desc.subkindCode,
+          opacity: activePrimaryNebula.splatOpacity,
+          volBoxGain: activePrimaryNebula.volBoxGain,
+          volumeBindGroup: activePrimaryNebula.volBindGroup,
+        });
+        if (drawnSplats > 0) {
+          frameDrawCalls += 1;
+        }
+      }
       volPass.end();
+
+      const phenomOpt = options.phenomenon ?? null;
+      const focalKey = activePrimaryNebula?.key ?? (phenomOpt ? formatAddress(phenomOpt.address) : 'none');
+      const focalDistM = Math.max(
+        Math.hypot(camera.x, camera.y, camera.z),
+        (activePrimaryNebula?.desc.radiusM ?? phenomOpt?.radiusM ?? LY_M) * 0.40,
+      );
+      const reprojDeltaUnits: Vec3 = {
+        x: (camera.x - prevVolCamPos.x) / focalDistM,
+        y: (camera.y - prevVolCamPos.y) / focalDistM,
+        z: (camera.z - prevVolCamPos.z) / focalDistM,
+      };
+      const rotDelta = Math.abs(camera.yaw - prevVolYaw) + Math.abs(camera.pitch - prevVolPitch);
+      const posDelta = Math.hypot(reprojDeltaUnits.x, reprojDeltaUnits.y, reprojDeltaUnits.z);
+      const resetHistory =
+        !prevHadVolPhenom || focalKey !== prevVolFocalKey || posDelta > 0.35 || rotDelta > 0.35;
+      const blendAlpha = Math.min(0.48, Math.max(0.16, 0.16 + rotDelta * 3.0 + posDelta * 3.6));
+
+      volumetricPass.encodeTemporalResolve(encoder, {
+        fullWidth: width,
+        fullHeight: height,
+        prevViewProj: prevVolViewProj,
+        currBasis: cachedVolBasis,
+        tanHalfFovY: Math.tan(FOV_Y_RAD * 0.5),
+        aspect: width / Math.max(1, height),
+        blendAlpha,
+        reprojDeltaUnits,
+        resetHistory,
+      });
+      frameDrawCalls += 1;
+
+      prevVolViewProj.set(cachedVolViewProj);
+      prevVolCamPos.x = camera.x;
+      prevVolCamPos.y = camera.y;
+      prevVolCamPos.z = camera.z;
+      prevVolYaw = camera.yaw;
+      prevVolPitch = camera.pitch;
+      prevVolFocalKey = focalKey;
+      prevHadVolPhenom = true;
 
       volumetricPass.encodeBilateralUpsample(
         encoder,
@@ -2751,6 +3143,9 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
             }
           : {}),
       });
+    } else if (prevHadVolPhenom) {
+      volumetricPass.resetTemporalHistory();
+      prevHadVolPhenom = false;
     }
 
     if (fgStarBindGroupActive && lastGalaxy && lastGalaxy.count > 0 && !options.precision) {
@@ -2761,6 +3156,45 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
       pass.setVertexBuffer(0, galaxyInstanceBuffer);
       pass.draw(6, lastGalaxy.count);
       frameDrawCalls += 1;
+    }
+
+    if (activePrimaryNebula && activePrimaryNebula.opacity > 0.02 && !options.precision) {
+      if (cachedAmbientKey !== activePrimaryNebula.key) {
+        cachedAmbientKey = activePrimaryNebula.key;
+        cachedAmbientStars = generateNebulaInterior(
+          options.seed,
+          activePrimaryNebula.desc.address,
+        ).ambientStars;
+      }
+      if (cachedAmbientStars.length > 0) {
+        const cOff = activePrimaryNebula.centerOffsetM;
+        const drawnStars = nebulaStarRenderer.encode(pass, {
+          cacheKey: activePrimaryNebula.key,
+          ambientStars: cachedAmbientStars,
+          viewProj: cachedVolViewProj,
+          cameraPosRelNebulaM: {
+            x: camera.x - cOff.x,
+            y: camera.y - cOff.y,
+            z: camera.z - cOff.z,
+          },
+          radiusM: activePrimaryNebula.desc.radiusM,
+          basis: cachedVolBasis,
+          subkind: activePrimaryNebula.desc.subkindCode,
+          opacity: activePrimaryNebula.opacity,
+          volBoxActive: [
+            activePrimaryNebula.volBoxGain[0],
+            activePrimaryNebula.volBoxGain[1],
+            activePrimaryNebula.volBoxGain[2],
+            activePrimaryNebula.volBoxGain[3] > 0.001 ? 1 : 0,
+          ],
+          volumeBindGroup: activePrimaryNebula.volBindGroup,
+          viewportWidth: width,
+          viewportHeight: height,
+        });
+        if (drawnStars > 0) {
+          frameDrawCalls += 1;
+        }
+      }
     }
 
     if (sharpPhenomDrawBindGroups.length > 0 && !options.precision) {
@@ -2960,6 +3394,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
   async function reloadSky(source: string): Promise<void> {
     const token = ++reloadToken;
     try {
+      invalidateDevicePipelines(device, 'sky|');
       const next = await buildSkyPipeline(device, SCENE_HDR_FORMAT, source, skyPipelineLayout);
       if (disposed || token !== reloadToken) return;
       skyPipeline = next;
@@ -2982,6 +3417,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
   async function reloadScene(source: string): Promise<void> {
     const token = ++reloadToken;
     try {
+      invalidateDevicePipelines(device, 'scene-');
       const module = await compileModule(device, 'scene', noiseSource + source);
       const nextPlanet = await buildPlanetPipeline(device, SCENE_HDR_FORMAT, module, scenePipelineLayout);
       const nextAtmo = await buildAtmospherePipeline(device, SCENE_HDR_FORMAT, module, scenePipelineLayout);
@@ -3012,6 +3448,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
   async function reloadGalaxy(source: string): Promise<void> {
     const token = ++reloadToken;
     try {
+      invalidateDevicePipelines(device, 'galaxy-');
       const next = await buildGalaxyPipelines(
         device,
         SCENE_HDR_FORMAT,
@@ -3037,6 +3474,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
   async function reloadMask(source: string): Promise<void> {
     const token = ++reloadToken;
     try {
+      invalidateDevicePipelines(device, 'tier-mask-');
       const next = await buildTierMaskPipelines(
         device,
         format,
@@ -3061,6 +3499,8 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
   async function reloadBody(source: string): Promise<void> {
     const token = ++reloadToken;
     try {
+      invalidateDevicePipelines(device, 'galaxy-body|');
+      invalidateDevicePipelines(device, 'galaxy-dust|');
       const next = await buildGalaxyBodyPipelines(
         device,
         noiseSource + skyDustSource + source,
@@ -3083,6 +3523,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
   async function reloadPhenomenon(source: string): Promise<void> {
     const token = ++reloadToken;
     try {
+      invalidateDevicePipelines(device, 'phenomenon-');
       const fullSource = noiseSource + source;
       const [nextSharp, nextVol] = await Promise.all([
         buildPhenomenonPipeline(device, SCENE_HDR_FORMAT, fullSource, phenomenonPipelineLayout),
@@ -3121,6 +3562,9 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
   async function reloadStarSurface(source: string): Promise<void> {
     const token = ++reloadToken;
     try {
+      invalidateDevicePipelines(device, 'star-surface|');
+      invalidateDevicePipelines(device, 'star-spicule|');
+      invalidateDevicePipelines(device, 'star-rain|');
       const mod = await compileModule(device, 'star-surface', source);
       const nextSurf = await buildStarSurfacePipeline(
         device,
@@ -3156,6 +3600,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
   async function reloadStarPromVol(source: string): Promise<void> {
     const token = ++reloadToken;
     try {
+      invalidateDevicePipelines(device, 'star-prom-vol|');
       const mod = await compileModule(device, 'star-prominence-vol', source);
       const next = await buildStarPromVolPipeline(
         device,
@@ -3810,6 +4255,8 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     sceneHdr?.destroy();
     galaxyHdr?.destroy();
     postProcess.dispose();
+    nebulaSplatRenderer.dispose();
+    nebulaStarRenderer.dispose();
     planetCubemaps.dispose();
     starCubemaps.dispose();
     volumetricPass.dispose();
@@ -3825,7 +4272,8 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     fgGalaxyUniform.destroy();
     v2BodyUniform.destroy();
     phenomenonUniform.destroy();
-    nebulaVolumeCache.dispose();
+    // `nebulaVolumeCache` is device-scoped (`getOrCreateNebulaVolumeCache`) and intentionally
+    // preserved across renderer rebuilds so decoded .cvol GPU textures survive travel arrivals.
     for (const slot of nearbyPhenomSlots) {
       slot.uniform.destroy();
     }

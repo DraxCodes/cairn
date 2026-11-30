@@ -23,12 +23,17 @@ import { chromium } from 'playwright-core';
 const CVOL_MAGIC = 0x4c4f5643;
 const CVOL_VERSION = 2;
 const CVOL_VERSION_V3 = 3;
+const CVOL_VERSION_V4 = 4;
 const CVOL_HEADER_BYTES = 52;
 const CVOL_HEADER_BYTES_V3 = 140;
+const CVOL_HEADER_BYTES_V4 = 152;
 const CVOL_HERO_STRIDE_BYTES = 36;
 const CVOL_FLAG_TINT_VOLUME = 1;
 const CVOL_FLAG_HERO_ATLAS = 2;
 const CVOL_FLAG_GZIP_PAYLOAD = 4;
+const CVOL_FLAG_HERO_TINT = 8;
+const CVOL_FLAG_SPLATS = 16;
+const CVOL_SPLAT_FLOATS = 12;
 
 const SOURCE_CACHE_DIR = path.resolve('.scratch/nebula-sources');
 const PREP_RES = 256;
@@ -866,8 +871,10 @@ function bakeLightTransport3D(dust3d, gas3d, volW, volH, volD, lights, shadowSte
           const rad = trans * atten;
           irrSum += rad;
 
-          const ndotl = clamp((gnx * lx + gny * ly + gnz * lz) * 0.72 + 0.28, 0, 1);
-          rimSum += rad * ndotl * rimMask;
+          const rawDot = clamp(gnx * lx + gny * ly + gnz * lz, 0, 1);
+          if (rawDot > 0.26 && rimMask > 0.001) {
+            rimSum += rad * Math.pow(rawDot, 2.2) * rimMask;
+          }
         }
 
         const lightNorm = clamp(irrSum * 0.42, 0, 1);
@@ -1009,30 +1016,63 @@ function buildTintVolume3D(prep, dust3d, gas3d, lightFloat, volW, volH, volD, ti
   return tintRgba;
 }
 
-function packCvolFile(header, volumeData, tintData, heroData = null) {
+function packCvolFile(header, volumeData, tintData, heroData = null, heroTintData = null, splatData = null) {
   const hasTint = header.tintW > 0 && header.tintH > 0 && header.tintD > 0 && tintData !== null;
   const heroes = header.heroes ?? [];
   const hasHero =
-    header.version === CVOL_VERSION_V3 &&
+    (header.version === CVOL_VERSION_V3 || header.version === CVOL_VERSION_V4) &&
     (header.heroW ?? 0) > 0 &&
     (header.heroH ?? 0) > 0 &&
     (header.heroD ?? 0) > 0 &&
     heroes.length > 0 &&
     heroData !== null;
-  const version = header.version === CVOL_VERSION_V3 || hasHero ? CVOL_VERSION_V3 : CVOL_VERSION;
-  const headerBytes = version === CVOL_VERSION_V3 ? CVOL_HEADER_BYTES_V3 : CVOL_HEADER_BYTES;
+  const hasHeroTint = hasHero && header.version === CVOL_VERSION_V4 && heroTintData !== null;
+  const splatCount = splatData ? Math.floor(splatData.length / CVOL_SPLAT_FLOATS) : 0;
+  const hasSplats = header.version === CVOL_VERSION_V4 && splatCount > 0 && splatData !== null;
+  const version =
+    header.version === CVOL_VERSION_V4
+      ? CVOL_VERSION_V4
+      : header.version === CVOL_VERSION_V3 || hasHero
+        ? CVOL_VERSION_V3
+        : CVOL_VERSION;
+  const headerBytes =
+    version === CVOL_VERSION_V4
+      ? CVOL_HEADER_BYTES_V4
+      : version === CVOL_VERSION_V3
+        ? CVOL_HEADER_BYTES_V3
+        : CVOL_HEADER_BYTES;
 
   const tintBytes = hasTint ? tintData.byteLength : 0;
   const heroBytes = hasHero ? heroData.byteLength : 0;
-  const rawPayload = new Uint8Array(volumeData.byteLength + tintBytes + heroBytes);
-  rawPayload.set(volumeData, 0);
-  if (hasTint) rawPayload.set(tintData, volumeData.byteLength);
-  if (hasHero) rawPayload.set(heroData, volumeData.byteLength + tintBytes);
-  const gzPayload = new Uint8Array(gzipSync(rawPayload, { level: 9 }));
+  const heroTintBytes = hasHeroTint ? heroTintData.byteLength : 0;
+  const splatByteLen = hasSplats ? splatData.byteLength : 0;
+  const rawPayload = new Uint8Array(volumeData.byteLength + tintBytes + heroBytes + heroTintBytes + splatByteLen);
+  let offset = 0;
+  rawPayload.set(volumeData, offset);
+  offset += volumeData.byteLength;
+  if (hasTint) {
+    rawPayload.set(tintData, offset);
+    offset += tintBytes;
+  }
+  if (hasHero) {
+    rawPayload.set(heroData, offset);
+    offset += heroBytes;
+  }
+  if (hasHeroTint) {
+    rawPayload.set(heroTintData, offset);
+    offset += heroTintBytes;
+  }
+  if (hasSplats) {
+    const splatBytes = new Uint8Array(splatData.buffer, splatData.byteOffset, splatData.byteLength);
+    rawPayload.set(splatBytes, offset);
+  }
+  const gzPayload = new Uint8Array(gzipSync(rawPayload, { level: version === CVOL_VERSION_V4 ? 6 : 9 }));
 
   let flags = CVOL_FLAG_GZIP_PAYLOAD;
   if (hasTint) flags |= CVOL_FLAG_TINT_VOLUME;
   if (hasHero) flags |= CVOL_FLAG_HERO_ATLAS;
+  if (hasHeroTint) flags |= CVOL_FLAG_HERO_TINT;
+  if (hasSplats) flags |= CVOL_FLAG_SPLATS;
 
   const out = new Uint8Array(headerBytes + gzPayload.byteLength);
   const view = new DataView(out.buffer, out.byteOffset, headerBytes);
@@ -1050,7 +1090,7 @@ function packCvolFile(header, volumeData, tintData, heroData = null) {
   view.setFloat32(44, header.aspectZ, true);
   view.setFloat32(48, header.emissionGain, true);
 
-  if (version === CVOL_VERSION_V3) {
+  if (version === CVOL_VERSION_V3 || version === CVOL_VERSION_V4) {
     view.setUint32(52, (hasHero ? header.heroW : 0) >>> 0, true);
     view.setUint32(56, (hasHero ? header.heroH : 0) >>> 0, true);
     view.setUint32(60, (hasHero ? header.heroD : 0) >>> 0, true);
@@ -1073,6 +1113,11 @@ function packCvolFile(header, volumeData, tintData, heroData = null) {
           view.setFloat32(base + b, 0, true);
         }
       }
+    }
+    if (version === CVOL_VERSION_V4) {
+      view.setUint32(140, splatCount >>> 0, true);
+      view.setUint32(144, 0, true);
+      view.setUint32(148, 0, true);
     }
   }
   out.set(gzPayload, headerBytes);
@@ -1104,21 +1149,15 @@ function evaluateMacroBlocks(px, py, pz, blocks, aspect) {
   const ridgFine = sampleRidgedLUT(px * 2.1 + 0.41, py * 2.1, pz * 2.1 - 0.19);
   const billow = clamp(worl * 0.50 + f0 * 0.32 + f1 * 0.18, 0, 1);
 
-  // Feathered 3D turbulent envelope: dense core with ragged streamers fading seamlessly into the WGSL ISM skirt (no sharp box/pillow rim).
+  // Strict inscribed organic spherical envelope: guaranteed 0.000 before reaching any box face/corner.
   const rBox = Math.max(
-    Math.abs(px) / (aspect[0] * 0.98),
-    Math.abs(py) / (aspect[1] * 0.98),
-    Math.abs(pz) / (aspect[2] * 0.98),
+    Math.abs(px) / aspect[0],
+    Math.abs(py) / aspect[1],
+    Math.abs(pz) / aspect[2],
   );
-  const rSph = Math.hypot(
-    px / (aspect[0] * 1.02),
-    py / (aspect[1] * 1.02),
-    pz / (aspect[2] * 1.02),
-  );
-  const envNoise = (f0 - 0.5) * 0.44 + (worl - 0.5) * 0.28 + (ridg - 0.5) * 0.22;
-  const boxEdge = rSph * 0.66 + rBox * 0.34 + envNoise;
-  const outerStreamer = 0.44 + 0.56 * smoothstep(0.26, 0.78, ridg * 0.58 + f1 * 0.42);
-  const outerEnv = smoothstep(1.04, 0.40, boxEdge) * smoothstep(0.99, 0.75, rBox) * outerStreamer;
+  const rSph = Math.hypot(px / aspect[0], py / aspect[1], pz / aspect[2]);
+  const envNoise = (f0 - 0.5) * 0.24 + (worl - 0.5) * 0.16;
+  const outerEnv = smoothstep(0.93, 0.56, rSph + envNoise) * smoothstep(0.97, 0.82, rBox);
   if (outerEnv <= 0.002) {
     return { dust: 0, gas: 0, tintR: 0.85, tintG: 0.32, tintB: 0.44 };
   }
@@ -1618,7 +1657,7 @@ function evaluateHeroSample(lx, ly, lz, heroSpec) {
     heroSpec.type === 'branching-dust-tree'
       ? smoothstep(0.96, 0.56, rLocal)
       : smoothstep(0.96, 0.62, rLocal);
-  if (feather <= 0.001) return { dust: 0, gas: 0 };
+  if (feather <= 0.001) return { dust: 0, gas: 0, tintR: 0.1, tintG: 0.05, tintB: 0.04 };
 
   const f0 = sampleFbmLUT(lx * 1.1 + 0.19, ly * 1.1 - 0.31, lz * 1.1 + 0.43);
   const f1 = sampleFbmLUT(lx * 2.5 - 0.13, ly * 2.5 + 0.27, lz * 2.5 - 0.19);
@@ -1661,12 +1700,12 @@ function evaluateHeroSample(lx, ly, lz, heroSpec) {
     const bottomMerge = smoothstep(-0.94, -0.50, ly);
     const dust = clamp(coreMask * mixVal(skinBillow, 1.0, coreKeep) * feather * bottomMerge, 0, 1);
 
-    return { dust, gas: 0 };
+    return { dust, gas: 0, tintR: 0.04, tintG: 0.02, tintB: 0.015 };
   }
 
   if (heroSpec.type === 'branching-dust-tree') {
     const heroFeather = smoothstep(0.90, 0.48, rLocal);
-    if (heroFeather <= 0.001) return { dust: 0, gas: 0 };
+    if (heroFeather <= 0.001) return { dust: 0, gas: 0, tintR: 0.1, tintG: 0.05, tintB: 0.04 };
     const wx = lx + (f0 - 0.5) * 0.24 + (worl - 0.5) * 0.16 + (ridg - 0.5) * 0.10;
     const wy = ly + (f1 - 0.5) * 0.24 + (worlFine - 0.5) * 0.14 + (ridg - 0.5) * 0.09;
     const wz = lz + (f0 - 0.5) * 0.24 + (worl - 0.5) * 0.16 + (ridg - 0.5) * 0.08;
@@ -1717,7 +1756,7 @@ function evaluateHeroSample(lx, ly, lz, heroSpec) {
     const dust = clamp(filamentDust * heroFeather, 0, 1);
     const gas = clamp(rawGas * (1 - smoothstep(0.05, 0.22, dust)) * heroFeather, 0, 1.35);
 
-    return { dust, gas };
+    return { dust, gas, tintR: 1.0, tintG: 0.78, tintB: 0.52 };
   }
 
   if (heroSpec.type === 'hero-pillars-trio') {
@@ -1758,7 +1797,14 @@ function evaluateHeroSample(lx, ly, lz, heroSpec) {
     const skinBillow = mixVal(0.82, 1.0, smoothstep(0.18, 0.76, worl * 0.55 + worlFine * 0.45));
     const dust = clamp(dustMask * mixVal(skinBillow, 1.0, smoothstep(-0.02, -0.14, dSculpt)) * feather, 0, 1);
     const gas = clamp(rimEvap * 0.88 * feather * (1 - smoothstep(0.30, 0.80, dust)), 0, 1);
-    return { dust, gas };
+    const evapT = clamp(gas * 1.4 * smoothstep(-0.2, 0.65, wy), 0, 1);
+    return {
+      dust,
+      gas,
+      tintR: mixVal(0.04, 1.0, evapT),
+      tintG: mixVal(0.02, mixVal(0.68, 0.86, clamp(wy * 0.6 + 0.4, 0, 1)), evapT),
+      tintB: mixVal(0.015, mixVal(0.30, 0.96, clamp(wy * 0.6 + 0.4, 0, 1)), evapT),
+    };
   }
 
   if (heroSpec.type === 'hero-eagle-spire') {
@@ -1774,7 +1820,14 @@ function evaluateHeroSample(lx, ly, lz, heroSpec) {
     const dust = clamp(smoothstep(0.038, -0.032, dSculpt) * feather, 0, 1);
     const rimEvap = Math.exp(-Math.pow(dSculpt / 0.052, 2)) * (0.4 + 0.6 * ridg);
     const gas = clamp(rimEvap * 0.90 * feather * (1 - smoothstep(0.30, 0.80, dust)), 0, 1);
-    return { dust, gas };
+    const evapT = clamp(gas * 1.4, 0, 1);
+    return {
+      dust,
+      gas,
+      tintR: mixVal(0.04, 0.92, evapT),
+      tintG: mixVal(0.02, 0.68, evapT),
+      tintB: mixVal(0.015, 0.34, evapT),
+    };
   }
 
   if (heroSpec.type === 'hero-orion-core') {
@@ -1803,7 +1856,15 @@ function evaluateHeroSample(lx, ly, lz, heroSpec) {
     const barRim = barMask * (0.45 + 0.55 * (ridg * 0.6 + worlFine * 0.4)) * 1.15;
     const dust = clamp(Math.max(mouthDust * 0.92, barDust * 0.42) * feather * trapClear, 0, 1);
     const gas = clamp(barRim * feather * (1 - dust * 0.55) * trapClear, 0, 1.05);
-    return { dust, gas };
+    const barT = clamp(gas * 1.25 * (1 - mouthDust), 0, 1);
+    const cyanT = clamp(smoothstep(0.45, 0.12, Math.hypot(wx + 0.22, wy - 0.08, wz + 0.08)), 0, 1);
+    return {
+      dust,
+      gas,
+      tintR: mixVal(0.035, mixVal(1.0, 0.32, cyanT), barT),
+      tintG: mixVal(0.018, mixVal(0.42, 0.86, cyanT), barT),
+      tintB: mixVal(0.016, mixVal(0.66, 1.0, cyanT), barT),
+    };
   }
 
   if (heroSpec.type === 'hero-keyhole') {
@@ -1821,7 +1882,15 @@ function evaluateHeroSample(lx, ly, lz, heroSpec) {
     const homShell = Math.max(Math.exp(-Math.pow((rHom1 - 0.12) / 0.045, 2)), Math.exp(-Math.pow((rHom2 - 0.12) / 0.045, 2)));
     const dust = clamp(keyDust * 0.94 * feather, 0, 1);
     const gas = clamp((homShell * 1.0 + Math.exp(-Math.pow(dKeySculpt / 0.05, 2)) * 0.58) * feather * (1 - dust * 0.45), 0, 1.05);
-    return { dust, gas };
+    const homT = clamp(homShell * 1.3, 0, 1);
+    const gasT = clamp(gas * 1.2, 0, 1);
+    return {
+      dust,
+      gas,
+      tintR: mixVal(0.035, mixVal(1.0, 0.42, homT), gasT),
+      tintG: mixVal(0.016, mixVal(0.62, 0.90, homT), gasT),
+      tintB: mixVal(0.014, mixVal(0.24, 1.0, homT), gasT),
+    };
   }
 
   if (heroSpec.type === 'hero-mystic-mountain') {
@@ -1839,7 +1908,15 @@ function evaluateHeroSample(lx, ly, lz, heroSpec) {
     const jetGas = smoothstep(0.042, -0.015, jetD) * (0.4 + 0.6 * f1) * 1.15;
     const rimGas = Math.exp(-Math.pow(dSculpt / 0.048, 2)) * (0.4 + 0.6 * ridg) * 0.88;
     const gas = clamp((rimGas + jetGas) * feather * (1 - dust * 0.55), 0, 1.15);
-    return { dust, gas };
+    const jetT = clamp(jetGas * 1.4, 0, 1);
+    const gasT = clamp(gas * 1.3, 0, 1);
+    return {
+      dust,
+      gas,
+      tintR: mixVal(0.035, mixVal(1.0, 0.55, jetT), gasT),
+      tintG: mixVal(0.018, mixVal(0.62, 0.92, jetT), gasT),
+      tintB: mixVal(0.014, mixVal(0.26, 1.0, jetT), gasT),
+    };
   }
 
   if (heroSpec.type === 'hero-trifid-canyon') {
@@ -1856,7 +1933,15 @@ function evaluateHeroSample(lx, ly, lz, heroSpec) {
     const dSculpt = d + (0.5 - worlFine) * 0.065 + (0.5 - ridg) * 0.04;
     const dust = clamp(smoothstep(0.048, -0.028, dSculpt) * feather, 0, 1);
     const rimGas = Math.exp(-Math.pow(dSculpt / 0.065, 2)) * (0.35 + 0.65 * (worl * 0.55 + f0 * 0.45)) * 0.65;
-    return { dust, gas: clamp(rimGas * feather * (1 - dust * 0.7), 0, 1) };
+    const gas = clamp(rimGas * feather * (1 - dust * 0.7), 0, 1);
+    const gasT = clamp(gas * 1.5, 0, 1);
+    return {
+      dust,
+      gas,
+      tintR: mixVal(0.03, 1.0, gasT),
+      tintG: mixVal(0.014, 0.30, gasT),
+      tintB: mixVal(0.016, 0.50, gasT),
+    };
   }
 
   if (heroSpec.type === 'hero-rosette-trunks') {
@@ -1880,15 +1965,89 @@ function evaluateHeroSample(lx, ly, lz, heroSpec) {
     const dSculpt = d + (0.5 - worl) * 0.09 + (0.5 - worlFine) * 0.058;
     const dust = clamp(smoothstep(0.042, -0.030, dSculpt) * feather, 0, 1);
     const evap = Math.exp(-Math.pow(dSculpt / 0.052, 2)) * (0.45 + 0.55 * ridg) * 0.85;
-    return { dust, gas: clamp(evap * feather * (1 - dust * 0.55), 0, 1.0) };
+    const gas = clamp(evap * feather * (1 - dust * 0.55), 0, 1.0);
+    const gasT = clamp(gas * 1.4, 0, 1);
+    return {
+      dust,
+      gas,
+      tintR: mixVal(0.038, 1.0, gasT),
+      tintG: mixVal(0.016, 0.34, gasT),
+      tintB: mixVal(0.016, 0.44, gasT),
+    };
   }
 
-  return { dust: 0, gas: 0 };
+  return { dust: 0, gas: 0, tintR: 0.1, tintG: 0.05, tintB: 0.04 };
+}
+
+function generateMacroSplats(gas3d, dust3d, tintR, tintG, tintB, volW, volH, volD, aspect, heroes, count = 480) {
+  const out = new Float32Array(count * CVOL_SPLAT_FLOATS);
+  let idx = 0;
+  let attempts = 0;
+
+  while (idx < count && attempts < count * 18) {
+    const k = attempts++;
+    const h0 = hash3(k, 17, 43);
+    const h1 = hash3(k, 61, 89);
+    const h2 = hash3(k, 113, 151);
+    const h3 = hash3(k, 193, 241);
+    const h4 = hash3(k, 281, 331);
+    const h5 = hash3(k, 389, 439);
+
+    const px = (h0 * 2 - 1) * aspect[0] * 0.82;
+    const py = (h1 * 2 - 1) * aspect[1] * 0.82;
+    const pz = (h2 * 2 - 1) * aspect[2] * 0.82;
+    const rSph = Math.hypot(px / aspect[0], py / aspect[1], pz / aspect[2]);
+    if (rSph > 0.84) continue;
+
+    let insideHero = false;
+    for (let hi = 0; hi < heroes.length; hi += 1) {
+      const h = heroes[hi];
+      const hr = Math.hypot(
+        (px - h.centerX) / Math.max(h.halfExtentX, 0.05),
+        (py - h.centerY) / Math.max(h.halfExtentY, 0.05),
+        (pz - h.centerZ) / Math.max(h.halfExtentZ, 0.05),
+      );
+      if (hr < 1.05) {
+        insideHero = true;
+        break;
+      }
+    }
+    if (insideHero) continue;
+
+    const vx = clamp(Math.floor(((px / aspect[0]) * 0.5 + 0.5) * volW), 0, volW - 1);
+    const vy = clamp(Math.floor((0.5 - (py / aspect[1]) * 0.5) * volH), 0, volH - 1);
+    const vz = clamp(Math.floor(((pz / aspect[2]) * 0.5 + 0.5) * volD), 0, volD - 1);
+    const vIdx = (vz * volH + vy) * volW + vx;
+    const g = gas3d[vIdx];
+    const d = dust3d[vIdx];
+    if (g < 0.22 || d > 0.35) continue;
+
+    const r = clamp(tintR[vIdx], 0.12, 1.0);
+    const gr = clamp(tintG[vIdx], 0.10, 1.0);
+    const b = clamp(tintB[vIdx], 0.10, 1.0);
+
+    const s = mixVal(0.13, 0.28, h4);
+    const base = idx * CVOL_SPLAT_FLOATS;
+    out[base] = px;
+    out[base + 1] = py;
+    out[base + 2] = pz;
+    out[base + 3] = s * mixVal(0.7, 1.3, h3);
+    out[base + 4] = s * mixVal(0.8, 1.45, h5);
+    out[base + 5] = s * 0.9;
+    out[base + 6] = (h5 - 0.5) * 1.8;
+    out[base + 7] = r;
+    out[base + 8] = gr;
+    out[base + 9] = b;
+    out[base + 10] = clamp(mixVal(0.045, 0.105, g * 0.7), 0.045, 0.105);
+    out[base + 11] = (k % 16) + 0.10;
+    idx += 1;
+  }
+  return out.subarray(0, idx * CVOL_SPLAT_FLOATS);
 }
 
 function buildMacroSceneVolumes(entry) {
   const [volW, volH, volD] = entry.volSize;
-  const [tintW, tintH, tintD] = entry.tintSize ?? [64, 64, 64];
+  const [tintW, tintH, tintD] = entry.tintSize ?? [volW, volH, volD];
   const aspect = entry.aspect;
   const blocks = entry.macroBlocks ?? [];
   const heroes = (entry.heroes ?? []).map((h, i, arr) => ({
@@ -1906,6 +2065,9 @@ function buildMacroSceneVolumes(entry) {
   const n = volW * volH * volD;
   const dust3d = new Float32Array(n);
   const gas3d = new Float32Array(n);
+  const tintR = new Float32Array(n);
+  const tintG = new Float32Array(n);
+  const tintB = new Float32Array(n);
   for (let vz = 0; vz < volD; vz += 1) {
     const nz = ((vz + 0.5) / volD) * 2 - 1;
     const pz = nz * aspect[2];
@@ -1919,6 +2081,9 @@ function buildMacroSceneVolumes(entry) {
         const idx = (vz * volH + vy) * volW + vx;
         dust3d[idx] = s.dust;
         gas3d[idx] = s.gas;
+        tintR[idx] = s.tintR;
+        tintG[idx] = s.tintG;
+        tintB[idx] = s.tintB;
       }
     }
   }
@@ -1926,7 +2091,7 @@ function buildMacroSceneVolumes(entry) {
   const lights = entry.lights ?? [{ pos: [0.05, 0.90, 0.30], intensity: 2.6 }];
   const { volRgba, lightFloat } = bakeLightTransport3D(dust3d, gas3d, volW, volH, volD, lights);
 
-  // Build 64^3 macro spectral tint + multi-scattering ambient bounce volume directly in 3D space.
+  const sameTintDims = tintW === volW && tintH === volH && tintD === volD;
   const tn = tintW * tintH * tintD;
   const bounceRaw = new Float32Array(tn);
   const tintRgba = new Uint8Array(tn * 4);
@@ -1943,13 +2108,15 @@ function buildMacroSceneVolumes(entry) {
         const nx = ((tx + 0.5) / tintW) * 2 - 1;
         const px = nx * aspect[0];
         const vx = clamp(Math.floor(((tx + 0.5) / tintW) * volW), 0, volW - 1);
-        const s = evaluateMacroBlocks(px, py, pz, blocks, aspect);
         const tIdx = (tz * tintH + ty) * tintW + tx;
         const vIdx = (vz * volH + vy) * volW + vx;
-        tintRgba[tIdx * 4] = Math.round(Math.pow(clamp(s.tintR, 0, 1), invGamma) * 255);
-        tintRgba[tIdx * 4 + 1] = Math.round(Math.pow(clamp(s.tintG, 0, 1), invGamma) * 255);
-        tintRgba[tIdx * 4 + 2] = Math.round(Math.pow(clamp(s.tintB, 0, 1), invGamma) * 255);
-        bounceRaw[tIdx] = (dust3d[vIdx] * 0.35 + gas3d[vIdx] * 0.90) * (0.25 + 0.75 * lightFloat[vIdx]);
+        const r = sameTintDims ? tintR[tIdx] : evaluateMacroBlocks(px, py, pz, blocks, aspect).tintR;
+        const g = sameTintDims ? tintG[tIdx] : evaluateMacroBlocks(px, py, pz, blocks, aspect).tintG;
+        const b = sameTintDims ? tintB[tIdx] : evaluateMacroBlocks(px, py, pz, blocks, aspect).tintB;
+        tintRgba[tIdx * 4] = Math.round(Math.pow(clamp(r, 0, 1), invGamma) * 255);
+        tintRgba[tIdx * 4 + 1] = Math.round(Math.pow(clamp(g, 0, 1), invGamma) * 255);
+        tintRgba[tIdx * 4 + 2] = Math.round(Math.pow(clamp(b, 0, 1), invGamma) * 255);
+        bounceRaw[tIdx] = (dust3d[vIdx] * 0.18 + gas3d[vIdx] * 0.94) * (0.20 + 0.80 * lightFloat[vIdx]);
       }
     }
   }
@@ -1958,19 +2125,23 @@ function buildMacroSceneVolumes(entry) {
     tintRgba[i * 4 + 3] = Math.round(clamp(bounceBlur[i] * 1.45, 0, 1) * 255);
   }
 
-  // Bake each 128^3 Hero tile and pack side-by-side into a (128 * heroCount) x 128 x 128 RGBA8 atlas.
+  // Bake each 128^3 Hero tile (physical + spectral tint atlas).
   const tileSize = entry.heroTileSize ?? 128;
   const heroCount = heroes.length;
   const heroW = tileSize * heroCount;
   const heroH = tileSize;
   const heroD = tileSize;
   const heroAtlas = heroCount > 0 ? new Uint8Array(heroW * heroH * heroD * 4) : null;
+  const heroTintAtlas = heroCount > 0 ? new Uint8Array(heroW * heroH * heroD * 4) : null;
 
   for (let hi = 0; hi < heroCount; hi += 1) {
     const hSpec = heroes[hi];
     const tnHero = tileSize * tileSize * tileSize;
     const hDust = new Float32Array(tnHero);
     const hGas = new Float32Array(tnHero);
+    const hTR = new Float32Array(tnHero);
+    const hTG = new Float32Array(tnHero);
+    const hTB = new Float32Array(tnHero);
     for (let vz = 0; vz < tileSize; vz += 1) {
       const lz = ((vz + 0.5) / tileSize) * 2 - 1;
       for (let vy = 0; vy < tileSize; vy += 1) {
@@ -1981,22 +2152,48 @@ function buildMacroSceneVolumes(entry) {
           const idx = (vz * tileSize + vy) * tileSize + vx;
           hDust[idx] = hs.dust;
           hGas[idx] = hs.gas;
+          hTR[idx] = hs.tintR ?? 0.5;
+          hTG[idx] = hs.tintG ?? 0.28;
+          hTB[idx] = hs.tintB ?? 0.24;
         }
       }
     }
     const heroLights = hSpec.lights ?? [{ pos: [-0.15, 0.92, 0.15], intensity: 2.8 }];
-    const { volRgba: tileRgba } = bakeLightTransport3D(hDust, hGas, tileSize, tileSize, tileSize, heroLights, 14);
+    const { volRgba: tileRgba, lightFloat: hLight } = bakeLightTransport3D(
+      hDust,
+      hGas,
+      tileSize,
+      tileSize,
+      tileSize,
+      heroLights,
+      14,
+    );
+    const hBounceRaw = new Float32Array(tnHero);
+    for (let i = 0; i < tnHero; i += 1) {
+      hBounceRaw[i] = (hDust[i] * 0.18 + hGas[i] * 0.94) * (0.20 + 0.80 * hLight[i]);
+    }
+    const hBounce = boxBlur3DScalar(hBounceRaw, tileSize, tileSize, tileSize, 3);
+    const tileTint = new Uint8Array(tnHero * 4);
+    for (let i = 0; i < tnHero; i += 1) {
+      tileTint[i * 4] = Math.round(Math.pow(clamp(hTR[i], 0, 1), invGamma) * 255);
+      tileTint[i * 4 + 1] = Math.round(Math.pow(clamp(hTG[i], 0, 1), invGamma) * 255);
+      tileTint[i * 4 + 2] = Math.round(Math.pow(clamp(hTB[i], 0, 1), invGamma) * 255);
+      tileTint[i * 4 + 3] = Math.round(clamp(hBounce[i] * 1.40, 0, 1) * 255);
+    }
+
     const xOffset = hi * tileSize;
     for (let vz = 0; vz < tileSize; vz += 1) {
       for (let vy = 0; vy < tileSize; vy += 1) {
         const srcRow = (vz * tileSize + vy) * tileSize * 4;
         const dstRow = ((vz * heroH + vy) * heroW + xOffset) * 4;
         heroAtlas.set(tileRgba.subarray(srcRow, srcRow + tileSize * 4), dstRow);
+        heroTintAtlas.set(tileTint.subarray(srcRow, srcRow + tileSize * 4), dstRow);
       }
     }
   }
 
-  return { volRgba, tintRgba, heroAtlas, heroW, heroH, heroD, heroes };
+  const splatData = generateMacroSplats(gas3d, dust3d, tintR, tintG, tintB, volW, volH, volD, aspect, heroes, 480);
+  return { volRgba, tintRgba, heroAtlas, heroTintAtlas, heroW, heroH, heroD, heroes, splatData };
 }
 
 async function main() {
@@ -2021,18 +2218,33 @@ async function main() {
 
   try {
     for (const entry of entries) {
+      if (entry.id === 'b33-horsehead' && opts.only !== 'b33-horsehead') {
+        console.log('[bake] Skipping b33-horsehead (authored by tools/bake-nebula-v4.mjs)');
+        continue;
+      }
       const [volW, volH, volD] = entry.volSize;
-      const [tintW, tintH, tintD] = entry.tintSize ?? [64, 64, 64];
+      const [tintW, tintH, tintD] = entry.tintSize ?? [volW, volH, volD];
       const [aspectX, aspectY, aspectZ] = entry.aspect;
       const outPath = path.resolve(entry.output);
       await fs.mkdir(path.dirname(outPath), { recursive: true });
 
       const t0 = performance.now();
-      if (entry.version === 3 || entry.macroBlocks) {
-        const { volRgba, tintRgba, heroAtlas, heroW, heroH, heroD, heroes } = buildMacroSceneVolumes(entry);
+      if (entry.version === 4 || entry.version === 3 || entry.macroBlocks) {
+        const isV4 = entry.version === 4;
+        const {
+          volRgba,
+          tintRgba,
+          heroAtlas,
+          heroTintAtlas,
+          heroW,
+          heroH,
+          heroD,
+          heroes,
+          splatData,
+        } = buildMacroSceneVolumes(entry);
         const packed = packCvolFile(
           {
-            version: CVOL_VERSION_V3,
+            version: isV4 ? CVOL_VERSION_V4 : CVOL_VERSION_V3,
             volW,
             volH,
             volD,
@@ -2051,12 +2263,15 @@ async function main() {
           volRgba,
           tintRgba,
           heroAtlas,
+          isV4 ? heroTintAtlas : null,
+          isV4 ? splatData : null,
         );
         await fs.writeFile(outPath, packed);
         const elapsedMs = (performance.now() - t0).toFixed(0);
+        const splatCount = isV4 && splatData ? Math.floor(splatData.length / CVOL_SPLAT_FLOATS) : 0;
         console.log(
-          `[bake] ${entry.id} (v3): wrote ${(packed.byteLength / 1024).toFixed(1)} KB -> ${entry.output} ` +
-          `(macro ${volW}x${volH}x${volD}, tint ${tintW}x${tintH}x${tintD}, hero ${heroW}x${heroH}x${heroD} [${heroes.length} tiles], ${elapsedMs} ms)`,
+          `[bake] ${entry.id} (${isV4 ? 'v4' : 'v3'}): wrote ${(packed.byteLength / 1024 / 1024).toFixed(2)} MB -> ${entry.output} ` +
+          `(macro ${volW}x${volH}x${volD}, tint ${tintW}x${tintH}x${tintD}, hero ${heroW}x${heroH}x${heroD} [${heroes.length} tiles], splats ${splatCount}, ${elapsedMs} ms)`,
         );
         continue;
       }

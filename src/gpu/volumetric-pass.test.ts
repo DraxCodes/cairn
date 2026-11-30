@@ -15,9 +15,10 @@ describe('volumetric-pass', () => {
   });
 
   it('computes adaptive volumetric target sizes correctly', () => {
-    expect(computeVolumetricTargetSize(1920, 1080)).toEqual({ width: 1920, height: 1080 });
-    expect(computeVolumetricTargetSize(2560, 1440)).toEqual({ width: 2560, height: 1440 });
-    expect(computeVolumetricTargetSize(3840, 2160)).toEqual({ width: 2112, height: 1188 });
+    expect(computeVolumetricTargetSize(1280, 720)).toEqual({ width: 1280, height: 720 });
+    expect(computeVolumetricTargetSize(1920, 1080)).toEqual({ width: 1498, height: 842 });
+    expect(computeVolumetricTargetSize(2560, 1440)).toEqual({ width: 1638, height: 922 });
+    expect(computeVolumetricTargetSize(3840, 2160)).toEqual({ width: 1997, height: 1123 });
     expect(computeVolumetricTargetSize(1, 1)).toEqual({ width: 1, height: 1 });
   });
 

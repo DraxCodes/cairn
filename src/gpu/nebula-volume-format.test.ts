@@ -2,10 +2,15 @@ import { describe, expect, it } from 'vitest';
 import {
   CVOL_FLAG_GZIP_PAYLOAD,
   CVOL_FLAG_HERO_ATLAS,
+  CVOL_FLAG_HERO_TINT,
+  CVOL_FLAG_SPLATS,
   CVOL_FLAG_TINT_VOLUME,
   CVOL_HEADER_BYTES,
   CVOL_HEADER_BYTES_V3,
+  CVOL_HEADER_BYTES_V4,
+  CVOL_SPLAT_FLOATS,
   CVOL_VERSION_V3,
+  CVOL_VERSION_V4,
   clampHeroTileUvw,
   decodeCvol,
   encodeCvolUncompressed,
@@ -367,5 +372,92 @@ describe('nebula-volume-format (.cvol v2 and v3)', () => {
     view.setUint32(20, 64, true);
     view.setFloat32(48, 0, true);
     expect(() => parseCvolHeader(bad.buffer)).toThrow(/Invalid \.cvol aspect or emissionGain/);
+  });
+
+  it('round-trips uncompressed and gzip-compressed v4 containers with hero tint and splats', async () => {
+    const splatCount = 3;
+    const hdr: NebulaVolumeHeader = {
+      version: CVOL_VERSION_V4,
+      volW: 4,
+      volH: 4,
+      volD: 4,
+      tintW: 4,
+      tintH: 4,
+      tintD: 4,
+      flags:
+        CVOL_FLAG_TINT_VOLUME |
+        CVOL_FLAG_HERO_ATLAS |
+        CVOL_FLAG_HERO_TINT |
+        CVOL_FLAG_SPLATS,
+      aspectX: 1.85,
+      aspectY: 1.62,
+      aspectZ: 1.68,
+      emissionGain: 1.94,
+      heroW: 8,
+      heroH: 4,
+      heroD: 4,
+      heroes: [
+        {
+          centerX: 0,
+          centerY: -0.02,
+          centerZ: -0.05,
+          halfExtentX: 0.16,
+          halfExtentY: 0.17,
+          halfExtentZ: 0.14,
+          tileUMin: 0,
+          tileUMax: 0.5,
+          gain: 1.56,
+        },
+        {
+          centerX: -0.74,
+          centerY: -0.08,
+          centerZ: 0.02,
+          halfExtentX: 0.44,
+          halfExtentY: 0.46,
+          halfExtentZ: 0.44,
+          tileUMin: 0.5,
+          tileUMax: 1.0,
+          gain: 1.52,
+        },
+      ],
+      splatCount,
+    };
+
+    const vol = new Uint8Array(hdr.volW * hdr.volH * hdr.volD * 4).fill(42);
+    const tint = new Uint8Array(hdr.tintW * hdr.tintH * hdr.tintD * 4).fill(99);
+    const heroData = new Uint8Array((hdr.heroW ?? 0) * (hdr.heroH ?? 0) * (hdr.heroD ?? 0) * 4).fill(17);
+    const heroTintData = new Uint8Array(heroData.byteLength).fill(211);
+    const splatData = new Float32Array(splatCount * CVOL_SPLAT_FLOATS);
+    for (let i = 0; i < splatData.length; i += 1) {
+      splatData[i] = (i - 10) * 0.125;
+    }
+
+    const uncompressed = encodeCvolUncompressed(hdr, vol, tint, heroData, heroTintData, splatData);
+    expect(uncompressed.byteLength).toBeGreaterThanOrEqual(CVOL_HEADER_BYTES_V4);
+    const decUncomp = await decodeCvol(toArrayBuffer(uncompressed));
+    expect(decUncomp.header.version).toBe(CVOL_VERSION_V4);
+    expect(decUncomp.header.splatCount).toBe(splatCount);
+    expect(decUncomp.heroTintData).toEqual(heroTintData);
+    expect(decUncomp.splatData).toEqual(splatData);
+
+    const payloadBytes = new Uint8Array(
+      vol.byteLength + tint.byteLength + heroData.byteLength + heroTintData.byteLength + splatData.byteLength,
+    );
+    let off = 0;
+    payloadBytes.set(vol, off);
+    off += vol.byteLength;
+    payloadBytes.set(tint, off);
+    off += tint.byteLength;
+    payloadBytes.set(heroData, off);
+    off += heroData.byteLength;
+    payloadBytes.set(heroTintData, off);
+    off += heroTintData.byteLength;
+    payloadBytes.set(new Uint8Array(splatData.buffer), off);
+
+    const packedGz = packCvolWithPayload(hdr, await gzipBytes(payloadBytes), true);
+    const decGz = await decodeCvol(toArrayBuffer(packedGz));
+    expect(decGz.header.version).toBe(CVOL_VERSION_V4);
+    expect(decGz.heroTintData).toEqual(heroTintData);
+    expect(decGz.splatData).toEqual(splatData);
   });
 });

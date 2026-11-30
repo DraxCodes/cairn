@@ -8,6 +8,7 @@
  */
 
 import starCubemapSource from './star-cubemap.wgsl?raw';
+import { getOrCreateBindGroupLayout } from './pipeline-cache';
 import {
   STAR_ACTIVITY_BYTES,
   STAR_ACTIVITY_FLOATS,
@@ -116,31 +117,33 @@ export async function createStarCubemapManager(device: GPUDevice): Promise<StarC
     usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
   });
 
-  const bindGroupLayout = device.createBindGroupLayout({
-    label: 'star cubemap consumer layout',
-    entries: [
-      {
-        binding: 0,
-        visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
-        texture: { sampleType: 'float', viewDimension: 'cube' },
-      },
-      {
-        binding: 1,
-        visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
-        texture: { sampleType: 'float', viewDimension: 'cube' },
-      },
-      {
-        binding: 2,
-        visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
-        sampler: { type: 'filtering' },
-      },
-      {
-        binding: 3,
-        visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
-        buffer: { type: 'uniform' },
-      },
-    ],
-  });
+  const bindGroupLayout = getOrCreateBindGroupLayout(device, 'star-cubemap-consumer', () =>
+    device.createBindGroupLayout({
+      label: 'star cubemap consumer layout',
+      entries: [
+        {
+          binding: 0,
+          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+          texture: { sampleType: 'float', viewDimension: 'cube' },
+        },
+        {
+          binding: 1,
+          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+          texture: { sampleType: 'float', viewDimension: 'cube' },
+        },
+        {
+          binding: 2,
+          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+          sampler: { type: 'filtering' },
+        },
+        {
+          binding: 3,
+          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+          buffer: { type: 'uniform' },
+        },
+      ],
+    }),
+  );
 
   const bindGroup = device.createBindGroup({
     label: 'star cubemap consumer bind',

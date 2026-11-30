@@ -530,7 +530,7 @@ describe('v2-phenomenon-scene', () => {
 
       const cam = defaultPhenomenonCamera(desc);
       const camDistM = Math.hypot(cam.x - cam.target.x, cam.y - cam.target.y, cam.z - cam.target.z);
-      expect(camDistM / LY_M).toBeCloseTo(145, 3);
+      expect(camDistM / LY_M).toBeCloseTo(258.1, 3);
 
       const interior = generateNebulaInterior('ugb-0', addr);
       expect(interior.pois.length).toBeGreaterThanOrEqual(5);

@@ -124,6 +124,8 @@ fn sample_gal_cloud_field(
     + vec3f((n_macro.r - 0.5) * 0.16, (n_macro.g - 0.5) * 0.10, -(n_macro.r - 0.5) * 0.16);
   let n_cloud = textureSampleLevel(lut, samp, q_cloud, 0.0);
 
+  let n_fine = textureSampleLevel(lut, samp, q_cloud * 2.25 + vec3f(0.17, -0.23, 0.31), 0.0);
+
   let arm_count = p.camera_pos.w;
   var arm_wave = 0.5;
   var dust_arm = 0.5;
@@ -145,8 +147,8 @@ fn sample_gal_cloud_field(
   let spur_vert = exp(-y_spur * y_spur) * 0.24;
 
   // Bimodal cloud mask carves bold dark Great Rift complexes inside bright star-cloud banks.
-  let cloud_val = n_macro.r * 0.44 + n_cloud.r * 0.30 + n_cloud.b * 0.26;
-  let dust_raw = smoothstep(0.47, 0.70, cloud_val);
+  let cloud_val = n_macro.r * 0.40 + n_cloud.r * 0.28 + n_cloud.b * 0.18 + n_fine.b * 0.14;
+  let dust_raw = smoothstep(0.45, 0.68, cloud_val);
   let dust_mask = dust_raw * dust_raw;
 
   let rad_dust = smoothstep(1.36, 0.68, r)
@@ -160,7 +162,7 @@ fn sample_gal_cloud_field(
       * (vert_dust + spur_vert)
       * dust_mask
       * (0.65 + 0.70 * dust_arm)
-      * 11.2,
+      * 12.6,
     r <= GAL_VOL_R_MAX && abs(p_gal.y) <= max(disk_h * 2.4, GAL_VOL_H_MAX),
   );
 
@@ -184,7 +186,7 @@ fn eval_milky_way_volume(
     return MilkyWayVolumeSample(vec3f(0.0), vec3f(1.0));
   }
 
-  let steps: i32 = select(22, 16, p.resolution.y > 1600.0);
+  let steps: i32 = select(28, 20, p.resolution.y > 1600.0);
   let hash_j = fract(sin(dot(frag_xy, vec2f(12.9898, 78.233))) * 43758.5453);
   let jitter = 0.5 + (hash_j - 0.5) * 0.14;
 
@@ -203,8 +205,8 @@ fn eval_milky_way_volume(
     let t = t_near + span * (0.42 * u + 0.58 * u * u);
     let dt = span * (0.42 + 1.16 * u) / f32(steps);
 
-    let dust_near = smoothstep(0.008, 0.045, t);
-    let emis_near = smoothstep(0.012, 0.055, t);
+    let dust_near = smoothstep(0.015, 0.065, t);
+    let emis_near = smoothstep(0.032, 0.135, t);
     if (dust_near <= 0.001 && emis_near <= 0.001) {
       continue;
     }
@@ -226,9 +228,9 @@ fn eval_milky_way_volume(
     let star_col = mix(radial_band, core_tint, exp(-c.r * 2.85));
     let hii_mask = smoothstep(0.58, 0.86, cloud_base) * c.arm_wave * rad_star * vert_star * hii_den;
     let hii_col = vec3f(0.96, 0.30, 0.56) * hii_mask * 0.36;
-    let emis_rgb = (star_col * disc_glow * 1.82 + core_tint * bulge * 2.75 + hii_col)
+    let emis_rgb = (star_col * disc_glow * 1.32 + core_tint * bulge * 2.75 + hii_col)
       * emis_near
-      * (1.0 - 0.72 * smoothstep(0.08, 0.50, c.dust_mask));
+      * (1.0 - 0.78 * smoothstep(0.08, 0.50, c.dust_mask));
 
     let step_tau = c.dust_sigma * dust_near * dt * DUST_ABSORB;
     let step_trans = exp(-step_tau);

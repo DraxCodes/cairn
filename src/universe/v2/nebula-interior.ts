@@ -567,24 +567,52 @@ export function generateNebulaInterior(
   pois.push(...extraPois);
 
   const scaleBonus = starForming
-    ? Math.round(Math.min(100, Math.max(0, (recipe.radiusM / LY_M - 8) * 1.6)))
+    ? Math.round(Math.min(120, Math.max(0, (recipe.radiusM / LY_M - 6) * 2.0)))
     : 0;
-  const ambientCount = starForming ? rng.int(90, 140) + scaleBonus : rng.int(6, 14);
+  const ambientCount = starForming ? rng.int(240, 290) + scaleBonus : rng.int(12, 24);
   const ambientStars: NebulaAmbientStar[] = [];
   for (let i = 0; i < ambientCount; i += 1) {
-    const warmProtostar = starForming ? rng.chance(0.58) : rng.chance(0.35);
-    const minR = warmProtostar ? recipe.radiusM * 0.12 : recipe.radiusM * 0.05;
-    const maxR = warmProtostar ? recipe.radiusM * 0.84 : recipe.radiusM * 0.62;
-    const offsetM = sampleSphereShell(rng, minR, maxR, polarSquash);
-    const tempK = warmProtostar ? rng.range(3100, 5200) : rng.range(7200, 22000);
+    const band = rng.next();
+    const warmProtostar = starForming ? band < 0.44 : rng.chance(0.32);
+    // Distribute across tight nursery core, mid-ridge stellar field, and wide halo (out to 1.65 R)
+    // so wide cosmic vistas and close-up dust cliffs both feature crisp dust-occluded stars.
+    let minR = recipe.radiusM * 0.06;
+    let maxR = recipe.radiusM * 0.92;
+    if (starForming) {
+      if (band < 0.28) {
+        minR = recipe.radiusM * 0.04;
+        maxR = recipe.radiusM * 0.36;
+      } else if (band < 0.72) {
+        minR = recipe.radiusM * 0.26;
+        maxR = recipe.radiusM * 0.96;
+      } else {
+        minR = recipe.radiusM * 0.78;
+        maxR = recipe.radiusM * 1.68;
+      }
+    }
+    const offsetM = sampleSphereShell(rng, minR, maxR, starForming ? 0.88 : polarSquash);
+    const tempK = warmProtostar
+      ? rng.range(3000, 5200)
+      : rng.chance(0.35)
+        ? rng.range(13500, 28000)
+        : rng.range(6800, 12800);
     const cloudTint = warmProtostar ? recipe.midColor : recipe.innerColor;
-    const color = mixRgb(colorForTemp(tempK), cloudTint, rng.range(0.08, 0.28));
-    const beacon = starForming && rng.chance(0.10);
+    const color = mixRgb(colorForTemp(tempK), cloudTint, rng.range(0.05, 0.22));
+    const supergiant = starForming && rng.chance(0.045);
+    const beacon = !supergiant && starForming && rng.chance(0.11);
     ambientStars.push({
       offsetM,
       color,
-      brightness: beacon ? rng.range(0.88, 1.0) : rng.range(0.32, 0.92),
-      size: beacon ? rng.range(1.15, 1.55) : rng.range(0.65, 1.32),
+      brightness: supergiant
+        ? rng.range(0.95, 1.0)
+        : beacon
+          ? rng.range(0.76, 0.93)
+          : rng.range(0.22, 0.72),
+      size: supergiant
+        ? rng.range(1.22, 1.52)
+        : beacon
+          ? rng.range(0.92, 1.24)
+          : rng.range(0.55, 0.96),
     });
   }
 

@@ -56,6 +56,7 @@ export interface NebulaVolumeHeroUniforms {
   readonly heroes: readonly NebulaHeroDescriptor[];
   readonly heroTileSize: number;
   readonly primaryLightDir: readonly [number, number, number, number];
+  readonly hasHeroTint?: boolean;
 }
 
 const NEAR_UNITS = 0.002;
@@ -448,7 +449,7 @@ export function defaultPhenomenonCamera(desc: V2PhenomenonDescriptor): Camera {
       return orbitTo(0.45, -0.30, desc.radiusM * 2.85);
     }
     if (desc.subkindCode === NEBULA_MORPHOLOGY_CODE.horsehead) {
-      return orbitTo(0.14, -0.08, desc.radiusM * 2.5);
+      return orbitTo(0.14, -0.06, desc.radiusM * 4.45);
     }
     return orbitTo(0.42, -0.26, desc.radiusM * 3.0);
   }
@@ -466,6 +467,7 @@ export function writePhenomenonUniform(
   sharedView?: { readonly basis: CameraBasis; readonly viewProj: Float32Array },
   volumeBoxGain?: readonly [number, number, number, number],
   volumeHeroMeta?: NebulaVolumeHeroUniforms,
+  temporalFrameMod: number = 0,
 ): void {
   const scaleM = Math.max(desc.radiusM, 1);
   const basis = sharedView?.basis ?? cameraBasis(camera.yaw, camera.pitch);
@@ -518,12 +520,12 @@ export function writePhenomenonUniform(
   out[40] = desc.colorB[0];
   out[41] = desc.colorB[1];
   out[42] = desc.colorB[2];
-  out[43] = 1;
+  out[43] = temporalFrameMod;
 
   out[44] = desc.colorC[0];
   out[45] = desc.colorC[1];
   out[46] = desc.colorC[2];
-  out[47] = 1;
+  out[47] = volumeHeroMeta?.hasHeroTint ? 1 : 0;
 
   const lights = desc.lights;
   for (let i = 0; i < 3; i += 1) {

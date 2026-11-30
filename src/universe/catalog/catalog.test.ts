@@ -6,7 +6,7 @@ import { formatAddress, parseAddressOrThrow } from '../../frame/address';
 import { DEFAULT_SEED } from '../../state/url-state';
 import { displayScaleM } from '../../render/system-scene';
 import { resolveV2Phenomenon } from '../../render/v2-phenomenon-scene';
-import { CVOL_VERSION_V3, decodeCvol } from '../../gpu/nebula-volume-format';
+import { CVOL_SPLAT_FLOATS, CVOL_VERSION_V3, CVOL_VERSION_V4, decodeCvol } from '../../gpu/nebula-volume-format';
 import { AU_M, describeSystem } from '../system';
 import { resolveSystem } from '../authored';
 import {
@@ -168,7 +168,7 @@ describe('public/catalog real-world astronomical datasets & Layer 1 resolution',
     expect(resolveSystem(DEFAULT_SEED, trappist.address).planets.length).toBe(7);
   });
 
-  it('validates all six authored .cvol v3 hero atlases on disk', async () => {
+  it('validates all six authored .cvol v4 hero atlases on disk', async () => {
     const heroIds = [
       'b33-horsehead',
       'm16-eagle',
@@ -183,15 +183,15 @@ describe('public/catalog real-world astronomical datasets & Layer 1 resolution',
       const ab = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
       const decoded = await decodeCvol(ab);
       const hdr = decoded.header;
-      expect(hdr.version).toBe(CVOL_VERSION_V3);
-      expect(hdr.volW).toBe(128);
-      expect(hdr.volH).toBe(128);
-      expect(hdr.volD).toBe(128);
-      expect(hdr.tintW).toBe(64);
-      expect(hdr.tintH).toBe(64);
-      expect(hdr.tintD).toBe(64);
-      expect(decoded.volumeData.byteLength).toBe(128 * 128 * 128 * 4);
-      expect(decoded.tintData?.byteLength).toBe(64 * 64 * 64 * 4);
+      expect(hdr.version).toBe(CVOL_VERSION_V4);
+      expect(hdr.volW).toBe(192);
+      expect(hdr.volH).toBe(192);
+      expect(hdr.volD).toBe(192);
+      expect(hdr.tintW).toBe(192);
+      expect(hdr.tintH).toBe(192);
+      expect(hdr.tintD).toBe(192);
+      expect(decoded.volumeData.byteLength).toBe(192 * 192 * 192 * 4);
+      expect(decoded.tintData?.byteLength).toBe(192 * 192 * 192 * 4);
       const heroes = hdr.heroes ?? [];
       expect(heroes.length).toBeGreaterThanOrEqual(1);
       for (let i = 0; i < heroes.length; i += 1) {
@@ -201,7 +201,11 @@ describe('public/catalog real-world astronomical datasets & Layer 1 resolution',
         expect(Math.abs(h.centerZ) + h.halfExtentZ).toBeLessThanOrEqual(hdr.aspectZ + 1e-4);
         expect(h.tileUMin).toBeLessThan(h.tileUMax);
       }
-      expect(decoded.heroData?.byteLength).toBe((hdr.heroW ?? 0) * (hdr.heroH ?? 0) * (hdr.heroD ?? 0) * 4);
+      const heroBytes = (hdr.heroW ?? 0) * (hdr.heroH ?? 0) * (hdr.heroD ?? 0) * 4;
+      expect(decoded.heroData?.byteLength).toBe(heroBytes);
+      expect(decoded.heroTintData?.byteLength).toBe(heroBytes);
+      expect(hdr.splatCount ?? 0).toBeGreaterThan(0);
+      expect(decoded.splatData?.length).toBe((hdr.splatCount ?? 0) * CVOL_SPLAT_FLOATS);
     }
-  });
+  }, 25000);
 });

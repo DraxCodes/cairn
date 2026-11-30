@@ -1,5 +1,6 @@
 import './styles.css';
 import { initDevice, describeAdapter, type GpuContext } from './gpu/device';
+import { getOrCreateNebulaVolumeCache } from './gpu/nebula-volume-cache';
 import {
   createRenderer,
   type ApproachPhenomenon,
@@ -180,6 +181,20 @@ let configuredCanvas: {
   device: GPUDevice;
   format: GPUTextureFormat;
 } | null = null;
+/** Cached base v2 galaxy population (before per-scene interior star injection) for instant same-galaxy arrival. */
+let cachedBaseGalaxy: { key: string; galaxy: Galaxy } | null = null;
+/** Tracks which galaxy + cell was most recently hydrated into `ACTIVE_WORLD_CACHE` & `DEFAULT_CATALOG_REGISTRY`. */
+let lastHydratedGalaxyKey: string | null = null;
+
+function preloadDestinationVolume(seed: string, address: Address): void {
+  if (!gpu || !isV2Address(address)) return;
+  const targetAddr =
+    v2KindOf(address) === 'body' ? (v2NodeOf(address) ?? address) : address;
+  const desc = resolveV2Phenomenon(seed, targetAddr);
+  if (desc?.renderAsset?.kind === 'nebula-volume' && desc.renderAsset.uri) {
+    void getOrCreateNebulaVolumeCache(gpu.device).preload(desc.renderAsset.uri);
+  }
+}
 let spinAccumS = 0;
 let lastSpinWallMs = performance.now();
 let starRotAccumS = 0;
@@ -1505,6 +1520,7 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
         ? Math.max(endDistM * 25, displayScaleM(approachSys) * 420)
         : endDistM * 25;
       const targetDesc = approachSys ? null : resolveV2Phenomenon(state.seed, address);
+      preloadDestinationVolume(state.seed, address);
       const flightOrigin: RootPosition = {
         x: renderOrigin.x + currentNodeOffset.x,
         y: renderOrigin.y + currentNodeOffset.y,
@@ -1815,7 +1831,16 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
         hud.notice('already at destination');
         return;
       }
-      await prefetchWorldDestination(address);
+      preloadDestinationVolume(state.seed, address);
+      const alreadyCached =
+        Boolean(ACTIVE_WORLD_CACHE.intergalacticByAddress(address)) ||
+        Boolean(ACTIVE_WORLD_CACHE.nodeByAddr(address)) ||
+        Boolean(DEFAULT_CATALOG_REGISTRY.nodeByAddress(address));
+      if (!alreadyCached) {
+        await prefetchWorldDestination(address);
+      } else {
+        void prefetchWorldDestination(address);
+      }
       if (disposed || attempt !== bootGeneration) return;
       if (instantJump) {
         clearSystemFocusHook?.();
@@ -1922,23 +1947,44 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
     const v2Mode = isV2Address(state.address);
     const v2Obj = v2Mode ? v2ObjectOf(state.address) : null;
     if (!probe) {
-      await Promise.all([
-        DEFAULT_CATALOG_REGISTRY.loadIntergalacticCatalog(),
-        initWorldStore(),
-      ]);
-      if (v2Mode && v2Obj) {
-        const objCell = {
-          cx: v2Obj.levels[0] ?? 0,
-          cy: v2Obj.levels[1] ?? 0,
-          cz: v2Obj.levels[2] ?? 0,
-        };
+      const hydrationKey =
+        v2Mode && v2Obj
+          ? `${formatAddress(v2Obj)}|${v2Obj.levels[0] ?? 0},${v2Obj.levels[1] ?? 0},${v2Obj.levels[2] ?? 0}`
+          : 'v1-root';
+      const skipGalaxyHydration = Boolean(retirePrevious && lastHydratedGalaxyKey === hydrationKey);
+
+      if (!skipGalaxyHydration) {
+        cachedBaseGalaxy = null;
         await Promise.all([
-          DEFAULT_CATALOG_REGISTRY.loadGalaxyCatalog(v2Obj),
-          hydrateWorldForGalaxy(v2Obj, objCell),
+          DEFAULT_CATALOG_REGISTRY.loadIntergalacticCatalog(),
+          initWorldStore(),
         ]);
-        await prefetchWorldDestination(state.address);
-      } else {
-        await hydrateWorldForGalaxy(null, { cx: 0, cy: 0, cz: 0 });
+        if (v2Mode && v2Obj) {
+          const objCell = {
+            cx: v2Obj.levels[0] ?? 0,
+            cy: v2Obj.levels[1] ?? 0,
+            cz: v2Obj.levels[2] ?? 0,
+          };
+          await Promise.all([
+            DEFAULT_CATALOG_REGISTRY.loadGalaxyCatalog(v2Obj),
+            hydrateWorldForGalaxy(v2Obj, objCell),
+          ]);
+        } else {
+          await hydrateWorldForGalaxy(null, { cx: 0, cy: 0, cz: 0 });
+        }
+        lastHydratedGalaxyKey = hydrationKey;
+      }
+
+      if (v2Mode && v2Obj) {
+        const destKnown =
+          Boolean(ACTIVE_WORLD_CACHE.nodeByAddr(state.address)) ||
+          Boolean(ACTIVE_WORLD_CACHE.intergalacticByAddress(state.address)) ||
+          Boolean(DEFAULT_CATALOG_REGISTRY.nodeByAddress(state.address));
+        if (!destKnown) {
+          await prefetchWorldDestination(state.address);
+        } else {
+          void prefetchWorldDestination(state.address);
+        }
       }
       hud.setSearchRegions?.(
         ACTIVE_WORLD_CACHE.listRegions().map((r) => ({ id: r.id, name: r.name })),
@@ -1969,11 +2015,19 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
     let galaxy = !probe
       ? v2Obj
         ? v2IsGalaxy
-          ? mergeGalaxyExternalNodes(
-              generateGalaxyV2(state.seed, v2Obj, GALAXY_TIER),
-              v2Obj,
-              state.seed,
-            )
+          ? (() => {
+              const cacheKey = `${state.seed}|${formatAddress(v2Obj)}|${GALAXY_TIER}|${ACTIVE_WORLD_CACHE.listRegions().length}`;
+              if (cachedBaseGalaxy?.key === cacheKey) {
+                return cachedBaseGalaxy.galaxy;
+              }
+              const built = mergeGalaxyExternalNodes(
+                generateGalaxyV2(state.seed, v2Obj, GALAXY_TIER),
+                v2Obj,
+                state.seed,
+              );
+              cachedBaseGalaxy = { key: cacheKey, galaxy: built };
+              return built;
+            })()
           : null
         : state.address.levels.length >= GALAXY_DEPTH
           ? generateGalaxy(state.seed, state.address, GALAXY_TIER)
@@ -2047,19 +2101,24 @@ async function init(attempt: number, retirePrevious?: () => void): Promise<AppHa
             home: false,
           });
         }
-        for (const amb of interior.ambientStars) {
-          if (extraStars.length >= GALAXY_EXTRA_STAR_HEADROOM) break;
-          extraStars.push({
-            address: nebStar.address,
-            x: nebStar.x + amb.offsetM.x,
-            y: nebStar.y + amb.offsetM.y,
-            z: nebStar.z + amb.offsetM.z,
-            brightness: amb.brightness,
-            color: amb.color,
-            size: amb.size,
-            home: false,
-            ambient: true,
-          });
+        const isFocalActiveNebula = Boolean(
+          activeNebulaAddr && sameAddress(nebStar.address, activeNebulaAddr),
+        );
+        if (!isFocalActiveNebula) {
+          for (const amb of interior.ambientStars) {
+            if (extraStars.length >= GALAXY_EXTRA_STAR_HEADROOM) break;
+            extraStars.push({
+              address: nebStar.address,
+              x: nebStar.x + amb.offsetM.x,
+              y: nebStar.y + amb.offsetM.y,
+              z: nebStar.z + amb.offsetM.z,
+              brightness: amb.brightness,
+              color: amb.color,
+              size: amb.size,
+              home: false,
+              ambient: true,
+            });
+          }
         }
       }
       if (extraStars.length > 0) {

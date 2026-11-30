@@ -12,6 +12,7 @@
  */
 
 import planetCubemapSource from './planet-cubemap.wgsl?raw';
+import { getOrCreateBindGroupLayout } from './pipeline-cache';
 import { BODY_MESH_KIND, BODY_VISUAL_PROFILE } from '../render/system-scene';
 
 export const PLANET_CUBEMAP_SIZE = 1024;
@@ -381,26 +382,28 @@ export async function createPlanetCubemapManager(
     addressModeV: 'clamp-to-edge',
   });
 
-  const bindGroupLayout = device.createBindGroupLayout({
-    label: 'scene planet cubemap layout',
-    entries: [
-      {
-        binding: 0,
-        visibility: GPUShaderStage.FRAGMENT,
-        texture: { sampleType: 'float', viewDimension: 'cube-array' },
-      },
-      {
-        binding: 1,
-        visibility: GPUShaderStage.FRAGMENT,
-        texture: { sampleType: 'float', viewDimension: 'cube-array' },
-      },
-      {
-        binding: 2,
-        visibility: GPUShaderStage.FRAGMENT,
-        sampler: { type: 'filtering' },
-      },
-    ],
-  });
+  const bindGroupLayout = getOrCreateBindGroupLayout(device, 'planet-cubemap-consumer', () =>
+    device.createBindGroupLayout({
+      label: 'scene planet cubemap layout',
+      entries: [
+        {
+          binding: 0,
+          visibility: GPUShaderStage.FRAGMENT,
+          texture: { sampleType: 'float', viewDimension: 'cube-array' },
+        },
+        {
+          binding: 1,
+          visibility: GPUShaderStage.FRAGMENT,
+          texture: { sampleType: 'float', viewDimension: 'cube-array' },
+        },
+        {
+          binding: 2,
+          visibility: GPUShaderStage.FRAGMENT,
+          sampler: { type: 'filtering' },
+        },
+      ],
+    }),
+  );
 
   const bindGroup = device.createBindGroup({
     label: 'scene planet cubemap bind',
