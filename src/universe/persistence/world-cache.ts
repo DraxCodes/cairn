@@ -12,8 +12,9 @@ import {
   buildCatalogPlanet,
   generateSystem,
   orbitalPeriodSeconds,
+  parseCatalogSpectralType,
+  resolveCatalogBinaryCompanion,
   SIZE_FRACTION,
-  starProfile,
   type Planet,
   type Star,
   type StarClass,
@@ -98,16 +99,13 @@ export function resolveEntityNodeOffsetM(
   return { x: 0, y: 0, z: 0 };
 }
 
-function resolveStarSpec(cls: 'M' | 'K' | 'G' | 'F' | 'A' | 'B' | 'O'): Star {
-  if (cls === 'B' || cls === 'O') {
-    const base = starProfile('A');
-    return {
-      ...base,
-      temperatureK: cls === 'O' ? 32_000 : 14_000,
-      color: cls === 'O' ? [0.68, 0.84, 1.0] : [0.76, 0.88, 1.0],
-    };
-  }
-  return starProfile(cls as StarClass);
+function resolveStarSpec(
+  cls: 'M' | 'K' | 'G' | 'F' | 'A' | 'B' | 'O',
+  spectralType?: string,
+  starIdOrName?: string,
+  subtitle?: string,
+): Star {
+  return parseCatalogSpectralType(cls as StarClass, spectralType, starIdOrName, subtitle);
 }
 
 /**
@@ -116,6 +114,8 @@ function resolveStarSpec(cls: 'M' | 'K' | 'G' | 'F' | 'A' | 'B' | 'O'): Star {
  */
 export function resolveEntityStarSystem(entity: WorldEntity): StarSystem | null {
   if (entity.kind !== 'star-system') return null;
+  const entitySpectral =
+    typeof entity.meta?.spectralType === 'string' ? entity.meta.spectralType : undefined;
   const payload = (entity.payload ?? {}) as {
     readonly starSystem?: {
       readonly spectralClass?: 'M' | 'K' | 'G' | 'F' | 'A' | 'B' | 'O';
@@ -149,7 +149,7 @@ export function resolveEntityStarSystem(entity: WorldEntity): StarSystem | null 
     return {
       version: SOL_SYSTEM.version,
       star: payload.starSystem?.spectralClass
-        ? resolveStarSpec(payload.starSystem.spectralClass)
+        ? resolveStarSpec(payload.starSystem.spectralClass, entitySpectral, entity.id, entity.subtitle)
         : SOL_SYSTEM.star,
       planets,
       dwarfPlanets: SOL_SYSTEM.dwarfPlanets,
@@ -160,7 +160,8 @@ export function resolveEntityStarSystem(entity: WorldEntity): StarSystem | null 
 
   const spec = payload.starSystem;
   if (!spec) return null;
-  const star = resolveStarSpec(spec.spectralClass ?? 'G');
+  const star = resolveStarSpec(spec.spectralClass ?? 'G', entitySpectral, entity.id, entity.subtitle);
+  const companion = resolveCatalogBinaryCompanion(entity.id) ?? resolveCatalogBinaryCompanion(entity.name);
   const planets: Planet[] = (spec.planets ?? []).map((p, index) =>
     buildCatalogPlanet({
       index,
@@ -176,7 +177,7 @@ export function resolveEntityStarSystem(entity: WorldEntity): StarSystem | null 
       surfaceSeed: p.surfaceSeed ?? ((index + 1) * 0.17) % 1,
     }),
   );
-  return { version: 1, star, planets };
+  return companion ? { version: 1, star, companion, planets } : { version: 1, star, planets };
 }
 
 /** Check whether a galaxy-local coordinate `(pos, discPolar)` lies inside a `TerritoryShape`. */

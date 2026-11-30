@@ -21,6 +21,7 @@ import {
 } from './camera';
 import { fnv1a32 } from '../lib/hash';
 import { createRng } from '../lib/random';
+import { resolveStarMorphology } from '../gpu/star-morphology';
 import type { Camera } from '../state/url-state';
 import { LY_M } from '../universe/disc';
 import {
@@ -43,6 +44,7 @@ import {
   type OrbitScaleMode,
   type Planet,
   type RingSystem,
+  type Star,
   type StarSystem,
 } from '../universe/system';
 
@@ -64,7 +66,7 @@ export function computeApproachSystemLod(distanceM: number, scaleM: number): num
 /** Default near plane in display units (1 unit = outermost major planet orbit). 0.2% of the frame. */
 export const NEAR_UNITS = 0.002;
 /** The star's glare quad, in units. The visible photosphere is much smaller than this. */
-export const STAR_DISPLAY_RADIUS = 0.175;
+export const STAR_DISPLAY_RADIUS = 0.28;
 /** The star's minimum on-screen radius, in device pixels. */
 export const STAR_MIN_PX = 3.4;
 /** The opaque core's radius, in units — larger than every planet and strictly inside glare. */
@@ -81,10 +83,12 @@ export function computeStarCoreRadius(
   const innermostOrbit = system.planets[0]
     ? displayOrbitRadius(system.planets[0], system, orbitScaleMode)
     : Infinity;
+  const morph = resolveStarMorphology(system.star);
+  const targetCore = STAR_CORE_RADIUS * morph.displayRadiusScale;
   if (orbitScaleMode === 'true') {
-    return Math.min(STAR_CORE_RADIUS, Math.max(0.0025, innermostOrbit * 0.48));
+    return Math.min(targetCore, Math.max(0.0025, innermostOrbit * 0.48));
   }
-  return Math.min(STAR_CORE_RADIUS, Math.max(0.015, innermostOrbit * 0.58));
+  return Math.min(targetCore, Math.max(0.015, innermostOrbit * 0.65));
 }
 
 export type SceneBodyKind = 'planet' | 'dwarf' | 'moon' | 'comet' | 'asteroid';
@@ -353,6 +357,18 @@ export interface SceneMoonOrbit {
   readonly focused: boolean;
 }
 
+export interface CompanionStarFrame {
+  readonly id: string;
+  readonly name: string;
+  readonly star: Star;
+  /** Camera-relative centre, display units. */
+  readonly center: Vec3;
+  readonly coreRadius: number;
+  readonly glareRadius: number;
+  readonly spinRad: number;
+  readonly tidalBridge: boolean;
+}
+
 export interface SceneFrame {
   readonly viewProjection: Float32Array;
   /** Camera-relative star centre, display units. */
@@ -362,6 +378,8 @@ export interface SceneFrame {
   readonly starCoreRadius: number;
   readonly starColor: readonly [number, number, number];
   readonly starTemperatureK: number;
+  readonly companionStar?: CompanionStarFrame | null;
+  readonly primaryStarWorldOffsetM?: Vec3;
   /** Major planets only (length matches `system.planets`). */
   readonly planets: readonly ScenePlanet[];
   /** All rendered sphere bodies: major planets + dwarf planets + moons + comet nuclei. */
@@ -1050,10 +1068,11 @@ export function buildSceneFrame(
   const focalPx = viewportHeightPx / (2 * Math.tan(FOV_Y_RAD / 2));
   const cameraDistanceUnits = Math.hypot(camera.x, camera.y, camera.z) / scale;
   const starCoreRadius = computeStarCoreRadius(system, orbitScaleMode);
+  const scaledGlare = starCoreRadius * (STAR_DISPLAY_RADIUS / STAR_CORE_RADIUS);
   const baseStarGlare =
     orbitScaleMode === 'true'
-      ? Math.min(STAR_DISPLAY_RADIUS, starCoreRadius * (STAR_DISPLAY_RADIUS / STAR_CORE_RADIUS))
-      : STAR_DISPLAY_RADIUS;
+      ? Math.min(STAR_DISPLAY_RADIUS, scaledGlare)
+      : Math.max(STAR_DISPLAY_RADIUS, scaledGlare);
   const starRadius = Math.max(
     baseStarGlare,
     (STAR_MIN_PX * cameraDistanceUnits) / focalPx,
@@ -1065,6 +1084,58 @@ export function buildSceneFrame(
     y: (wy - camera.y) / scale,
     z: (wz - camera.z) / scale,
   });
+
+  let primaryStarWorldOffsetM: Vec3 = { x: 0, y: 0, z: 0 };
+  let companionStar: CompanionStarFrame | null = null;
+  if (system.companion) {
+    const comp = system.companion;
+    const compMorph = resolveStarMorphology(comp.star);
+    const innermostOrbit = system.planets[0]
+      ? displayOrbitRadius(system.planets[0], system, orbitScaleMode)
+      : Infinity;
+    const compBaseCore = STAR_CORE_RADIUS * compMorph.displayRadiusScale;
+    const compCoreRadius =
+      orbitScaleMode === 'true'
+        ? Math.min(compBaseCore, starCoreRadius * 0.85)
+        : Math.min(compBaseCore, Math.max(0.015, innermostOrbit * 0.55));
+    const compBaseGlare =
+      orbitScaleMode === 'true'
+        ? Math.min(STAR_DISPLAY_RADIUS, compCoreRadius * (STAR_DISPLAY_RADIUS / STAR_CORE_RADIUS))
+        : Math.max(STAR_DISPLAY_RADIUS * 0.72, compCoreRadius * (STAR_DISPLAY_RADIUS / STAR_CORE_RADIUS));
+    const compGlareRadius = Math.max(compBaseGlare, (STAR_MIN_PX * cameraDistanceUnits) / focalPx);
+
+    const theta = comp.phaseRad + (2 * Math.PI * timeSeconds) / Math.max(comp.orbitalPeriodS, 1);
+    let sepUnits: number;
+    if (comp.tidalBridge) {
+      sepUnits = (starCoreRadius + compCoreRadius) * 1.72;
+    } else {
+      const minSep = starCoreRadius + compCoreRadius * 1.55;
+      const maxSafe = Number.isFinite(innermostOrbit) ? innermostOrbit * 0.68 : 0.42;
+      const maxSep = Math.max(starCoreRadius + compCoreRadius * 1.65, maxSafe);
+      sepUnits = Math.max(minSep, Math.min(maxSep, Math.max(starCoreRadius + compCoreRadius * 1.75, 0.24)));
+    }
+    const dirX = Math.cos(theta);
+    const dirY = Math.sin(theta) * Math.sin(comp.inclinationRad);
+    const dirZ = Math.sin(theta) * Math.cos(comp.inclinationRad);
+    const primOffUnits = -comp.massFraction * sepUnits;
+    const compOffUnits = (1 - comp.massFraction) * sepUnits;
+
+    primaryStarWorldOffsetM = {
+      x: dirX * primOffUnits * scale,
+      y: dirY * primOffUnits * scale,
+      z: dirZ * primOffUnits * scale,
+    };
+    companionStar = {
+      id: comp.id,
+      name: comp.name,
+      star: comp.star,
+      center: relative(dirX * compOffUnits * scale, dirY * compOffUnits * scale, dirZ * compOffUnits * scale),
+      coreRadius: compCoreRadius,
+      glareRadius: compGlareRadius,
+      spinRad: ((timeSeconds * 0.28) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2),
+      tidalBridge: Boolean(comp.tidalBridge),
+    };
+  }
 
   const toScenePlanet = (b: ResolvedWorldBody): ScenePlanet => ({
     id: b.id,
@@ -1171,11 +1242,17 @@ export function buildSceneFrame(
 
   return {
     viewProjection,
-    starCenter: relative(0, 0, 0),
+    starCenter: relative(
+      primaryStarWorldOffsetM.x,
+      primaryStarWorldOffsetM.y,
+      primaryStarWorldOffsetM.z,
+    ),
     starRadius,
     starCoreRadius,
     starColor: system.star.color,
     starTemperatureK: system.star.temperatureK,
+    companionStar,
+    primaryStarWorldOffsetM,
     planets,
     bodies,
     rings,

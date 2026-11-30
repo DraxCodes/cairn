@@ -1419,6 +1419,7 @@ fn fs_ring(in: RingOut) -> @location(0) vec4f {
 struct StarOut {
   @builtin(position) position: vec4f,
   @location(0) uv: vec2f,
+  @location(1) world_pos: vec3f,
 };
 
 fn star_to_local_dir(v: vec3f, spin: f32) -> vec3f {
@@ -1427,9 +1428,8 @@ fn star_to_local_dir(v: vec3f, spin: f32) -> vec3f {
   return vec3f(cs * v.x + ss * v.z, v.y, -ss * v.x + cs * v.z);
 }
 
-fn star_glow(uv: vec2f, core_ratio: f32, distant_t: f32) -> f32 {
+fn star_glow(uv: vec2f, r_out: f32, distant_t: f32) -> f32 {
   let d = length(uv);
-  let r_out = max(0.0, d - core_ratio) / max(1.0 - core_ratio, 0.1);
   let dir3 = normalize(scene.camera_right.xyz * uv.x + scene.camera_up.xyz * uv.y + vec3f(1e-5));
   let rot_spin = scene.camera_forward.w;
   let t_flow = fract(scene.star_info.y * 0.018);
@@ -1439,38 +1439,42 @@ fn star_glow(uv: vec2f, core_ratio: f32, distant_t: f32) -> f32 {
   let fg_dir = normalize(star_to_local_dir(normalize(dir3 + scene.camera_forward.xyz * 0.18), rot_spin));
   let bg_dir = normalize(star_to_local_dir(normalize(dir3 - scene.camera_forward.xyz * 0.18), rot_spin));
 
-  let fg_ray = sample_lut(fg_dir * (0.65 + r_out * 1.35) - fg_dir * t_flow);
-  let bg_ray = sample_lut(bg_dir * (0.95 + r_out * 1.85) - bg_dir * (t_flow * 0.72) + vec3f(0.31, 0.17, 0.43));
-  let fine_stream = sample_lut(fg_dir * (1.8 + r_out * 2.4) - fg_dir * (t_flow * 1.3)).b;
+  // Fine radial angular striations (depends solely on unit direction + slow outward drift)
+  let fg_ray = sample_lut(fg_dir * (1.8 + r_out * 0.85) - fg_dir * t_flow);
+  let fine_ray = sample_lut(fg_dir * (4.6 + r_out * 1.2) - fg_dir * (t_flow * 1.4)).b;
+  let bg_ray = sample_lut(bg_dir * (2.2 + r_out * 1.1) - bg_dir * (t_flow * 0.72) + vec3f(0.31, 0.17, 0.43));
 
-  // Equatorial/mid-latitude helmet streamers + delicate polar magnetic plumes
-  let eq_band = exp(-abs(fg_dir.y) * 2.1);
-  let polar_band = smoothstep(0.54, 0.92, abs(fg_dir.y));
-  let ray_sharp = pow(smoothstep(0.24, 0.84, fg_ray.r * 0.55 + fine_stream * 0.45), 1.35);
-  let helmet_streamer = eq_band * (0.28 + 1.25 * ray_sharp);
-  let polar_plume = polar_band * (0.22 + 0.95 * pow(fine_stream, 1.25));
-  let bg_veil = 0.42 + 0.68 * bg_ray.b;
+  // Equatorial/mid-latitude helmet streamers tapering cleanly into eclipse cusps + polar magnetic plumes
+  let eq_band = exp(-abs(fg_dir.y) * 2.4);
+  let polar_band = smoothstep(0.56, 0.94, abs(fg_dir.y));
+  let ray_sharp = pow(smoothstep(0.20, 0.84, fg_ray.r * 0.45 + fine_ray * 0.55), 1.45);
+  let streamer_taper = exp(-r_out * mix(3.4, 5.2, 1.0 - ray_sharp));
+  let helmet_streamer = eq_band * (0.25 + 1.55 * ray_sharp) * streamer_taper;
+  let polar_plume = polar_band * (0.20 + 1.15 * pow(fine_ray, 1.35)) * exp(-r_out * 5.8);
+  let bg_veil = (0.35 + 0.65 * bg_ray.b) * exp(-r_out * 4.4);
 
-  let close_structure = 0.24 + 0.68 * helmet_streamer + 0.48 * polar_plume + 0.30 * bg_veil;
-  let distant_plume = 0.65 + 0.42 * fg_ray.b + 0.26 * bg_ray.r;
+  let close_structure = 0.22 + 0.85 * helmet_streamer + 0.62 * polar_plume + 0.34 * bg_veil;
+  let distant_plume = 0.65 + 0.48 * fg_ray.b + 0.28 * bg_ray.r;
   let plume_mod = mix(close_structure, distant_plume, smoothstep(0.25, 0.85, distant_t));
 
-  let edge_fade = pow(smoothstep(0.92, 0.14, r_out), 2.1);
-  let corona = exp(-r_out * mix(11.5, 14.5, distant_t)) * mix(0.082, 0.22, distant_t) * plume_mod * edge_fade;
-  let halo = exp(-r_out * 6.2) * mix(0.013, 0.028, distant_t) * bg_veil * pow(smoothstep(0.94, 0.10, r_out), 2.1);
+  let edge_fade = pow(smoothstep(0.96, 0.10, r_out), 2.4);
+  // Inverse-power K-corona falloff for a luminous limb + long silky streamers
+  let k_corona = pow(1.0 + r_out * mix(14.0, 18.0, distant_t), -2.6) * mix(0.62, 0.85, distant_t);
+  let f_corona = exp(-r_out * mix(5.2, 7.5, distant_t)) * mix(0.085, 0.16, distant_t);
+  let corona = (k_corona * 0.45 + f_corona) * plume_mod * edge_fade;
+
   // Optical diffraction spikes reserved for distant pinpoint stars (zero spoke artifacts close-up).
   let spike = (
     exp(-abs(uv.x) * 72.0) * exp(-abs(uv.y) * 4.2) +
     exp(-abs(uv.y) * 72.0) * exp(-abs(uv.x) * 4.2)
-  ) * smoothstep(0.92, 0.18, d) * (0.075 * distant_t);
-  return corona + halo + spike;
+  ) * smoothstep(0.92, 0.18, d) * (0.11 * distant_t);
+  return corona + spike;
 }
 
-fn star_quad(corner: vec2f, radius: f32) -> vec4f {
-  let world = scene.star_center.xyz
+fn star_quad(corner: vec2f, radius: f32) -> vec3f {
+  return scene.star_center.xyz
     + scene.camera_right.xyz * corner.x * radius
     + scene.camera_up.xyz * corner.y * radius;
-  return scene.view_proj * vec4f(world, 1.0);
 }
 
 @vertex
@@ -1480,47 +1484,74 @@ fn vs_star(@builtin(vertex_index) index: u32) -> StarOut {
     vec2f(-1.0, 1.0), vec2f(1.0, -1.0), vec2f(1.0, 1.0),
   );
   let corner = corners[index];
+  let world = star_quad(corner, scene.star_center.w);
   var out: StarOut;
-  out.position = star_quad(corner, scene.star_center.w);
+  out.position = scene.view_proj * vec4f(world, 1.0);
   out.uv = corner;
+  out.world_pos = world;
   return out;
 }
 
 @fragment
 fn fs_star(in: StarOut) -> @location(0) vec4f {
   let d = length(in.uv);
-  let dist_c = max(length(scene.star_center.xyz), scene.star_color.w * 1.02);
-  let sin_r = min(scene.star_color.w / dist_c, 0.96);
-  let persp_r = scene.star_color.w / sqrt(max(1.0 - sin_r * sin_r, 0.08));
-  let core_ratio = min(0.92, persp_r / max(scene.star_center.w, 1e-6));
   if (d >= 1.0) {
     discard;
   }
+  let oblate = clamp(scene.camera_up.w, 0.72, 1.0);
+  let wind_style = clamp(scene.camera_right.w, 0.0, 1.0);
+  let pole_2d = vec2f(scene.camera_right.y, scene.camera_up.y);
+  let p_len2 = dot(pole_2d, pole_2d);
+  let pole_dir = select(vec2f(0.0, 1.0), pole_2d * inverseSqrt(p_len2), p_len2 > 1e-6);
+  let uv_along_pole = pole_dir * dot(in.uv, pole_dir);
+  let uv_perp = in.uv - uv_along_pole;
+  let polar_scale = mix(1.0, 1.0 / oblate, clamp(p_len2, 0.0, 1.0));
+  let uv_shaped = uv_perp + uv_along_pole * polar_scale;
+  let d_shaped = length(uv_shaped);
+
+  let core_r = max(scene.star_color.w, 1e-6);
+  let dist_c = max(length(scene.star_center.xyz), core_r * 1.02);
+  let sin_r = min(core_r / dist_c, 0.96);
+  let persp_r = core_r / sqrt(max(1.0 - sin_r * sin_r, 0.08));
+  let core_ratio = min(0.92, persp_r / max(scene.star_center.w, 1e-6));
+
+  // Analytical 3D ellipsoid ray impact parameter (`1.000 = exact 3D limb` at any zoom & off-axis angle)
+  let inv_scale = vec3f(1.0, 1.0 / oblate, 1.0);
+  let ro_s = (-scene.star_center.xyz / core_r) * inv_scale;
+  let rd_s = normalize(in.world_pos * inv_scale);
+  let closest_s = ro_s - rd_s * dot(ro_s, rd_s);
+  let b_impact = length(closest_s);
 
   let distant_t = smoothstep(0.45, 0.75, scene.lod_meta.x);
-  let core_mask = mix(smoothstep(core_ratio * 0.94, core_ratio * 1.03, d), 1.0, distant_t);
+  let core_mask = mix(smoothstep(0.994, 1.004, b_impact), 1.0, distant_t);
   let galaxy_handoff = smoothstep(0.45, 0.85, scene.lod_meta.w);
   let prom_fade = smoothstep(0.45, 0.85, scene.lod_meta.x);
-  let r_norm_out = max(0.0, d - core_ratio) / max(1.0 - core_ratio, 0.1);
-  let quad_fade = pow(smoothstep(0.95, 0.35, d), 2.2);
-  var raw = star_glow(in.uv, core_ratio, distant_t) * core_mask;
+  let r_norm_3d = clamp((b_impact - 1.0) / max(scene.star_center.w / core_r - 1.0, 0.25), 0.0, 1.0);
+  let r_norm_2d = max(0.0, d_shaped - core_ratio) / max(1.0 - core_ratio, 0.1);
+  let r_norm_out = mix(r_norm_3d, r_norm_2d, distant_t);
+  let quad_fade = pow(smoothstep(0.96, 0.28, d), 2.2);
+  var raw = star_glow(uv_shaped, r_norm_out, distant_t) * core_mask;
 
   // Fill the central pinpoint cleanly once the 3D photosphere fades out at interstellar distances.
-  let pinpoint = exp(-pow(d / max(core_ratio, 0.06), 2.0) * 1.8) * distant_t * 1.25;
-  let inner_env = pow(smoothstep(0.75, 0.0, r_norm_out), 2.0);
-  let inner_corona = core_mask * exp(-max(0.0, d - core_ratio) / max(core_ratio * 0.45, 0.02)) * inner_env * 0.12 * (1.0 - prom_fade);
+  let pinpoint = exp(-pow(d_shaped / max(core_ratio, 0.06), 2.0) * 1.8) * distant_t * 2.2;
+  let inner_env = pow(smoothstep(0.70, 0.0, r_norm_out), 2.2);
+  let inner_corona = core_mask * exp(-max(0.0, b_impact - 1.0) / 0.36) * inner_env * 0.34 * (1.0 - prom_fade);
   raw = (raw + inner_corona + pinpoint) * quad_fade;
 
   let star_lin = pow(max(scene.star_color.rgb, vec3f(0.0)), vec3f(1.85));
-  let planck_col = planck_blackbody_rgb(max(scene.star_info.x * 0.94, 2000.0));
+  let planck_col = planck_blackbody_rgb(max(scene.star_info.x * 0.96, 2000.0));
   let base_tint = mix(planck_col, star_lin, 0.25);
-  // Subtle radial K-corona -> F-corona spectral shift (warmer inner corona, pearlescent ivory-blue outer veil)
-  let outer_f = smoothstep(0.04, 0.42, r_norm_out) * (1.0 - distant_t);
-  let corona_tint = mix(base_tint * vec3f(1.06, 0.98, 0.88), mix(base_tint, vec3f(0.82, 0.90, 1.04), 0.38), outer_f);
+  // Radial K-corona -> F-corona spectral shift (incandescent warm gold limb -> pearlescent silver-blue outer corona),
+  // shifted to sapphire-UV for O/B/A stellar winds or warm crimson-amber shroud for cool red giants/supergiants.
+  let outer_f = smoothstep(0.03, 0.36, r_norm_out) * (1.0 - distant_t);
+  var corona_tint = mix(base_tint * vec3f(1.12, 0.96, 0.82), mix(base_tint, vec3f(0.84, 0.92, 1.08), 0.48), outer_f);
+  let rsg_shroud = smoothstep(4050.0, 3400.0, scene.star_info.x) * (1.0 - distant_t);
+  corona_tint = mix(corona_tint, vec3f(1.18, 0.34, 0.14), rsg_shroud * 0.55);
+  corona_tint = mix(corona_tint, vec3f(0.62, 0.84, 1.25), wind_style * 0.62 * (1.0 - distant_t));
   let identity = vec3f(0.70, 0.88, 1.0);
   let tinted = mix(corona_tint, identity * dot(base_tint, vec3f(0.3333)), 0.72 * galaxy_handoff);
   let exit_vis = clamp(scene.star_info.w, 0.0, 1.0);
-  return vec4f(tinted * raw * 1.32 * mix(1.0, 2.8, galaxy_handoff) * exit_vis, 1.0);
+  return vec4f(tinted * raw * 1.48 * mix(1.0, 3.2, galaxy_handoff) * exit_vis, 1.0);
 }
 
 // --- 3D Keplerian Orbit Lines & Moon Orbits ----------------------------------------------

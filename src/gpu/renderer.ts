@@ -10,8 +10,15 @@ import skyDustSource from './sky-dust.wgsl?raw';
 import starSurfaceSource from './star-surface.wgsl?raw';
 import starPromVolSource from './star-prominence-vol.wgsl?raw';
 import { getOrCreateAtmoLuts } from './atmosphere-lut';
-import { computeStarRotationAngleRad } from './star-activity';
+import {
+  STAR_ACTIVITY_BYTES,
+  STAR_ACTIVITY_FLOATS,
+  computeStarRotationAngleRad,
+  evaluateStarActivity,
+  packStarActivityUniform,
+} from './star-activity';
 import { createStarCubemapManager } from './star-cubemap';
+import { resolveStarMorphology } from './star-morphology';
 import { computeHalfResSize, createVolumetricPassManager } from './volumetric-pass';
 import type { NebulaHeroDescriptor } from './nebula-volume-format';
 import { getOrCreateNebulaVolumeCache, type LoadedNebulaVolume } from './nebula-volume-cache';
@@ -676,6 +683,33 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     entries: [{ binding: 0, resource: { buffer: sceneUniform } }],
   });
 
+  const companionSceneParams = new Float32Array(SCENE_FLOATS);
+  const companionSceneUniform = device.createBuffer({
+    label: 'companion star scene params',
+    size: SCENE_BYTES,
+    usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+  });
+  const companionSceneBindGroup = device.createBindGroup({
+    label: 'companion scene params',
+    layout: sceneLayout,
+    entries: [{ binding: 0, resource: { buffer: companionSceneUniform } }],
+  });
+  const companionActivityData = new Float32Array(STAR_ACTIVITY_FLOATS);
+  const companionActivityBuffer = device.createBuffer({
+    label: 'companion star activity uniform',
+    size: STAR_ACTIVITY_BYTES,
+    usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+  });
+  const companionStarBindGroup = starCubemaps.createConsumerBindGroup(companionActivityBuffer);
+  const bridgeActivityData = new Float32Array(STAR_ACTIVITY_FLOATS);
+  const bridgeActivityBuffer = device.createBuffer({
+    label: 'binary tidal bridge uniform',
+    size: STAR_ACTIVITY_BYTES,
+    usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+  });
+  const bridgeStarBindGroup = starCubemaps.createConsumerBindGroup(bridgeActivityBuffer);
+  let currentStarExoticMode: 0 | 1 | 2 = 0;
+
   const sceneFullSource = noiseSource + sceneSource;
   let planetPipeline = await getOrCreateCachedPipeline(
     device,
@@ -716,7 +750,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
   let starSurfaceModulePromise: Promise<GPUShaderModule> | null = null;
   const getStarSurfaceModule = () =>
     (starSurfaceModulePromise ??= compileModule(device, 'star-surface', starSurfaceSource));
-  const starSurfacePipelineLayout = getOrCreatePipelineLayout(device, 'star-surface-pipeline', () =>
+  const starSurfacePipelineLayout = getOrCreatePipelineLayout(device, 'star-surface-pipeline-v2', () =>
     device.createPipelineLayout({
       bindGroupLayouts: [sceneLayout, phenomenonLutLayout, starCubemaps.bindGroupLayout],
     }),
@@ -738,6 +772,12 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     shaderCacheKey('star-rain', starSurfaceSource, SCENE_HDR_FORMAT),
     async () =>
       buildStarRainPipeline(device, SCENE_HDR_FORMAT, await getStarSurfaceModule(), starSurfacePipelineLayout),
+  );
+  let starExoticPipeline = await getOrCreateCachedPipeline(
+    device,
+    shaderCacheKey('star-exotic', starSurfaceSource, SCENE_HDR_FORMAT),
+    async () =>
+      buildStarExoticPipeline(device, SCENE_HDR_FORMAT, await getStarSurfaceModule(), starSurfacePipelineLayout),
   );
 
   const volDepthMetaLayout = getOrCreateBindGroupLayout(device, 'vol-prom-depth', () =>
@@ -775,7 +815,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
   let starPromVolModulePromise: Promise<GPUShaderModule> | null = null;
   const getStarPromVolModule = () =>
     (starPromVolModulePromise ??= compileModule(device, 'star-prominence-vol', starPromVolSource));
-  const starPromVolPipelineLayout = getOrCreatePipelineLayout(device, 'star-prom-vol-pipeline', () =>
+  const starPromVolPipelineLayout = getOrCreatePipelineLayout(device, 'star-prom-vol-pipeline-v2', () =>
     device.createPipelineLayout({
       bindGroupLayouts: [
         sceneLayout,
@@ -2417,6 +2457,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     if (!activeSystem) {
       activeSceneUsesApproach = false;
       moonOrbitVertexCount = 0;
+      currentStarExoticMode = 0;
       lastScene = null;
       return null;
     }
@@ -2443,15 +2484,17 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     sceneParams[22] = scene.starColor[2];
     sceneParams[23] = scene.starCoreRadius;
 
+    const starMorph = resolveStarMorphology(activeSystem.star);
+    currentStarExoticMode = starMorph.exoticMode;
     const basis = cameraBasis(camera.yaw, camera.pitch);
     sceneParams[24] = basis.right.x;
     sceneParams[25] = basis.right.y;
     sceneParams[26] = basis.right.z;
-    sceneParams[27] = 0;
+    sceneParams[27] = starMorph.windStyle;
     sceneParams[28] = basis.up.x;
     sceneParams[29] = basis.up.y;
     sceneParams[30] = basis.up.z;
-    sceneParams[31] = 0;
+    sceneParams[31] = starMorph.oblateness;
 
     sceneParams[32] = time;
     sceneParams[33] = scene.bodies.length;
@@ -2462,7 +2505,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     sceneParams[38] = 0;
     sceneParams[39] = lod;
     const firstPlanet = activeSystem.planets[0];
-    const starIdentityKey = `${options.seed}|${activeSystem.star.class}|${Math.round(activeSystem.star.temperatureK)}|${activeSystem.star.radiusM.toExponential(4)}|${activeSystem.planets.length}|${firstPlanet?.name ?? 'solo'}|${firstPlanet ? firstPlanet.semiMajorAxisM.toExponential(4) : '0'}`;
+    const starIdentityKey = `${options.seed}|${activeSystem.star.class}|${activeSystem.star.archetype ?? 'main-sequence'}|${activeSystem.star.spectralType ?? ''}|${Math.round(activeSystem.star.temperatureK)}|${activeSystem.star.radiusM.toExponential(4)}|${activeSystem.planets.length}|${firstPlanet?.name ?? 'solo'}|${firstPlanet ? firstPlanet.semiMajorAxisM.toExponential(4) : '0'}`;
     const starSeed = seedUnit(starIdentityKey);
     const rawStarRotTimeS = options.getStarActivityTime ? options.getStarActivityTime() : time;
     const starRotTimeS = Number.isFinite(rawStarRotTimeS) ? rawStarRotTimeS : 0;
@@ -2490,7 +2533,53 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
       starRotTimeS,
       starFluidTimeS,
       scene.lod < 0.76,
+      false,
+      starMorph,
     );
+
+    if (scene.companionStar && scene.lod < 0.76) {
+      const comp = scene.companionStar;
+      const compMorph = resolveStarMorphology(comp.star);
+      companionSceneParams.set(sceneParams);
+      companionSceneParams[16] = comp.center.x;
+      companionSceneParams[17] = comp.center.y;
+      companionSceneParams[18] = comp.center.z;
+      companionSceneParams[19] = comp.glareRadius;
+      companionSceneParams[20] = comp.star.color[0];
+      companionSceneParams[21] = comp.star.color[1];
+      companionSceneParams[22] = comp.star.color[2];
+      companionSceneParams[23] = comp.coreRadius;
+      companionSceneParams[27] = compMorph.windStyle;
+      companionSceneParams[31] = compMorph.oblateness;
+      companionSceneParams[40] = comp.star.temperatureK;
+      companionSceneParams[42] = seedUnit(`${starIdentityKey}|companion`);
+      companionSceneParams[47] = comp.spinRad;
+      device.queue.writeBuffer(companionSceneUniform, 0, companionSceneParams);
+
+      const compActivity = evaluateStarActivity(
+        companionSceneParams[42],
+        comp.star.temperatureK,
+        starRotTimeS,
+        starFluidTimeS,
+        {
+          ...compMorph,
+          spotSuppression: Math.max(compMorph.spotSuppression, 0.92),
+        },
+      );
+      packStarActivityUniform(companionActivityData, compActivity);
+      device.queue.writeBuffer(companionActivityBuffer, 0, companionActivityData);
+
+      if (comp.tidalBridge) {
+        bridgeActivityData.fill(0);
+        bridgeActivityData[12] = starMorph.windStyle;
+        bridgeActivityData[15] = 3.0;
+        bridgeActivityData[16] = comp.center.x - scene.starCenter.x;
+        bridgeActivityData[17] = comp.center.y - scene.starCenter.y;
+        bridgeActivityData[18] = comp.center.z - scene.starCenter.z;
+        bridgeActivityData[19] = comp.coreRadius;
+        device.queue.writeBuffer(bridgeActivityBuffer, 0, bridgeActivityData);
+      }
+    }
 
     const count = Math.min(scene.bodies.length, MAX_BODIES);
     instanceData.fill(0);
@@ -3250,6 +3339,24 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
       pass.draw(6);
       frameDrawCalls += 1;
 
+      if (lastScene.companionStar && lastScene.lod < 0.76) {
+        const starMesh = bodyMeshes[BODY_MESH_KIND.sphere]!;
+        pass.setBindGroup(0, companionSceneBindGroup);
+        pass.setBindGroup(2, companionStarBindGroup);
+        pass.setPipeline(starSurfacePipeline);
+        pass.setVertexBuffer(0, starMesh.vertexBuffer);
+        pass.setIndexBuffer(starMesh.indexBuffer, 'uint16');
+        pass.drawIndexed(starMesh.mesh.indexCount);
+        frameDrawCalls += 1;
+
+        pass.setBindGroup(2, atmoLuts.bindGroup);
+        pass.setPipeline(starPipeline);
+        pass.draw(6);
+        frameDrawCalls += 1;
+
+        pass.setBindGroup(0, sceneBindGroup);
+      }
+
       if (lastScene.lod < 0.70) {
         if (activeMeshBuckets.length > 0) {
           pass.setPipeline(planetPipeline);
@@ -3272,6 +3379,22 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
           pass.setVertexBuffer(0, starMesh.vertexBuffer);
           pass.setIndexBuffer(starMesh.indexBuffer, 'uint16');
           pass.drawIndexed(starMesh.mesh.indexCount);
+          frameDrawCalls += 1;
+          pass.setBindGroup(2, atmoLuts.bindGroup);
+        }
+
+        if (currentStarExoticMode > 0) {
+          pass.setBindGroup(2, starCubemaps.bindGroup);
+          pass.setPipeline(starExoticPipeline);
+          pass.draw(18);
+          frameDrawCalls += 1;
+          pass.setBindGroup(2, atmoLuts.bindGroup);
+        }
+
+        if (lastScene.companionStar?.tidalBridge && lastScene.lod < 0.65) {
+          pass.setBindGroup(2, bridgeStarBindGroup);
+          pass.setPipeline(starExoticPipeline);
+          pass.draw(6);
           frameDrawCalls += 1;
           pass.setBindGroup(2, atmoLuts.bindGroup);
         }
@@ -3361,7 +3484,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
         rainPass.setBindGroup(0, sceneBindGroup);
         rainPass.setBindGroup(1, phenomenonLutBindGroup);
         rainPass.setBindGroup(2, starCubemaps.bindGroup);
-        rainPass.draw(6, 4096);
+        rainPass.draw(6, 2048);
         rainPass.end();
         frameDrawCalls += 1;
       }
@@ -3565,6 +3688,7 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
       invalidateDevicePipelines(device, 'star-surface|');
       invalidateDevicePipelines(device, 'star-spicule|');
       invalidateDevicePipelines(device, 'star-rain|');
+      invalidateDevicePipelines(device, 'star-exotic|');
       const mod = await compileModule(device, 'star-surface', source);
       const nextSurf = await buildStarSurfacePipeline(
         device,
@@ -3584,10 +3708,17 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
         mod,
         starSurfacePipelineLayout,
       );
+      const nextExotic = await buildStarExoticPipeline(
+        device,
+        SCENE_HDR_FORMAT,
+        mod,
+        starSurfacePipelineLayout,
+      );
       if (disposed || token !== reloadToken) return;
       starSurfacePipeline = nextSurf;
       starSpiculePipeline = nextSpic;
       starRainPipeline = nextRain;
+      starExoticPipeline = nextExotic;
       generation += 1;
       options.onPipeline(generation, null);
     } catch (error) {
@@ -4267,6 +4398,9 @@ export async function createRenderer(options: RendererOptions): Promise<Renderer
     releaseDepartureTex();
     uniformBuffer.destroy();
     sceneUniform.destroy();
+    companionSceneUniform.destroy();
+    companionActivityBuffer.destroy();
+    bridgeActivityBuffer.destroy();
     galaxyUniform.destroy();
     fieldUniform.destroy();
     fgGalaxyUniform.destroy();
@@ -4859,7 +4993,7 @@ async function buildStarSurfacePipeline(
         ],
       },
       fragment: { module, entryPoint: 'fs_star_surface', targets: [{ format, blend: ALPHA_BLEND }] },
-      primitive: { topology: 'triangle-list', frontFace: 'ccw', cullMode: 'back' },
+      primitive: { topology: 'triangle-list', frontFace: 'ccw', cullMode: 'front' },
       depthStencil: { format: DEPTH_FORMAT, depthWriteEnabled: true, depthCompare: 'greater' },
     }),
   );
@@ -4918,6 +5052,36 @@ async function buildStarRainPipeline(
       fragment: {
         module,
         entryPoint: 'fs_star_rain',
+        targets: [
+          {
+            format,
+            blend: {
+              color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+              alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+            },
+          },
+        ],
+      },
+      primitive: { topology: 'triangle-list', cullMode: 'none' },
+      depthStencil: { format: DEPTH_FORMAT, depthWriteEnabled: false, depthCompare: 'greater' },
+    }),
+  );
+}
+
+async function buildStarExoticPipeline(
+  device: GPUDevice,
+  format: GPUTextureFormat,
+  module: GPUShaderModule,
+  layout: GPUPipelineLayout,
+): Promise<GPURenderPipeline> {
+  return guardPipeline(device, 'star exotic', () =>
+    device.createRenderPipelineAsync({
+      label: 'star exotic phenomena',
+      layout,
+      vertex: { module, entryPoint: 'vs_star_exotic' },
+      fragment: {
+        module,
+        entryPoint: 'fs_star_exotic',
         targets: [
           {
             format,

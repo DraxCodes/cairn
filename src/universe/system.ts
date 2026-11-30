@@ -31,7 +31,16 @@ export const GM_SUN = 1.327_124_400_18e20;
 /** One Earth mass: `G·M`, m³/s². */
 export const GM_EARTH = 3.986_004_418e14;
 
-export type StarClass = 'M' | 'K' | 'G' | 'F' | 'A';
+export type StarClass = 'O' | 'B' | 'A' | 'F' | 'G' | 'K' | 'M' | 'D' | 'L';
+export type StarLuminosityClass = 'Ia' | 'Ib' | 'II' | 'III' | 'IV' | 'V' | 'D' | 'L';
+export type StarArchetype =
+  | 'main-sequence'
+  | 'giant'
+  | 'supergiant'
+  | 'white-dwarf'
+  | 'brown-dwarf'
+  | 'pulsar'
+  | 'wolf-rayet';
 
 export interface Star {
   readonly class: StarClass;
@@ -39,6 +48,11 @@ export interface Star {
   readonly temperatureK: number;
   /** Linear RGB in 0..1, pre-multiplied for the shader. */
   readonly color: readonly [number, number, number];
+  readonly luminosityClass?: StarLuminosityClass;
+  readonly archetype?: StarArchetype;
+  readonly spectralType?: string;
+  /** Polar flattening ratio (`1.0` = sphere, `< 1.0` = oblate rapid rotator). */
+  readonly oblateness?: number;
 }
 
 export type PlanetClass = 'rock' | 'super-earth' | 'ice' | 'gas' | 'ocean';
@@ -165,9 +179,24 @@ export interface MinorBodyBelt {
   readonly hostPlanetIndex?: number;
 }
 
+export interface BinaryCompanion {
+  readonly id: string;
+  readonly name: string;
+  readonly star: Star;
+  readonly separationAu: number;
+  readonly orbitalPeriodS: number;
+  readonly phaseRad: number;
+  readonly inclinationRad: number;
+  /** Companion mass share `M2 / (M1 + M2)` in `[0.05, 0.50]` driving barycentric wobble. */
+  readonly massFraction: number;
+  /** True for close Roche-lobe mass-transferring binaries with a glowing plasma bridge. */
+  readonly tidalBridge?: boolean;
+}
+
 export interface StarSystem {
   readonly version: number;
   readonly star: Star;
+  readonly companion?: BinaryCompanion;
   readonly planets: readonly Planet[];
   readonly dwarfPlanets?: readonly DwarfPlanet[];
   readonly comets?: readonly Comet[];
@@ -301,7 +330,69 @@ export function generateSystem(seed: string, address: Address): StarSystem {
   const usedNames = new Set<string>();
 
   const starClass = rng.pick<StarClass>(['M', 'M', 'M', 'M', 'K', 'K', 'K', 'G', 'G', 'F', 'A']);
-  const star = starProfile(starClass);
+  let star = starProfile(starClass);
+  let pendingCompanionSpec: {
+    readonly compStar: Star;
+    readonly separationAu: number;
+    readonly phaseRad: number;
+    readonly inclinationRad: number;
+    readonly massFraction: number;
+    readonly tidalBridge: boolean;
+  } | null = null;
+  if (useV2Names) {
+    const starVarRng = createRng(fnv1a32(`${seed}|${formatAddress(address)}|star-var|v2`));
+    const roll = starVarRng.next();
+    if (roll < 0.03) {
+      star = starProfile('O');
+    } else if (roll < 0.08) {
+      star = starProfile('B');
+    } else if (roll < 0.14) {
+      star = starProfile(starVarRng.pick(['K', 'M', 'G']), 'giant');
+    } else if (roll < 0.175) {
+      star = starProfile(starVarRng.pick(['M', 'B', 'K', 'O']), 'supergiant');
+    } else if (roll < 0.21) {
+      star = starProfile('D', 'white-dwarf');
+    } else if (roll < 0.24) {
+      star = starProfile('L', 'brown-dwarf');
+    }
+
+    if (star.class === 'O' && starVarRng.next() < 0.14) {
+      star = starProfile('O', 'wolf-rayet');
+    } else if (star.class === 'D' && starVarRng.next() < 0.10) {
+      star = starProfile('D', 'pulsar');
+    } else if (starVarRng.next() < 0.015) {
+      star = starProfile('D', 'pulsar');
+    } else if (starVarRng.next() < 0.014) {
+      star = starProfile('O', 'wolf-rayet');
+    }
+
+    if (starVarRng.next() < 0.18) {
+      const compRoll = starVarRng.next();
+      const compStar =
+        compRoll < 0.16
+          ? starProfile('D', 'white-dwarf')
+          : compRoll < 0.36
+            ? starProfile('K')
+            : compRoll < 0.68
+              ? starProfile('M')
+              : compRoll < 0.85
+                ? starProfile('G')
+                : starProfile('L', 'brown-dwarf');
+      const separationAu = starVarRng.range(0.18, 0.85);
+      const tidalBridge =
+        compStar.archetype !== 'brown-dwarf' &&
+        star.archetype !== 'pulsar' &&
+        starVarRng.next() < 0.34;
+      pendingCompanionSpec = {
+        compStar,
+        separationAu,
+        phaseRad: starVarRng.range(0, Math.PI * 2),
+        inclinationRad: starVarRng.range(0.08, 0.42),
+        massFraction: starVarRng.range(0.22, 0.48),
+        tidalBridge,
+      };
+    }
+  }
 
   // Spacing is generated as a geometric progression so gaps never collide, then sorted.
   const count = rng.int(3, 9);
@@ -473,7 +564,25 @@ export function generateSystem(seed: string, address: Address): StarSystem {
     },
   ];
 
-  return { version: SYSTEM_VERSION, star, planets, dwarfPlanets, comets, belts };
+  const companion: BinaryCompanion | undefined = pendingCompanionSpec
+    ? {
+        id: 'companion',
+        name: nameRng
+          ? `${nextV2Name(nameRng, V2_MOON_NAMES, usedNames, 'Companion')} B`
+          : 'Companion B',
+        star: pendingCompanionSpec.compStar,
+        separationAu: pendingCompanionSpec.separationAu,
+        orbitalPeriodS: orbitalPeriodSeconds(pendingCompanionSpec.separationAu * AU_M),
+        phaseRad: pendingCompanionSpec.phaseRad,
+        inclinationRad: pendingCompanionSpec.inclinationRad,
+        massFraction: pendingCompanionSpec.massFraction,
+        tidalBridge: pendingCompanionSpec.tidalBridge,
+      }
+    : undefined;
+
+  return companion
+    ? { version: SYSTEM_VERSION, star, companion, planets, dwarfPlanets, comets, belts }
+    : { version: SYSTEM_VERSION, star, planets, dwarfPlanets, comets, belts };
 }
 
 function generateProceduralMoons(
@@ -668,12 +777,13 @@ export function exaggerationFactor(planet: Planet, system: StarSystem): number {
  */
 export function describeSystem(system: StarSystem): string {
   const count = system.planets.length;
-  if (count === 0) return `${system.star.class}-type · 0 planets`;
+  const typeLabel = system.star.spectralType ?? `${system.star.class}-type`;
+  if (count === 0) return `${typeLabel} · 0 planets`;
   const factors = system.planets.map((planet) => exaggerationFactor(planet, system));
   const low = Math.round(Math.min(...factors));
   const high = Math.round(Math.max(...factors));
   const body = low === high ? `${low}` : `${low}–${high}`;
-  return `${system.star.class}-type · ${count} ${count === 1 ? 'planet' : 'planets'} · ×${body} real`;
+  return `${typeLabel} · ${count} ${count === 1 ? 'planet' : 'planets'} · ×${body} real`;
 }
 
 /**
@@ -742,45 +852,348 @@ function atmosphereFor(rng: ReturnType<typeof createRng>, planetClass: PlanetCla
   }
 }
 
+const R_SUN_M = 6.957e8;
+
 /**
- * The star's presentation for a spectral class.
+ * The star's presentation for a spectral class and stellar evolutionary archetype.
  */
-export function starProfile(starClass: StarClass): Star {
-  switch (starClass) {
-    case 'M':
-      return {
-        class: 'M',
-        radiusM: 0.35 * 6.957e8,
-        temperatureK: 3200,
-        color: [1.0, 0.55, 0.32],
-      };
-    case 'K':
-      return {
-        class: 'K',
-        radiusM: 0.8 * 6.957e8,
-        temperatureK: 4600,
-        color: [1.0, 0.78, 0.52],
-      };
-    case 'G':
-      return {
-        class: 'G',
-        radiusM: 6.957e8,
-        temperatureK: 5800,
-        color: [1.0, 0.96, 0.86],
-      };
-    case 'F':
-      return {
-        class: 'F',
-        radiusM: 1.3 * 6.957e8,
-        temperatureK: 6800,
-        color: [1.0, 0.99, 0.95],
-      };
-    case 'A':
-      return {
-        class: 'A',
-        radiusM: 1.8 * 6.957e8,
-        temperatureK: 8500,
-        color: [0.86, 0.90, 1.0],
-      };
+export function starProfile(starClass: StarClass, archetype: StarArchetype = 'main-sequence'): Star {
+  const resolveBase = (): Star => {
+    switch (starClass) {
+      case 'O':
+        return {
+          class: 'O',
+          radiusM: 9.5 * R_SUN_M,
+          temperatureK: 32_000,
+          color: [0.64, 0.80, 1.0],
+          luminosityClass: 'V',
+          archetype: 'main-sequence',
+        };
+      case 'B':
+        return {
+          class: 'B',
+          radiusM: 4.2 * R_SUN_M,
+          temperatureK: 14_500,
+          color: [0.74, 0.87, 1.0],
+          luminosityClass: 'V',
+          archetype: 'main-sequence',
+        };
+      case 'A':
+        return {
+          class: 'A',
+          radiusM: 1.8 * R_SUN_M,
+          temperatureK: 8_800,
+          color: [0.88, 0.93, 1.0],
+          luminosityClass: 'V',
+          archetype: 'main-sequence',
+        };
+      case 'F':
+        return {
+          class: 'F',
+          radiusM: 1.3 * R_SUN_M,
+          temperatureK: 6_800,
+          color: [1.0, 0.99, 0.95],
+          luminosityClass: 'V',
+          archetype: 'main-sequence',
+        };
+      case 'G':
+        return {
+          class: 'G',
+          radiusM: 1.0 * R_SUN_M,
+          temperatureK: 5_800,
+          color: [1.0, 0.96, 0.86],
+          luminosityClass: 'V',
+          archetype: 'main-sequence',
+        };
+      case 'K':
+        return {
+          class: 'K',
+          radiusM: 0.8 * R_SUN_M,
+          temperatureK: 4_600,
+          color: [1.0, 0.78, 0.52],
+          luminosityClass: 'V',
+          archetype: 'main-sequence',
+        };
+      case 'M':
+        return {
+          class: 'M',
+          radiusM: 0.35 * R_SUN_M,
+          temperatureK: 3_200,
+          color: [1.0, 0.55, 0.32],
+          luminosityClass: 'V',
+          archetype: 'main-sequence',
+        };
+      case 'D':
+        return {
+          class: 'D',
+          radiusM: 0.012 * R_SUN_M,
+          temperatureK: 18_000,
+          color: [0.82, 0.92, 1.0],
+          luminosityClass: 'D',
+          archetype: 'white-dwarf',
+        };
+      case 'L':
+        return {
+          class: 'L',
+          radiusM: 0.10 * R_SUN_M,
+          temperatureK: 1_950,
+          color: [0.88, 0.32, 0.18],
+          luminosityClass: 'L',
+          archetype: 'brown-dwarf',
+        };
+    }
+  };
+
+  const base = resolveBase();
+  if (archetype === 'pulsar') {
+    return {
+      class: 'D',
+      radiusM: 12_000,
+      temperatureK: 85_000,
+      color: [0.64, 0.88, 1.0],
+      luminosityClass: 'D',
+      archetype: 'pulsar',
+      spectralType: 'PSR',
+    };
   }
+  if (archetype === 'wolf-rayet') {
+    return {
+      class: 'O',
+      radiusM: 4.5 * R_SUN_M,
+      temperatureK: 48_000,
+      color: [0.62, 0.84, 1.0],
+      luminosityClass: 'Ia',
+      archetype: 'wolf-rayet',
+      spectralType: 'WN4',
+    };
+  }
+  if (archetype === 'white-dwarf' && starClass !== 'D') {
+    return {
+      ...base,
+      class: 'D',
+      radiusM: 0.012 * R_SUN_M,
+      temperatureK: 18_000,
+      color: [0.82, 0.92, 1.0],
+      luminosityClass: 'D',
+      archetype: 'white-dwarf',
+    };
+  }
+  if (archetype === 'brown-dwarf' && starClass !== 'L') {
+    return {
+      ...base,
+      class: 'L',
+      radiusM: 0.10 * R_SUN_M,
+      temperatureK: 1_950,
+      color: [0.88, 0.32, 0.18],
+      luminosityClass: 'L',
+      archetype: 'brown-dwarf',
+    };
+  }
+  if (archetype === 'giant') {
+    const giantRadius =
+      starClass === 'M' || starClass === 'K' ? 24 * R_SUN_M : 12 * R_SUN_M;
+    return {
+      ...base,
+      radiusM: giantRadius,
+      temperatureK: starClass === 'K' ? 4_300 : base.temperatureK,
+      luminosityClass: 'III',
+      archetype: 'giant',
+    };
+  }
+  if (archetype === 'supergiant') {
+    const superRadius =
+      starClass === 'M' || starClass === 'K' ? 650 * R_SUN_M : 75 * R_SUN_M;
+    return {
+      ...base,
+      radiusM: superRadius,
+      luminosityClass: 'Ia',
+      archetype: 'supergiant',
+    };
+  }
+  return base;
+}
+
+const CATALOG_STAR_OVERRIDES: Readonly<Record<string, Partial<Star>>> = Object.freeze({
+  betelgeuse: {
+    class: 'M',
+    archetype: 'supergiant',
+    luminosityClass: 'Ia',
+    spectralType: 'M1-M2Ia',
+    temperatureK: 3_500,
+    radiusM: 764 * R_SUN_M,
+    color: [1.0, 0.54, 0.30],
+  },
+  rigel: {
+    class: 'B',
+    archetype: 'supergiant',
+    luminosityClass: 'Ia',
+    spectralType: 'B8Ia',
+    temperatureK: 12_100,
+    radiusM: 79 * R_SUN_M,
+    color: [0.76, 0.88, 1.0],
+  },
+  arcturus: {
+    class: 'K',
+    archetype: 'giant',
+    luminosityClass: 'III',
+    spectralType: 'K1.5III',
+    temperatureK: 4_290,
+    radiusM: 25.4 * R_SUN_M,
+    color: [1.0, 0.72, 0.44],
+  },
+  altair: {
+    class: 'A',
+    archetype: 'main-sequence',
+    luminosityClass: 'V',
+    spectralType: 'A7V',
+    temperatureK: 7_550,
+    radiusM: 1.8 * R_SUN_M,
+    oblateness: 0.82,
+  },
+  vega: {
+    class: 'A',
+    archetype: 'main-sequence',
+    luminosityClass: 'V',
+    spectralType: 'A0Va',
+    temperatureK: 9_600,
+    radiusM: 2.36 * R_SUN_M,
+    oblateness: 0.86,
+  },
+  sirius: {
+    class: 'A',
+    archetype: 'main-sequence',
+    luminosityClass: 'V',
+    spectralType: 'A1V',
+    temperatureK: 9_940,
+    radiusM: 1.71 * R_SUN_M,
+  },
+  'proxima-centauri': {
+    class: 'M',
+    archetype: 'main-sequence',
+    luminosityClass: 'V',
+    spectralType: 'M5.5Ve',
+    temperatureK: 3_042,
+    radiusM: 0.154 * R_SUN_M,
+  },
+  'trappist-1': {
+    class: 'M',
+    archetype: 'main-sequence',
+    luminosityClass: 'V',
+    spectralType: 'M8V',
+    temperatureK: 2_566,
+    radiusM: 0.119 * R_SUN_M,
+  },
+});
+
+export const CATALOG_BINARY_COMPANIONS: Readonly<Record<string, BinaryCompanion>> = Object.freeze({
+  'alpha-centauri': {
+    id: 'companion',
+    name: 'Alpha Centauri B',
+    star: {
+      class: 'K',
+      radiusM: 0.863 * R_SUN_M,
+      temperatureK: 5_260,
+      color: [1.0, 0.84, 0.62],
+      luminosityClass: 'V',
+      archetype: 'main-sequence',
+      spectralType: 'K1V',
+    },
+    separationAu: 0.42,
+    orbitalPeriodS: 79.9 * 365.25 * 86400,
+    phaseRad: 0.45,
+    inclinationRad: 0.18,
+    massFraction: 0.45,
+  },
+  sirius: {
+    id: 'companion',
+    name: 'Sirius B',
+    star: {
+      class: 'D',
+      radiusM: 0.0084 * R_SUN_M,
+      temperatureK: 25_200,
+      color: [0.80, 0.90, 1.0],
+      luminosityClass: 'D',
+      archetype: 'white-dwarf',
+      spectralType: 'DA2',
+    },
+    separationAu: 0.36,
+    orbitalPeriodS: 50.13 * 365.25 * 86400,
+    phaseRad: 0.95,
+    inclinationRad: 0.24,
+    massFraction: 0.33,
+  },
+  procyon: {
+    id: 'companion',
+    name: 'Procyon B',
+    star: {
+      class: 'D',
+      radiusM: 0.012 * R_SUN_M,
+      temperatureK: 7_740,
+      color: [0.95, 0.95, 1.0],
+      luminosityClass: 'D',
+      archetype: 'white-dwarf',
+      spectralType: 'DQZ',
+    },
+    separationAu: 0.34,
+    orbitalPeriodS: 40.82 * 365.25 * 86400,
+    phaseRad: 1.35,
+    inclinationRad: 0.20,
+    massFraction: 0.29,
+  },
+});
+
+export function resolveCatalogBinaryCompanion(starIdOrName?: string): BinaryCompanion | undefined {
+  const key = (starIdOrName ?? '')
+    .toLowerCase()
+    .replace(/^.*:/, '')
+    .trim()
+    .replace(/\s+/g, '-');
+  return CATALOG_BINARY_COMPANIONS[key];
+}
+
+/**
+ * Resolve rich spectral & luminosity-class properties for catalog and authored stars.
+ */
+export function parseCatalogSpectralType(
+  spectralClass: StarClass,
+  spectralType?: string,
+  starIdOrName?: string,
+  subtitle?: string,
+): Star {
+  const idKey = (starIdOrName ?? '').toLowerCase().replace(/^.*:/, '').trim();
+  const ov = CATALOG_STAR_OVERRIDES[idKey];
+  if (ov) {
+    const base = starProfile(ov.class ?? spectralClass, ov.archetype ?? 'main-sequence');
+    return { ...base, ...ov };
+  }
+
+  const raw = `${spectralType ?? ''} ${subtitle ?? ''}`;
+  let archetype: StarArchetype = 'main-sequence';
+  let luminosityClass: StarLuminosityClass = 'V';
+  let resolvedClass: StarClass = spectralClass;
+
+  if (/\bwhite\s*dwarf\b|^D[A-Z0-9]?/i.test(raw)) {
+    archetype = 'white-dwarf';
+    luminosityClass = 'D';
+    resolvedClass = 'D';
+  } else if (/\bbrown\s*dwarf\b|^[LTY][0-9]/i.test(raw)) {
+    archetype = 'brown-dwarf';
+    luminosityClass = 'L';
+    resolvedClass = 'L';
+  } else if (/Ia|Ib|\bsupergiant\b/i.test(raw)) {
+    archetype = 'supergiant';
+    luminosityClass = /Ib/i.test(raw) ? 'Ib' : 'Ia';
+  } else if (/III|II|\b(red|orange|yellow|blue)\s+giant\b/i.test(raw)) {
+    archetype = 'giant';
+    luminosityClass = 'III';
+  } else if (/IV/i.test(raw)) {
+    luminosityClass = 'IV';
+  }
+
+  const base = starProfile(resolvedClass, archetype);
+  return {
+    ...base,
+    luminosityClass,
+    ...(spectralType ? { spectralType } : {}),
+  };
 }

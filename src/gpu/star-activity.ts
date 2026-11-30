@@ -8,9 +8,10 @@
 
 import { fnv1a32 } from '../lib/hash';
 import { createRng } from '../lib/random';
+import { defaultMorphologyForTemp, type StarMorphologyParams } from './star-morphology';
 
 export const MAX_STAR_ACTIVE_REGIONS = 12;
-export const STAR_ACTIVITY_HEADER_FLOATS = 8;
+export const STAR_ACTIVITY_HEADER_FLOATS = 16;
 export const STAR_ACTIVITY_REGION_FLOATS = 16;
 export const STAR_ACTIVITY_FLOATS =
   STAR_ACTIVITY_HEADER_FLOATS + MAX_STAR_ACTIVE_REGIONS * STAR_ACTIVITY_REGION_FLOATS;
@@ -54,6 +55,7 @@ export interface StarActivitySnapshot {
   readonly coronaScale: number;
   readonly flareGlobal: number;
   readonly eruptionCount: number;
+  readonly morphology: StarMorphologyParams;
   readonly regions: readonly StarActiveRegion[];
 }
 
@@ -111,9 +113,11 @@ export function evaluateStarActivity(
   tempK: number,
   activityTimeS: number,
   fluidTimeS: number = activityTimeS,
+  morphology?: StarMorphologyParams,
 ): StarActivitySnapshot {
   const safeSeed = Number.isFinite(seed) ? seed : 0;
   const safeTemp = Number.isFinite(tempK) ? Math.max(1800, Math.min(50000, tempK)) : 5778;
+  const resolvedMorph = morphology ?? defaultMorphologyForTemp(safeTemp);
   const safeTime = Number.isFinite(activityTimeS) ? activityTimeS : 0;
   const safeFluidTime = Number.isFinite(fluidTimeS) ? fluidTimeS : safeTime;
   const seedKey = Math.round(safeSeed * 1e6);
@@ -229,9 +233,9 @@ export function evaluateStarActivity(
     const fluxBase = (isHero ? rng.range(0.95, 1.35) : rng.range(0.45, 0.95)) * activityScale;
     const fluxStrength = fluxBase * lifecycle;
     const spotRadiusRad =
-      (isHero ? rng.range(0.068, 0.112) : rng.range(0.038, 0.075)) * (0.45 + 0.55 * lifecycle);
-    const archBase = isHero ? rng.range(0.16, 0.25) : rng.range(0.05, 0.14);
-    const archHeight = (archBase + eruptionPhase * (isHero ? 0.24 : 0.12)) * lifecycle;
+      (isHero ? rng.range(0.038, 0.066) : rng.range(0.020, 0.042)) * (0.45 + 0.55 * lifecycle);
+    const archBase = isHero ? rng.range(0.10, 0.16) : rng.range(0.04, 0.09);
+    const archHeight = (archBase + eruptionPhase * (isHero ? 0.13 : 0.06)) * lifecycle;
     const archTwist = (hemisphere * rng.range(0.45, 1.35) + age * 0.65) * (isHero ? 1.15 : 0.85);
     const filamentDensity =
       (isHero ? rng.range(0.85, 1.35) : rng.range(0.45, 0.95)) * lifecycle * (0.85 + 0.3 * coolFactor);
@@ -259,6 +263,7 @@ export function evaluateStarActivity(
     coronaScale: 0.9 + 0.25 * clamp01(flareGlobal),
     flareGlobal,
     eruptionCount,
+    morphology: resolvedMorph,
     regions,
   };
 }
@@ -277,6 +282,16 @@ export function packStarActivityUniform(out: Float32Array, snapshot: StarActivit
   out[5] = snapshot.coronaScale;
   out[6] = snapshot.flareGlobal;
   out[7] = snapshot.eruptionCount;
+
+  out[8] = snapshot.morphology.granuleFreq;
+  out[9] = snapshot.morphology.convectionContrast;
+  out[10] = snapshot.morphology.spotSuppression;
+  out[11] = snapshot.morphology.limbSoftness;
+
+  out[12] = snapshot.morphology.windStyle;
+  out[13] = snapshot.morphology.prominenceMode;
+  out[14] = snapshot.morphology.oblateness;
+  out[15] = snapshot.morphology.exoticMode;
 
   for (let i = 0; i < MAX_STAR_ACTIVE_REGIONS; i += 1) {
     const base = STAR_ACTIVITY_HEADER_FLOATS + i * STAR_ACTIVITY_REGION_FLOATS;

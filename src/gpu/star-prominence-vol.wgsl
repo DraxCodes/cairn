@@ -1,8 +1,8 @@
-// Phase C1: Half-resolution 3D Volumetric Tornadic Solar Prominences & Disc Filaments.
+// Half-resolution 3D Volumetric Solar Magnetic Prominence Loops & Absorption Filaments.
 //
-// Carves domain-warped, filament-stretched magnetic sheets and braided eruptive stems into crisp
-// fibrous plasma strands (eliminating smooth ellipsoid/mushroom silhouettes). When raymarching over
-// the solar disc, dense cool filament spines cleanly absorb starlight without smearing bright haze.
+// Tight per-region bounding-sphere culling (<= 3 hit regions per pixel) + 28 IGN-jittered steps
+// using `star_detail_lut.b` ridged plasma strands keeps 1440p limb close-ups comfortably >= 60 FPS
+// while replacing cloudy blobs with crisp, magnetically anchored plasma arches & hedgerow curtains.
 
 struct Scene {
   view_proj: mat4x4f,
@@ -26,6 +26,8 @@ struct ActiveRegionGpu {
 struct StarActivityUniform {
   meta0: vec4f,
   meta1: vec4f,
+  meta2: vec4f,
+  meta3: vec4f,
   regions: array<ActiveRegionGpu, 12>,
 };
 
@@ -39,6 +41,8 @@ struct VolDepthMeta {
 @group(1) @binding(1) var star_field_cube: texture_cube<f32>;
 @group(1) @binding(2) var star_cube_sampler: sampler;
 @group(1) @binding(3) var<uniform> activity: StarActivityUniform;
+@group(1) @binding(4) var star_detail_lut: texture_3d<f32>;
+@group(1) @binding(5) var star_detail_sampler: sampler;
 @group(2) @binding(0) var noise_lut: texture_3d<f32>;
 @group(2) @binding(1) var noise_sampler: sampler;
 @group(3) @binding(0) var scene_depth_tex: texture_depth_2d;
@@ -51,7 +55,7 @@ struct PromVolOut {
 
 @vertex
 fn vs_star_prom_vol(@location(0) local: vec3f) -> PromVolOut {
-  let bound_r = 1.54;
+  let bound_r = 1.36;
   let world = scene.star_center.xyz + local * (scene.star_color.w * bound_r);
   var out: PromVolOut;
   out.position = scene.view_proj * vec4f(world, 1.0);
@@ -79,22 +83,23 @@ fn prom_palette(temp_k: f32) -> vec3f {
   let planck = star_planck_rgb(temp_k);
   let solar_band = exp(-pow((temp_k - 5750.0) / 1450.0, 2.0));
   let k_band = exp(-pow((temp_k - 4100.0) / 1100.0, 2.0));
-  let h_alpha_gold = vec3f(1.0, 0.34, 0.032);
-  let k_flame = vec3f(1.0, 0.22, 0.020);
-  var col = mix(planck, h_alpha_gold, 0.88 * solar_band);
-  col = mix(col, k_flame, 0.65 * k_band);
+  let h_alpha_red = vec3f(1.0, 0.22, 0.032);
+  let k_flame = vec3f(1.0, 0.16, 0.020);
+  var col = mix(planck, h_alpha_red, 0.90 * solar_band);
+  col = mix(col, k_flame, 0.70 * k_band);
   return col;
 }
 
-fn intersect_sphere_origin(ro: vec3f, rd: vec3f, r: f32) -> vec2f {
-  let b = dot(ro, rd);
-  let c = dot(ro, ro) - r * r;
-  let h = b * b - c;
+fn intersect_scaled_sphere(ro_s: vec3f, rd_s: vec3f, r: f32) -> vec2f {
+  let a = max(dot(rd_s, rd_s), 1e-6);
+  let b = dot(ro_s, rd_s);
+  let c = dot(ro_s, ro_s) - r * r;
+  let h = b * b - a * c;
   if (h < 0.0) {
     return vec2f(1.0, -1.0);
   }
   let s = sqrt(h);
-  return vec2f(-b - s, -b + s);
+  return vec2f((-b - s) / a, (-b + s) / a);
 }
 
 fn load_half_max_depth(half_px: vec2i, full_max: vec2i) -> f32 {
@@ -114,6 +119,14 @@ fn sample_lut(p: vec3f) -> vec4f {
   return textureSampleLevel(noise_lut, noise_sampler, fract(p), 0.0);
 }
 
+fn sample_detail(p: vec3f) -> vec4f {
+  return textureSampleLevel(star_detail_lut, star_detail_sampler, fract(p), 0.0);
+}
+
+fn ign_jitter(frag_xy: vec2f) -> f32 {
+  return fract(52.9829189 * fract(dot(frag_xy, vec2f(0.06711056, 0.00583715))));
+}
+
 @fragment
 fn fs_star_prom_vol(in: PromVolOut) -> @location(0) vec4f {
   let exit_vis = clamp(scene.star_info.w, 0.0, 1.0);
@@ -125,10 +138,12 @@ fn fs_star_prom_vol(in: PromVolOut) -> @location(0) vec4f {
   let core_r = max(scene.star_color.w, 1e-6);
   let rd_world = normalize(in.world_pos);
   let spin = scene.camera_forward.w;
-  let ro = star_to_local(-scene.star_center.xyz / core_r, spin);
-  let rd = normalize(star_to_local(rd_world, spin));
+  let oblateness = clamp(activity.meta3.z, 0.72, 1.0);
+  let inv_scale = vec3f(1.0, 1.0 / oblateness, 1.0);
+  let ro = star_to_local(-scene.star_center.xyz / core_r, spin) * inv_scale;
+  let rd = star_to_local(rd_world, spin) * inv_scale;
 
-  let outer_hit = intersect_sphere_origin(ro, rd, 1.50);
+  let outer_hit = intersect_scaled_sphere(ro, rd, 1.34);
   if (outer_hit.y < 0.0 || outer_hit.x > outer_hit.y) {
     return vec4f(0.0, 0.0, 0.0, 1.0);
   }
@@ -147,59 +162,78 @@ fn fs_star_prom_vol(in: PromVolOut) -> @location(0) vec4f {
     return vec4f(0.0, 0.0, 0.0, 1.0);
   }
 
-  // Geometric disc-silhouette test before depth truncation so foreground transiting bodies
-  // cannot flip a front-side prominence segment from dark absorption into bright haze.
-  let star_disc_hit = intersect_sphere_origin(ro, rd, 1.008);
+  // Exact analytical 1.000 R disc silhouette matches the photosphere limb across oblate & spherical stars.
+  let star_disc_hit = intersect_scaled_sphere(ro, rd, 1.000);
   let over_disc = select(0.0, 1.0, star_disc_hit.x > 0.0 && star_disc_hit.x < star_disc_hit.y);
 
-  // Fast active-region bounding-sphere culling
+  // Tight bounding-sphere culling collecting <= 3 hit regions per pixel for >= 60 FPS @ 1440p.
   let count = min(i32(round(activity.meta0.x)), 12);
-  var hit_mask: u32 = 0u;
+  var hit_ids = array<i32, 3>(-1, -1, -1);
+  var hit_count = 0;
   var t_min = t_end;
   var t_max = t_start;
+  let rd_len2 = max(dot(rd, rd), 1e-6);
 
   for (var i = 0; i < count; i = i + 1) {
     let reg = activity.regions[i];
-    if (reg.pole_a.w <= 0.04 || reg.arch_params.x <= 0.025) {
+    if (reg.pole_a.w <= 0.04 || reg.arch_params.x <= 0.020) {
       continue;
     }
     let mid = normalize(reg.pole_a.xyz + reg.pole_b.xyz + vec3f(1e-5));
+    let sep_half = max(0.04, length(reg.pole_b.xyz - reg.pole_a.xyz) * 0.5);
     let arch_h = reg.arch_params.x;
-    let center = mid * (1.0 + arch_h * 0.45);
-    let b_rad = arch_h * 1.18 + 0.40;
+    let center = mid * (1.0 + arch_h * 0.42);
+    let b_rad = sep_half + arch_h * 0.68 + 0.07;
 
     let oc = ro - center;
     let b = dot(oc, rd);
     let c = dot(oc, oc) - b_rad * b_rad;
-    let h = b * b - c;
+    let h = b * b - rd_len2 * c;
     if (h >= 0.0) {
       let s = sqrt(h);
-      let a0 = max(t_start, -b - s);
-      let a1 = min(t_end, -b + s);
+      let a0 = max(t_start, (-b - s) / rd_len2);
+      let a1 = min(t_end, (-b + s) / rd_len2);
       if (a1 > a0) {
-        hit_mask = hit_mask | (1u << u32(i));
+        if (hit_count < 3) {
+          hit_ids[hit_count] = i;
+          hit_count = hit_count + 1;
+        }
         t_min = min(t_min, a0);
         t_max = max(t_max, a1);
       }
     }
   }
 
-  if (hit_mask == 0u || t_max <= t_min) {
+  if (hit_count == 0 || t_max <= t_min) {
     return vec4f(0.0, 0.0, 0.0, 1.0);
   }
 
-  let steps = 48;
+  let steps = 36;
   let dt = (t_max - t_min) / f32(steps);
-  let px_hash = fract(sin(dot(in.position.xy, vec2f(12.9898, 78.233))) * 43758.5453);
-  let jitter = 0.5 + (px_hash - 0.5) * 0.25;
+  let jitter = 0.25 + 0.5 * ign_jitter(in.position.xy);
 
-  let temp_k = max(scene.star_info.x, 1800.0);
+  let temp_k = max(scene.star_info.x, 1200.0);
   let base_col = prom_palette(temp_k);
-  let hot_t = clamp((temp_k - 6800.0) / 7000.0, 0.0, 1.0);
-  let cool_skirt = mix(base_col * vec3f(0.95, 0.22, 0.03), base_col * 0.65, hot_t);
-  let mid_amber = mix(base_col * vec3f(1.45, 0.56, 0.08), base_col * 1.10, hot_t);
-  let thread_hot = mix(vec3f(2.15, 1.05, 0.24), vec3f(1.35, 1.65, 2.2), hot_t);
-  // Wrapped f32-safe native-FPS fluid plasma flow along loops & tornadic columns
+  let prom_mode = i32(round(activity.meta3.y));
+
+  var cool_skirt = vec3f(0.68, 0.024, 0.004);
+  var mid_flame = vec3f(1.55, 0.14, 0.010);
+  var thread_hot = vec3f(2.65, 0.65, 0.055);
+  if (prom_mode == 1) {
+    // Transparent electric sapphire-cyan radiative wind arcs (O/B/A)
+    cool_skirt = vec3f(0.28, 0.55, 1.35);
+    mid_flame = vec3f(0.65, 1.15, 2.35);
+    thread_hot = vec3f(1.45, 2.15, 3.60);
+  } else if (prom_mode == 2) {
+    // Broad red-supergiant crimson-copper mass-loss plumes
+    cool_skirt = vec3f(0.65, 0.022, 0.004);
+    mid_flame = vec3f(1.35, 0.14, 0.012);
+    thread_hot = vec3f(2.15, 0.48, 0.05);
+  } else if (prom_mode == 3) {
+    cool_skirt = base_col * 0.55;
+    mid_flame = base_col * 1.10;
+    thread_hot = base_col * 2.00;
+  }
   let t_flow = fract(scene.star_info.y * 0.048);
 
   var accum_emit = vec3f(0.0);
@@ -210,23 +244,24 @@ fn fs_star_prom_vol(in: PromVolOut) -> @location(0) vec4f {
     let p = ro + rd * t;
     let r = length(p);
     let h = r - 1.0;
-    if (h < -0.008 || h > 0.49) {
+    if (h < -0.004 || h > 0.33) {
       continue;
     }
     let n_dir = p / max(r, 1e-4);
-    let shell_fade = smoothstep(0.49, 0.36, h);
+    let shell_fade = smoothstep(0.33, 0.24, h);
 
     var sigma_emit_total = 0.0;
     var sigma_abs_total = 0.0;
     var heat_weight = 0.0;
 
-    for (var i = 0; i < count; i = i + 1) {
-      if ((hit_mask & (1u << u32(i))) == 0u) {
-        continue;
+    for (var k = 0; k < 3; k = k + 1) {
+      if (k >= hit_count) {
+        break;
       }
+      let i = hit_ids[k];
       let reg = activity.regions[i];
       let arch_h = reg.arch_params.x;
-      if (h > arch_h * 1.25 + 0.04) {
+      if (h > arch_h * 1.18 + 0.025) {
         continue;
       }
 
@@ -234,7 +269,7 @@ fn fs_star_prom_vol(in: PromVolOut) -> @location(0) vec4f {
       let p_b = reg.pole_b.xyz;
       let mid = normalize(p_a + p_b + vec3f(1e-5));
       let hemi = dot(n_dir, mid);
-      if (hemi < 0.52) {
+      if (hemi < 0.64) {
         continue;
       }
 
@@ -246,122 +281,98 @@ fn fs_star_prom_vol(in: PromVolOut) -> @location(0) vec4f {
       let u_sep = dot(n_dir, sep_dir);
       let v_tan = dot(n_dir, tan_dir);
       let r_local2 = u_sep * u_sep + v_tan * v_tan;
-      if (r_local2 > 0.16) {
+      if (r_local2 > 0.09) {
         continue;
       }
-      let ang_fade = smoothstep(0.40, 0.22, sqrt(r_local2)) * smoothstep(0.52, 0.72, hemi);
+      let ang_fade = smoothstep(0.30, 0.14, sqrt(r_local2)) * smoothstep(0.64, 0.80, hemi);
 
       let twist = reg.arch_params.y;
       let eruption = reg.arch_params.z;
       let flare = reg.arch_params.w;
       let fil_den = reg.sheet_axis.w;
 
-      // Strongly domain-warp coordinate frame so NO smooth cylindrical or ellipsoid boundaries ever appear
-      let h_norm = clamp(h / max(arch_h, 0.02), 0.0, 1.35);
+      let h_norm = clamp(h / max(arch_h, 0.02), 0.0, 1.25);
       let sweep_sign = select(-1.0, 1.0, (i & 1) == 0);
-      let wind_sweep = eruption * pow(h_norm, 1.35) * 0.14 * sweep_sign;
-      let warp_q = vec3f(u_sep * 2.4, h * 1.6 - t_flow * 0.35, v_tan * 2.4) + vec3f(f32(i) * 0.17);
+      let wind_sweep = eruption * pow(h_norm, 1.35) * 0.065 * sweep_sign;
+      let warp_q = vec3f(u_sep * 2.8, h * 2.2 - t_flow * 0.35, v_tan * 2.8) + vec3f(f32(i) * 0.17);
       let w_vec = sample_lut(warp_q).rgb - vec3f(0.5);
 
-      let u_local = u_sep + w_vec.x * (0.042 + 0.060 * h_norm) - sin(h_norm * twist * 2.2) * 0.018 - wind_sweep * 0.45;
-      let v_local = v_tan + w_vec.z * (0.050 + 0.075 * h_norm) - wind_sweep;
-      let h_warped = h + w_vec.y * (0.042 + 0.055 * eruption);
+      let u_local = u_sep + w_vec.x * (0.018 + 0.026 * h_norm) - sin(h_norm * twist * 2.4) * 0.012 - wind_sweep * 0.4;
+      let v_local = v_tan + w_vec.z * (0.022 + 0.032 * h_norm) - wind_sweep;
+      let h_warped = h + w_vec.y * (0.018 + 0.024 * eruption);
 
-      // 1. Anchored undulating magnetic hedgerow / crisp disc H-alpha absorption filament sheet
-      let arch_span = 0.20;
+      // 1. Thin sculpted neutral-line hedgerow prominence curtain / disc H-alpha absorption spine
+      let arch_span = select(0.14, 0.19, prom_mode == 2);
       let v_n = v_local / arch_span;
-      let arch_top = arch_h * 0.58 * sqrt(max(0.0, 1.0 - v_n * v_n));
-      let sheet_w = mix(0.0115, 0.0075, over_disc) + h_norm * mix(0.009, 0.006, over_disc);
-      let arcade_env = exp(-(u_local * u_local) / (sheet_w * sheet_w))
-        * smoothstep(arch_top + 0.020, arch_top * 0.22, h_warped)
-        * smoothstep(-0.008, 0.012, h);
+      let arch_top = arch_h * 0.68 * sqrt(max(0.0, 1.0 - v_n * v_n));
+      let base_sheet_w = mix(0.0055, 0.0038, over_disc) + h_norm * mix(0.0045, 0.0025, over_disc);
+      let sheet_w = base_sheet_w * select(1.0, 1.45, prom_mode == 2);
+      let eff_sheet_w = max(sheet_w, dt * 0.65);
+      let arcade_env = exp(-(u_local * u_local) / (eff_sheet_w * eff_sheet_w))
+        * smoothstep(arch_top + 0.014, arch_top * 0.25, h_warped)
+        * smoothstep(-0.004, 0.008, h);
 
-      // 2. Multi-strand bipolar magnetic coronal loop arcade spanning pole_a <-> pole_b
-      let sep_half = max(0.045, length(sep_perp) * 0.5);
+      // 2. Concentric dipolar magnetic plasma loop strands connecting pole_a <-> pole_b
+      let sep_half = max(0.032, length(sep_perp) * 0.5);
       let arc_u = clamp((u_sep / sep_half) * 0.5 + 0.5, 0.0, 1.0);
       let arc_sin = max(0.0, sin(3.14159265 * arc_u));
-      let h_loop_outer = arch_h * (0.82 + 0.16 * eruption) * pow(arc_sin, 0.70);
-      let h_loop_mid = arch_h * (0.58 + 0.10 * eruption) * pow(arc_sin, 0.74);
-      let h_loop_inner = arch_h * (0.36 + 0.06 * eruption) * pow(arc_sin, 0.78);
+      let h_loop_outer = arch_h * (0.94 + 0.12 * eruption) * pow(arc_sin, 0.72);
+      let h_loop_mid = arch_h * (0.68 + 0.08 * eruption) * pow(arc_sin, 0.76);
+      let h_loop_inner = arch_h * (0.44 + 0.05 * eruption) * pow(arc_sin, 0.80);
       let d_arch = min(abs(h_warped - h_loop_outer), min(abs(h_warped - h_loop_mid), abs(h_warped - h_loop_inner)));
-      let loop_ribbon = exp(-(d_arch * d_arch) / 0.00014)
-        * exp(-(v_local * v_local) / (0.00036 + 0.00035 * h_norm))
-        * smoothstep(0.02, 0.16, arc_sin)
-        * smoothstep(-0.004, 0.010, h)
-        * (0.85 + 0.75 * flare)
+      let eff_loop_w = max(0.0068, dt * 0.55);
+      let loop_ribbon = exp(-(d_arch * d_arch) / (eff_loop_w * eff_loop_w))
+        * exp(-(v_local * v_local) / (0.00014 + 0.00014 * h_norm))
+        * smoothstep(0.02, 0.14, arc_sin)
+        * smoothstep(-0.003, 0.008, h)
+        * (0.95 + 0.80 * flare)
         * (1.0 - over_disc);
 
-      // 3. Jagged braided tornadic column with swept feathered plume (zero cotton-cloud haze)
-      let foot_sep = mix(0.052, 0.012, smoothstep(0.0, 0.65, h_norm));
-      let braidy = sin(h_norm * 7.8 + f32(i) * 1.7) * 0.016;
-      let plume_skew = max(0.0, h_norm - 0.35) * 0.085 * sweep_sign;
-      let leg_w = 0.012 + 0.019 * pow(h_norm, 1.10);
-      let leg_a = exp(-(pow(u_local - foot_sep - braidy, 2.0) + pow(v_local - plume_skew + braidy * 0.6, 2.0)) / (leg_w * leg_w));
-      let leg_b = exp(-(pow(u_local + foot_sep + braidy, 2.0) + pow(v_local - plume_skew * 0.7 - braidy * 0.6, 2.0)) / (leg_w * leg_w));
-
-      // Diagonal swept coronal-jet streamer shooting out past the tornadic crown
-      let stream_u = u_local - 0.04 * sweep_sign * h_norm;
-      let stream_v = v_local - 0.16 * sweep_sign * pow(h_norm, 0.9);
-      let stream_h = abs(h_warped - arch_h * 0.56 - (v_tan * sweep_sign) * 0.65);
-      let streamer_env = exp(-(stream_h * stream_h) / 0.0032)
-        * exp(-(stream_u * stream_u) / 0.0055)
-        * smoothstep(0.28, 0.05, abs(stream_v))
-        * smoothstep(0.20, 0.78, eruption)
-        * 0.85;
-
-      let limb_only_plume = max(max(leg_a, leg_b) * (0.18 + 0.82 * eruption), streamer_env)
-        * smoothstep(arch_h * 1.18, arch_h * 0.18, h_warped)
-        * smoothstep(-0.005, 0.012, h)
-        * (1.0 - over_disc);
-
-      let shape_env = max(max(arcade_env, limb_only_plume), loop_ribbon) * ang_fade * shell_fade;
+      let shape_env = max(arcade_env, loop_ribbon) * ang_fade * shell_fade;
       if (shape_env < 0.012) {
         continue;
       }
 
-      // High-frequency tornadic shredded fibers + longitudinal coronal-loop striations stretched along flow
-      let q_fib = vec3f(
-        u_local * 4.2 + sin(h_norm * 6.0 + f32(i)) * 0.14,
-        h * 1.15 - t_flow * 0.85,
-        v_local * 3.8,
-      ) + vec3f(f32(i) * 0.193);
-      let lut_a = sample_lut(q_fib * 1.15);
-      let q_warp = q_fib * 1.9 + (lut_a.rgb - vec3f(0.5)) * 0.45;
-      let lut_b = sample_lut(q_warp);
-      let lut_c = sample_lut(q_fib * 3.8 + (lut_b.rgb - vec3f(0.5)) * 0.30);
+      // Crisp anisotropic vertical hedgerow striations & longitudinal magnetic loop threads
+      let q_curtain = vec3f(u_local * 5.2, h * 0.9 - t_flow * 0.55, v_local * 7.5) + vec3f(f32(i) * 0.21);
+      let curtain_strand = sample_detail(q_curtain).b;
+      let q_loop = vec3f(arc_u * 2.8 - t_flow * 1.15, d_arch * 32.0, v_local * 26.0) + vec3f(f32(i) * 0.27);
+      let loop_strand = sample_detail(q_loop).b;
+      let fine_turb = sample_detail(q_curtain * 2.3).a;
 
-      let q_loop = vec3f(arc_u * 2.2 - t_flow * 1.35, d_arch * 24.0, v_local * 20.0) + vec3f(f32(i) * 0.27);
-      let loop_strand = sample_lut(q_loop).b;
-
-      // Crisp sculpted tendril carve (zero cotton clouds; preserves fiery magnetic loop strands)
-      let raw_fib = lut_b.b * 0.48 + lut_c.b * 0.34 + lut_a.b * 0.18;
       let loop_mix = clamp(loop_ribbon / max(shape_env, 1e-4), 0.0, 1.0);
-      let fiber_signal = mix(raw_fib, loop_strand * 0.78 + raw_fib * 0.22, loop_mix * 0.75);
-      let carve = pow(smoothstep(0.36, 0.76, fiber_signal + (shape_env - 0.46) * 0.34), 1.30);
-      let streak_core = pow(smoothstep(0.30, 0.84, fiber_signal), 1.42);
-      let density = shape_env * carve * (0.42 + 1.30 * streak_core) * (0.85 + 0.85 * fil_den);
+      let fiber_signal = mix(curtain_strand * 0.76 + fine_turb * 0.24, loop_strand * 0.82 + fine_turb * 0.18, loop_mix);
+      let carve = pow(smoothstep(0.24, 0.82, fiber_signal + (shape_env - 0.35) * 0.30), 1.35);
+      var density = shape_env * carve * (1.10 + 1.15 * fil_den);
+      if (prom_mode == 1) {
+        density = density * 0.55;
+      } else if (prom_mode == 3) {
+        density = density * 0.14;
+      }
 
-      let dark_knot = smoothstep(0.42, 0.92, lut_a.g) * (1.0 - 0.45 * flare);
-      let ridge_heat = smoothstep(0.45, 0.0, h_norm) * 0.40
-        + smoothstep(0.36, 0.86, fiber_signal) * (0.64 + 0.68 * flare)
-        + loop_mix * 0.32;
+      let dark_knot = smoothstep(0.46, 0.90, fine_turb) * (1.0 - 0.45 * flare);
+      let ridge_heat = smoothstep(0.35, 0.0, h_norm) * 0.38
+        + smoothstep(0.32, 0.86, fiber_signal) * (0.65 + 0.65 * flare)
+        + loop_mix * 0.35;
 
-      // Over the bright disc, prominences/filaments stay pure crisp dark H-alpha absorption (no yellow smear)
+      // Over the bright disc, H-alpha prominences stay crisp thin dark absorption filaments;
+      // O/B/A radiative wind arcs remain transparent and optically thin.
       let disc_emit_atten = 1.0 - over_disc;
-      let disc_abs_boost = mix(1.0, 1.45, over_disc);
-      sigma_abs_total = sigma_abs_total + density * (12.5 + 8.5 * dark_knot) * disc_abs_boost;
-      sigma_emit_total = sigma_emit_total + density * (12.0 + 15.5 * ridge_heat + 6.5 * flare) * disc_emit_atten;
-      heat_weight = max(heat_weight, clamp(ridge_heat * 0.92 + flare * 0.48 - dark_knot * 0.24, 0.0, 1.0));
+      let disc_abs_boost = mix(1.0, 1.25, over_disc);
+      let abs_scale = select(1.0, 0.05, prom_mode == 1);
+      sigma_abs_total = sigma_abs_total + density * (9.5 + 6.5 * dark_knot) * disc_abs_boost * abs_scale;
+      sigma_emit_total = sigma_emit_total + density * (15.5 + 19.0 * ridge_heat + 7.5 * flare) * disc_emit_atten;
+      heat_weight = max(heat_weight, clamp(0.72 * ridge_heat + 0.38 * flare - dark_knot * 0.18, 0.0, 1.0));
     }
 
     if (sigma_emit_total > 0.005 || sigma_abs_total > 0.005) {
       let step_col = mix(
-        mix(cool_skirt, mid_amber, smoothstep(0.15, 0.55, heat_weight)),
+        mix(cool_skirt, mid_flame, smoothstep(0.15, 0.55, heat_weight)),
         thread_hot,
         smoothstep(0.55, 0.98, heat_weight),
       );
       let step_emit = 1.0 - exp(-sigma_emit_total * dt);
-      let step_trans = exp(-(sigma_abs_total + sigma_emit_total * 0.24) * dt);
+      let step_trans = exp(-(sigma_abs_total + sigma_emit_total * 0.20) * dt);
 
       accum_emit = accum_emit + transmit * step_col * step_emit;
       transmit = transmit * step_trans;

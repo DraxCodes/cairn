@@ -8,6 +8,7 @@
  */
 
 import starCubemapSource from './star-cubemap.wgsl?raw';
+import starDetailLutSource from './star-detail-lut.wgsl?raw';
 import { getOrCreateBindGroupLayout } from './pipeline-cache';
 import {
   STAR_ACTIVITY_BYTES,
@@ -16,6 +17,7 @@ import {
   packStarActivityUniform,
   type StarActivitySnapshot,
 } from './star-activity';
+import type { StarMorphologyParams } from './star-morphology';
 
 export const STAR_CUBEMAP_SIZE = 1024;
 export const STAR_FIELD_CUBEMAP_SIZE = 512;
@@ -25,6 +27,7 @@ export interface StarCubemapManager {
   readonly bindGroupLayout: GPUBindGroupLayout;
   readonly bindGroup: GPUBindGroup;
   readonly activityBuffer: GPUBuffer;
+  createConsumerBindGroup(customActivityBuffer: GPUBuffer): GPUBindGroup;
   currentActivity(): StarActivitySnapshot | null;
   updateActivity(
     seed: number,
@@ -33,6 +36,7 @@ export interface StarCubemapManager {
     fluidTimeS: number,
     starVisible: boolean,
     forceFullBake?: boolean,
+    morphology?: StarMorphologyParams,
   ): void;
   encodePendingUpdates(encoder: GPUCommandEncoder): boolean;
   reload(source: string): Promise<void>;
@@ -57,16 +61,98 @@ async function compileStarCubeModule(device: GPUDevice, source: string): Promise
   return mod;
 }
 
+interface StarDetailLut {
+  readonly texture: GPUTexture;
+  readonly view: GPUTextureView;
+  readonly sampler: GPUSampler;
+}
+
+const starDetailLutCache = new WeakMap<GPUDevice, Promise<StarDetailLut>>();
+
+async function getOrCreateStarDetailLut(device: GPUDevice): Promise<StarDetailLut> {
+  const existing = starDetailLutCache.get(device);
+  if (existing) return existing;
+
+  const promise = (async () => {
+    const texture = device.createTexture({
+      label: 'star solar detail 128^3 lut',
+      size: [128, 128, 128],
+      dimension: '3d',
+      format: 'rgba16float',
+      usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING,
+    });
+    const sampler = device.createSampler({
+      label: 'star solar detail 3d sampler',
+      magFilter: 'linear',
+      minFilter: 'linear',
+      addressModeU: 'repeat',
+      addressModeV: 'repeat',
+      addressModeW: 'repeat',
+    });
+
+    device.pushErrorScope('validation');
+    const mod = device.createShaderModule({ label: 'star detail lut compute', code: starDetailLutSource });
+    const modErr = await device.popErrorScope();
+    if (modErr) throw new Error(`WGSL compilation failed (star-detail-lut):\n${modErr.message}`);
+
+    const info = await mod.getCompilationInfo();
+    const errors = info.messages.filter((m) => m.type === 'error');
+    if (errors.length > 0) {
+      throw new Error(
+        `WGSL compilation failed (star-detail-lut):\n${errors
+          .map((m) => `line ${m.lineNum}:${m.linePos} — ${m.message}`)
+          .join('\n')}`,
+      );
+    }
+
+    device.pushErrorScope('validation');
+    const pipeline = await device.createComputePipelineAsync({
+      label: 'star detail lut compute pipeline',
+      layout: 'auto',
+      compute: { module: mod, entryPoint: 'main' },
+    });
+    const pipeErr = await device.popErrorScope();
+    if (pipeErr) throw new Error(`Pipeline failed (star-detail-lut):\n${pipeErr.message}`);
+
+    const bindGroup = device.createBindGroup({
+      label: 'star detail lut bake bind',
+      layout: pipeline.getBindGroupLayout(0),
+      entries: [{ binding: 0, resource: texture.createView() }],
+    });
+
+    const encoder = device.createCommandEncoder({ label: 'star detail lut bake' });
+    const pass = encoder.beginComputePass({ label: 'star detail lut pass' });
+    pass.setPipeline(pipeline);
+    pass.setBindGroup(0, bindGroup);
+    pass.dispatchWorkgroups(32, 32, 32);
+    pass.end();
+    device.queue.submit([encoder.finish()]);
+
+    return {
+      texture,
+      view: texture.createView({ dimension: '3d' }),
+      sampler,
+    };
+  })().catch((err) => {
+    starDetailLutCache.delete(device);
+    throw err;
+  });
+
+  starDetailLutCache.set(device, promise);
+  return promise;
+}
+
 export async function createStarCubemapManager(device: GPUDevice): Promise<StarCubemapManager> {
   const size = STAR_CUBEMAP_SIZE;
   const fieldSize = STAR_FIELD_CUBEMAP_SIZE;
   const mipCount = STAR_CUBEMAP_MIPS;
+  const detailLut = await getOrCreateStarDetailLut(device);
 
   const surfaceTex = device.createTexture({
     label: 'star surface magnetic LIC cubemap',
     size: [size, size, 6],
     mipLevelCount: mipCount,
-    format: 'rgba8unorm',
+    format: 'rgba16float',
     usage:
       GPUTextureUsage.TEXTURE_BINDING |
       GPUTextureUsage.STORAGE_BINDING |
@@ -78,7 +164,7 @@ export async function createStarCubemapManager(device: GPUDevice): Promise<StarC
     label: 'star magnetic tangent field cubemap',
     size: [fieldSize, fieldSize, 6],
     mipLevelCount: 1,
-    format: 'rgba8unorm',
+    format: 'rgba16float',
     usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING,
   });
 
@@ -87,7 +173,7 @@ export async function createStarCubemapManager(device: GPUDevice): Promise<StarC
   const mipScratchA = device.createTexture({
     label: 'star cubemap mip scratch A',
     size: [scratchASize, scratchASize, 6],
-    format: 'rgba8unorm',
+    format: 'rgba16float',
     usage:
       GPUTextureUsage.TEXTURE_BINDING |
       GPUTextureUsage.STORAGE_BINDING |
@@ -96,7 +182,7 @@ export async function createStarCubemapManager(device: GPUDevice): Promise<StarC
   const mipScratchB = device.createTexture({
     label: 'star cubemap mip scratch B',
     size: [scratchBSize, scratchBSize, 6],
-    format: 'rgba8unorm',
+    format: 'rgba16float',
     usage:
       GPUTextureUsage.TEXTURE_BINDING |
       GPUTextureUsage.STORAGE_BINDING |
@@ -117,7 +203,7 @@ export async function createStarCubemapManager(device: GPUDevice): Promise<StarC
     usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
   });
 
-  const bindGroupLayout = getOrCreateBindGroupLayout(device, 'star-cubemap-consumer', () =>
+  const bindGroupLayout = getOrCreateBindGroupLayout(device, 'star-cubemap-consumer-v2', () =>
     device.createBindGroupLayout({
       label: 'star cubemap consumer layout',
       entries: [
@@ -141,36 +227,49 @@ export async function createStarCubemapManager(device: GPUDevice): Promise<StarC
           visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
           buffer: { type: 'uniform' },
         },
+        {
+          binding: 4,
+          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+          texture: { sampleType: 'float', viewDimension: '3d' },
+        },
+        {
+          binding: 5,
+          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+          sampler: { type: 'filtering' },
+        },
       ],
     }),
   );
 
-  const bindGroup = device.createBindGroup({
-    label: 'star cubemap consumer bind',
-    layout: bindGroupLayout,
-    entries: [
-      {
-        binding: 0,
-        resource: surfaceTex.createView({
-          dimension: 'cube',
-          baseMipLevel: 0,
-          mipLevelCount: mipCount,
-          arrayLayerCount: 6,
-        }),
-      },
-      {
-        binding: 1,
-        resource: fieldTex.createView({
-          dimension: 'cube',
-          baseMipLevel: 0,
-          mipLevelCount: 1,
-          arrayLayerCount: 6,
-        }),
-      },
-      { binding: 2, resource: cubeSampler },
-      { binding: 3, resource: { buffer: activityBuffer } },
-    ],
+  const surfaceCubeView = surfaceTex.createView({
+    dimension: 'cube',
+    baseMipLevel: 0,
+    mipLevelCount: mipCount,
+    arrayLayerCount: 6,
   });
+  const fieldCubeView = fieldTex.createView({
+    dimension: 'cube',
+    baseMipLevel: 0,
+    mipLevelCount: 1,
+    arrayLayerCount: 6,
+  });
+
+  function createConsumerBindGroup(customActivityBuffer: GPUBuffer): GPUBindGroup {
+    return device.createBindGroup({
+      label: 'star cubemap consumer bind',
+      layout: bindGroupLayout,
+      entries: [
+        { binding: 0, resource: surfaceCubeView },
+        { binding: 1, resource: fieldCubeView },
+        { binding: 2, resource: cubeSampler },
+        { binding: 3, resource: { buffer: customActivityBuffer } },
+        { binding: 4, resource: detailLut.view },
+        { binding: 5, resource: detailLut.sampler },
+      ],
+    });
+  }
+
+  const bindGroup = createConsumerBindGroup(activityBuffer);
 
   const computeBakeLayout = device.createBindGroupLayout({
     label: 'star cubemap bake layout',
@@ -180,12 +279,12 @@ export async function createStarCubemapManager(device: GPUDevice): Promise<StarC
       {
         binding: 2,
         visibility: GPUShaderStage.COMPUTE,
-        storageTexture: { access: 'write-only', format: 'rgba8unorm', viewDimension: '2d-array' },
+        storageTexture: { access: 'write-only', format: 'rgba16float', viewDimension: '2d-array' },
       },
       {
         binding: 3,
         visibility: GPUShaderStage.COMPUTE,
-        storageTexture: { access: 'write-only', format: 'rgba8unorm', viewDimension: '2d-array' },
+        storageTexture: { access: 'write-only', format: 'rgba16float', viewDimension: '2d-array' },
       },
     ],
   });
@@ -198,7 +297,7 @@ export async function createStarCubemapManager(device: GPUDevice): Promise<StarC
       {
         binding: 2,
         visibility: GPUShaderStage.COMPUTE,
-        storageTexture: { access: 'write-only', format: 'rgba8unorm', viewDimension: '2d-array' },
+        storageTexture: { access: 'write-only', format: 'rgba16float', viewDimension: '2d-array' },
       },
     ],
   });
@@ -362,12 +461,24 @@ export async function createStarCubemapManager(device: GPUDevice): Promise<StarC
     bindGroupLayout,
     bindGroup,
     activityBuffer,
+    createConsumerBindGroup,
     currentActivity: () => snapshot,
 
-    updateActivity(seed, tempK, activityTimeS, fluidTimeS, starVisible, forceFullBake = false): void {
+    updateActivity(
+      seed,
+      tempK,
+      activityTimeS,
+      fluidTimeS,
+      starVisible,
+      forceFullBake = false,
+      morphology,
+    ): void {
       if (disposed) return;
-      const idKey = `${Math.round(seed * 1e6)}|${Math.round(tempK)}`;
-      const nextSnap = evaluateStarActivity(seed, tempK, activityTimeS, fluidTimeS);
+      const morphKey = morphology
+        ? `${morphology.spotSuppression.toFixed(2)}|${morphology.granuleFreq.toFixed(1)}|${morphology.prominenceMode}|${morphology.oblateness.toFixed(2)}`
+        : 'auto';
+      const idKey = `${Math.round(seed * 1e6)}|${Math.round(tempK)}|${morphKey}`;
+      const nextSnap = evaluateStarActivity(seed, tempK, activityTimeS, fluidTimeS, morphology);
       snapshot = nextSnap;
       packStarActivityUniform(activityStaging, nextSnap);
       device.queue.writeBuffer(activityBuffer, 0, activityStaging);

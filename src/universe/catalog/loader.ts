@@ -15,7 +15,8 @@ import {
   AU_M,
   buildCatalogPlanet,
   generateSystem,
-  starProfile,
+  parseCatalogSpectralType,
+  resolveCatalogBinaryCompanion,
   type Planet,
   type Star,
   type StarClass,
@@ -47,16 +48,13 @@ import {
 const DEG = Math.PI / 180;
 const DEFAULT_INTERGALACTIC_RADIUS_M = 3.5e20;
 
-function resolveCatalogStar(cls: 'M' | 'K' | 'G' | 'F' | 'A' | 'B' | 'O'): Star {
-  if (cls === 'B' || cls === 'O') {
-    const base = starProfile('A');
-    return {
-      ...base,
-      temperatureK: cls === 'O' ? 32_000 : 14_000,
-      color: cls === 'O' ? [0.68, 0.84, 1.0] : [0.76, 0.88, 1.0],
-    };
-  }
-  return starProfile(cls as StarClass);
+function resolveCatalogStar(
+  cls: 'M' | 'K' | 'G' | 'F' | 'A' | 'B' | 'O',
+  spectralType?: string,
+  starIdOrName?: string,
+  subtitle?: string,
+): Star {
+  return parseCatalogSpectralType(cls as StarClass, spectralType, starIdOrName, subtitle);
 }
 
 function defaultNodeColor(entry: CatalogNodeEntry): Rgb {
@@ -76,7 +74,7 @@ function defaultNodeColor(entry: CatalogNodeEntry): Rgb {
       return entry.megastructureRecipe?.emissiveColor ?? [0.4, 0.92, 1.0];
     case 'star-system': {
       const cls = entry.starSystem?.spectralClass ?? 'G';
-      return resolveCatalogStar(cls).color;
+      return resolveCatalogStar(cls, entry.meta?.spectralType, entry.id, entry.subtitle).color;
     }
   }
 }
@@ -85,10 +83,16 @@ function buildCatalogStarSystem(entry: CatalogNodeEntry, address: Address): Star
   if (entry.kind !== 'star-system') return null;
   const spec = entry.starSystem;
   if (!spec) return null;
-  const star = resolveCatalogStar(spec.spectralClass ?? 'G');
+  const star = resolveCatalogStar(
+    spec.spectralClass ?? 'G',
+    entry.meta?.spectralType,
+    entry.id,
+    entry.subtitle,
+  );
+  const companion = resolveCatalogBinaryCompanion(entry.id) ?? resolveCatalogBinaryCompanion(entry.name);
   if (!spec.planets || spec.planets.length === 0) {
     const generated = generateSystem('cairn-catalog', address);
-    return { ...generated, star };
+    return companion ? { ...generated, star, companion } : { ...generated, star };
   }
   const sortedPlanets = [...spec.planets].sort((a, b) => a.semiMajorAxisAu - b.semiMajorAxisAu);
   const planets: Planet[] = sortedPlanets.map((p, index) =>
@@ -106,7 +110,7 @@ function buildCatalogStarSystem(entry: CatalogNodeEntry, address: Address): Star
       surfaceSeed: p.surfaceSeed ?? ((index + 1) * 0.17) % 1,
     }),
   );
-  return { version: 1, star, planets };
+  return companion ? { version: 1, star, companion, planets } : { version: 1, star, planets };
 }
 
 function rotateWorldToDiscLocal(p: Vec3, orientation: GalaxyOrientationAngles): Vec3 {

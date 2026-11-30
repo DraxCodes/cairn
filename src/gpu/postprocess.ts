@@ -15,9 +15,9 @@ const SLOT_UP_BASE = 8; // slots 8..12 (mips 4..0)
 const SLOT_TONEMAP = 13;
 
 export const DEFAULT_POST_CONFIG = {
-  bloomThreshold: 1.05,
-  bloomKnee: 0.55,
-  bloomStrength: 0.075,
+  bloomThreshold: 1.18,
+  bloomKnee: 0.60,
+  bloomStrength: 0.105,
   maxRadiance: 24.0,
   minLogLum: -8.0,
   maxLogLum: 4.0,
